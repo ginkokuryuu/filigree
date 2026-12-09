@@ -1,0 +1,11 @@
+{
+  "name": "filigree-spike-livestore",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "dist", "not_found_handling": "none" },
+  "durable_objects": {
+    "bindings": [{ "name": "SYNC_BACKEND_DO", "class_name": "SyncBackendDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SyncBackendDO"] }]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "filigree-spike-livestore",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "wrangler dev",
+    "demo": "node demo.mjs"
+  },
+  "dependencies": {
+    "@livestore/adapter-web": "0.5.1",
+    "@livestore/livestore": "0.5.1",
+    "@livestore/peer-deps": "0.5.1",
+    "@livestore/sync-cf": "0.5.1",
+    "@livestore/wa-sqlite": "0.5.1"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2",
+    "vite": "8.4.2",
+    "wrangler": "4.171.1"
+  }
+}
