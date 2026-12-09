@@ -6,7 +6,7 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 export default defineConfig({
   testDir: "e2e",
   forbidOnly: !!process.env.CI,
-  reporter: process.env.CI ? "github" : "list",
+  reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
   retries: process.env.CI ? 1 : 0,
   use: { baseURL: "http://localhost:8787", trace: "on-first-retry" },
   // channel "chromium" needs the full browser: CI must run `playwright install --with-deps chromium`.
