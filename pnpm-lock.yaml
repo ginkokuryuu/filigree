@@ -257,6 +257,12 @@ importers:
 
   packages/sync: {}
 
+  tools/seed:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+
 packages:
 
   '@cacheable/memory@2.2.0':

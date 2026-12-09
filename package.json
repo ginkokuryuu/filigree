@@ -10,6 +10,7 @@
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
+    "seed": "pnpm --filter @filigree/seed seed",
     "e2e": "pnpm --filter @filigree/web e2e"
   },
   "devDependencies": {
