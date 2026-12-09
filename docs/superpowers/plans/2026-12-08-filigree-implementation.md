@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build an open-source, local-first issue tracker that anyone deploys to their own Cloudflare account and runs on the Workers Free plan, where every page change appears within one frame.
+**Goal:** Build an open-source, local-first issue tracker that anyone deploys to their own Cloudflare account and runs on the Workers Free plan by default (a Paid plan account runs the same code with more headroom), where every page change appears within one frame.
 
 **Architecture:** React SPA reading and writing a local store (MobX, persisted to IndexedDB); Hono on Workers; one Durable Object per workspace that orders every transaction, stores it in its own SQLite, appends it to a sync log and fans it out over hibernating WebSockets. One small central D1 database holds users, sessions and the workspace directory. Search is one query grammar with two compilers (SQL + FTS5 on the server, a predicate over the local store on the client). Coding agents connect over MCP at `/mcp` with OAuth.
 
@@ -27,7 +27,7 @@ The build has five phases. **A phase starts only when the previous gate passes.*
 Every task's requirements implicitly include these. Values are copied from the spec.
 
 - **Cloudflare only (hard rule).** Workers, Durable Objects, D1, R2, Queues, Workflows, KV, Workers Analytics Engine, Email Service. No outside databases, search servers or SaaS APIs. Only exceptions: Google and GitHub sign-in (OAuth). Open-source libraries running inside the app are fine.
-- **Workers Free plan.** Nothing may require the Paid plan.
+- **Free plan by default, Paid plan optional.** Everything must work on the Workers Free plan; nothing may require the Paid plan. A deployment on a Paid account runs the same code and gets more headroom. The few values that depend on the plan (so far: the per-object storage limit that triggers a project split) come from one `PLAN` variable (`"free"`, the default, or `"paid"`) through `planLimits()` in `apps/worker/src/config/plan.ts` (Task 4.3). The design rules below (10 ms CPU per request, paging, hibernation) apply on both plans. **Testing uses Free plan accounts only** (local, CI, staging, gates, the fresh-account deploy); Paid plan values are covered by unit tests, not by a Paid account.
 - **CPU time per request: 10 ms.** Applies to every Worker request, every Durable Object event, every Workflow step.
 - **Click to new page: 16 ms (one frame).** No network request between a click and the new page.
 - **Durable Object storage:** 1 GB per object, 5 GB per account. **D1:** 500 MB per database, 10 databases. **SQLite rows written:** 100,000 a day (Durable Objects and D1, each). **KV writes:** 1,000 a day. **Requests:** 100,000 a day (Workers, and Durable Objects separately). **DO active time:** 13,000 GB-s a day. **R2:** 10 GB. **Queues:** 10,000 operations a day, messages kept 24 hours. **Cron Triggers:** 5 per account (use one). **Analytics Engine:** 100,000 data points a day.
@@ -777,10 +777,10 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 ### Task 4.3: Split a large workspace by project
 
-**Files:** Create `apps/worker/src/project/object.ts` (`ProjectObject`), `apps/worker/src/workspace/cross-project.ts`, `apps/worker/src/jobs/split-workflow.ts`; `wrangler.jsonc` new class + migration tag. Test: `apps/worker/test/split.test.ts`.
+**Files:** Create `apps/worker/src/project/object.ts` (`ProjectObject`), `apps/worker/src/workspace/cross-project.ts`, `apps/worker/src/jobs/split-workflow.ts`, `apps/worker/src/config/plan.ts`; `wrangler.jsonc` new class + migration tag + `vars.PLAN = "free"`. Test: `apps/worker/test/split.test.ts`, `apps/worker/test/plan.test.ts`.
 
-**Interfaces:** follow decision 0004 for the table placement and subscription model. A Workflow `SplitWorkspace` moves one project at a time, in steps under 10 ms CPU, while the project is briefly read-only (`project.migrating = true` rejects writes with `conflict`). After the split, the workspace object keeps membership and permissions; the client keeps one `lastSyncId` per object.
-- [ ] Tests: `issues are identical before and after the split`; `writes during migration are rejected and succeed after`; `edits in a split project still reach an open browser`; `a removed member loses access to split projects`.
+**Interfaces:** `planLimits(plan: "free" | "paid"): { objectStorageBytes: number }` (Free 1 GB, Paid 10 GB; an unknown or missing `PLAN` means `"free"`). A split is offered to the owner when a workspace object passes 80% of `objectStorageBytes`. Follow decision 0004 for the table placement and subscription model. A Workflow `SplitWorkspace` moves one project at a time, in steps under 10 ms CPU, while the project is briefly read-only (`project.migrating = true` rejects writes with `conflict`). After the split, the workspace object keeps membership and permissions; the client keeps one `lastSyncId` per object.
+- [ ] Tests: `planLimits defaults to free`; `split is offered at 80% of the free limit and not yet on paid`; `issues are identical before and after the split`; `writes during migration are rejected and succeed after`; `edits in a split project still reach an open browser`; `a removed member loses access to split projects`.
 - [ ] Implement → pass → commit `feat: split large workspaces into project objects`.
 
 ### Task 4.4: Cross-project views
@@ -811,7 +811,7 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `README.md` (button + quick start), `docs/self-hosting.md`; Modify `wrangler.jsonc` (no account-specific IDs; resources auto-provisioned).
 
-- [ ] `docs/self-hosting.md` covers: the Deploy to Cloudflare button; Google OAuth client with basic scopes only, set to **In production** (no Google verification needed; the consent screen shows the deployment's domain); GitHub OAuth App with the deployment's callback URL and `user:email` scope; `wrangler secret put` for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`; upgrading = deploying a newer release.
+- [ ] `docs/self-hosting.md` covers: the Deploy to Cloudflare button; Google OAuth client with basic scopes only, set to **In production** (no Google verification needed; the consent screen shows the deployment's domain); GitHub OAuth App with the deployment's callback URL and `user:email` scope; `wrangler secret put` for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`; upgrading = deploying a newer release; **running on the Paid plan** (set `PLAN = "paid"` in `wrangler.jsonc` vars; what changes: larger workspaces before a split, higher daily limits; nothing else to configure; not tested by this project on a Paid account).
 - [ ] Verify on a **fresh Free plan account**: button deploy succeeds, sign-in works with each provider, a workspace can be created. Record the run in `docs/decisions/0010-fresh-account-deploy.md`.
 - [ ] Commit `docs: deploy button and self-hosting guide`.
 
