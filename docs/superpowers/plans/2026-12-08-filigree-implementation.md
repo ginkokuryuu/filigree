@@ -6,7 +6,7 @@
 
 **Architecture:** React SPA reading and writing a local store (MobX, persisted to IndexedDB); Hono on Workers; one Durable Object per workspace that orders every transaction, stores it in its own SQLite, appends it to a sync log and fans it out over hibernating WebSockets. One small central D1 database holds users, sessions and the workspace directory. Search is one query grammar with two compilers (SQL + FTS5 on the server, a predicate over the local store on the client). Coding agents connect over MCP at `/mcp` with OAuth.
 
-**Tech Stack:** TypeScript, pnpm workspaces, React + Vite, TanStack Router + TanStack Virtual, MobX + `idb`, Tailwind v4 + shadcn/ui (Radix) + `cmdk` + `sonner` + `lucide-react` + `@dnd-kit/core`, Hono, Zod, Drizzle, Better Auth, Cloudflare Workers / Durable Objects (SQLite) / D1 / R2 / Queues / Workflows / KV / Analytics Engine, Peggy, CodeMirror 6 + Lezer, `agents` (`createMcpHandler`), `@cloudflare/workers-oauth-provider`, Vitest + `@cloudflare/vitest-pool-workers`, Playwright.
+**Tech Stack:** TypeScript, pnpm workspaces, React + Vite, TanStack Router + TanStack Virtual, MobX + `idb`, Tailwind v4 + shadcn/ui (Radix) + `cmdk` + `sonner` + `lucide-react` + `@dnd-kit/core`, Hono, Zod, Drizzle, Better Auth, Cloudflare Workers / Durable Objects (SQLite) / D1 / R2 / Queues / Workflows / KV / Analytics Engine, Peggy, CodeMirror 6 + Lezer, `agents` (`createMcpHandler`), `@cloudflare/workers-oauth-provider`, Vitest 4 + `@cloudflare/vitest-plugin` (formerly `@cloudflare/vitest-pool-workers`), Playwright.
 
 **Spec:** [`docs/superpowers/specs/2026-12-08-filigree-architecture.md`](../specs/2026-12-08-filigree-architecture.md) (local copy of tab 1 of the Claude Docs doc *Issue Tracker Architecture Recommendation (Cloudflare)*, https://claude.ai/artifact/VDvEcqubJJvtwZBjQ3ghVa). The doc's **Build plan** tab is the backbone of this plan: its five phases, gates, budgets and open decisions are carried over verbatim where they set a value.
 
@@ -63,7 +63,7 @@ filigree/
   pnpm-workspace.yaml
   tsconfig.base.json
   eslint.config.js
-  vitest.workspace.ts          projects: domain, sync, query, worker (workers pool), web (jsdom)
+  vitest.config.ts             `test.projects`: domain, sync, query, seed, worker (workers pool), web (jsdom)
   .github/workflows/ci.yml
   docs/decisions/              one decision record per spike / open decision (NNNN-title.md)
   tools/seed/                  deterministic large-workspace generator + loader
@@ -103,7 +103,7 @@ Package names: `@filigree/web`, `@filigree/worker`, `@filigree/domain`, `@filigr
 ## Conventions used by every task
 
 - **Commands.** `pnpm test --project <name>` runs one Vitest project (`domain`, `sync`, `query`, `worker`, `web`); add `-t "<test name>"` for one test. `pnpm e2e` runs Playwright against `wrangler dev`. `pnpm typecheck` and `pnpm lint` run across the workspace.
-- **Worker tests** run in `@cloudflare/vitest-pool-workers` with real bindings from `wrangler.jsonc`; D1 migrations are applied in `test/setup.ts` with `applyD1Migrations`. Durable Object internals are reached with `runInDurableObject`.
+- **Worker tests** run in `@cloudflare/vitest-plugin` (the renamed `@cloudflare/vitest-pool-workers`) with real bindings from `wrangler.jsonc`; D1 migrations are applied in `test/setup.ts` with `applyD1Migrations`. Durable Object internals are reached with `runInDurableObject`.
 - **Test helpers** (created in the task that first needs them, then reused): `apps/worker/test/helpers.ts` exports `signIn(userId): Promise<{cookie: string}>` (inserts a user + session row directly), `createWorkspace(owner): Promise<{workspaceId, projectId, projectKey}>`, `openSocket(workspaceId, cookie): Promise<TestSocket>` with `send(msg: ClientMessage)` and `next(predicate?): Promise<ServerMessage>`.
 - **Commits** follow Conventional Commits and end with the attribution line required by the repo's agent settings.
 - **Decision records** (`docs/decisions/NNNN-<slug>.md`) have: *Question*, *Options*, *What was measured / built*, *Numbers*, *Decision*, *Consequences for this plan* (which tasks change).
@@ -119,7 +119,7 @@ Set up the repo and settle the choices that are expensive to change later. Each 
 ### Task 0.1: Monorepo skeleton
 
 **Files:**
-- Create: `package.json`, `pnpm-workspace.yaml`, `tsconfig.base.json`, `eslint.config.js`, `vitest.workspace.ts`, `.gitignore`, `.nvmrc` (`26`, the active LTS line)
+- Create: `package.json`, `pnpm-workspace.yaml`, `tsconfig.base.json`, `eslint.config.js`, `vitest.config.ts` (root, `test.projects`; Vitest 4 removed `vitest.workspace.ts`), `.gitignore`, `.gitattributes` (`* text=auto eol=lf`), `.nvmrc` (`26`, the active LTS line). Node 26 no longer bundles corepack: `npm i -g corepack && corepack enable pnpm`.
 - Create: `packages/{domain,sync,query}/{package.json,tsconfig.json,src/index.ts}`
 - Test: `packages/domain/src/index.test.ts`
 
@@ -495,10 +495,11 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
   - `start`: if the store has no `lastSyncId`, page the snapshot (`loadSnapshotPage` each page), then connect with `hello{lastSyncId}`; on `resnapshot` clear and repeat.
   - `mutate`: builds `{ id: uuidv7(), ops }`, `store.applyLocal`, adds to outbox, sends if connected.
   - On every (re)connect after `caught-up`: resend every outbox tx in order (server dedupes by ID).
-  - `ack` → `store.confirm`, drop from outbox; `reject` → `store.rollback`, drop, emit `onReject(code, message)` for a toast.
+  - `ack` → `store.confirm`, drop from outbox.
+  - `reject` is split by code. **Permanent** (`forbidden`, `invalid`, `not_found`, `conflict`) → `store.rollback`, drop from outbox, emit `onReject(code, message)` for a toast. **Temporary** (`rate_limited`) → keep the tx pending in the outbox and resend it after backoff (same 250 ms → 10 s schedule); never roll back. Network failures need no code: unacked txs are resent on reconnect.
   - Reconnect with exponential backoff 250 ms → 10 s with jitter. Close code 4401 → navigate to sign-in; 4403 → leave workspace.
 
-- [ ] **Step 1: Write the failing tests:** `first start loads snapshot then says hello with its syncId`; `unacked tx is resent after reconnect`; `reject rolls back and emits onReject`; `resnapshot clears store and reloads`; `4401 calls onSignedOut`.
+- [ ] **Step 1: Write the failing tests:** `first start loads snapshot then says hello with its syncId`; `unacked tx is resent after reconnect`; `permanent reject rolls back and emits onReject`; `rate_limited reject keeps the tx pending and resends it after backoff`; `resnapshot clears store and reloads`; `4401 calls onSignedOut`.
 - [ ] **Step 2:** Run → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run → PASS.
