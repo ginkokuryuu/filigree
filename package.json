@@ -9,7 +9,8 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "e2e": "pnpm --filter @filigree/web e2e"
   },
   "devDependencies": {
     "@eslint/js": "^10",
