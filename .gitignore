@@ -1,0 +1,10 @@
+node_modules
+dist
+.wrangler
+coverage
+test-results
+playwright-report
+.dev.vars*
+.env*
+*.log
+.superpowers/

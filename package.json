@@ -1,0 +1,21 @@
+{
+  "name": "filigree",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10",
+    "eslint": "^10",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75",
+    "vitest": "~4.1.12"
+  }
+}
