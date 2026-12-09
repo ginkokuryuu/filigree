@@ -33,7 +33,8 @@
     "not_found_handling": "single-page-application"
   },
   "observability": { "enabled": true },
-  // Bindings and vars are NOT inherited by environments, so staging repeats all of them.
+  // Bindings and vars are NOT inherited by environments, so staging repeats them.
+  // Staging deliberately has no R2 binding (R2 needs a payment-method subscription), so FILES is absent there.
   // compatibility_*, main, assets, migrations (DO) and observability ARE inherited.
   "env": {
     "staging": {
@@ -51,7 +52,6 @@
           "migrations_dir": "migrations"
         }
       ],
-      "r2_buckets": [{ "binding": "FILES", "bucket_name": "filigree-staging-files" }],
       "queues": {
         "producers": [{ "binding": "NOTIFY", "queue": "filigree-staging-notify" }],
         "consumers": [{ "queue": "filigree-staging-notify" }]

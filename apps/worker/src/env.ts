@@ -5,7 +5,8 @@ import type { WorkspaceObject } from "./workspace/object";
 export interface Env {
   WORKSPACE: DurableObjectNamespace<WorkspaceObject>;
   DB: D1Database;
-  FILES: R2Bucket;
+  // Absent on staging (no R2 subscription); present locally and wherever R2 is enabled.
+  FILES?: R2Bucket;
   NOTIFY: Queue;
   CONFIG: KVNamespace;
   OAUTH_KV: KVNamespace;
