@@ -1,0 +1,28 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
+import { defineConfig } from "vitest/config";
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+
+// wrangler.jsonc serves ../web/dist as static assets; that directory only exists
+// after a web build, so make sure it exists for a fresh clone (it is gitignored).
+mkdirSync(path.join(root, "../web/dist"), { recursive: true });
+
+export default defineConfig({
+  plugins: [
+    cloudflareTest(async () => {
+      const migrations = await readD1Migrations(path.join(root, "migrations"));
+      return {
+        wrangler: { configPath: path.join(root, "wrangler.jsonc") },
+        miniflare: { bindings: { TEST_MIGRATIONS: migrations } },
+      };
+    }),
+  ],
+  test: {
+    name: "worker",
+    root,
+    setupFiles: ["./test/setup.ts"],
+  },
+});

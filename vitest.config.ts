@@ -1,10 +1,11 @@
 import { defineConfig } from "vitest/config";
 
-// Later tasks add apps/worker (own vitest.config.ts, workers pool), apps/web and tools/seed.
+// apps/worker has its own vitest.config.ts (workers pool). Later tasks add apps/web and tools/seed.
 export default defineConfig({
   test: {
     passWithNoTests: true,
     projects: [
+      "apps/worker/vitest.config.ts",
       {
         test: { name: "domain", root: "packages/domain", passWithNoTests: true },
       },
