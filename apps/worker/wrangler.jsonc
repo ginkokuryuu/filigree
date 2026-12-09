@@ -25,11 +25,44 @@
     { "binding": "CONFIG", "id": "00000000000000000000000000000001" },
     { "binding": "OAUTH_KV", "id": "00000000000000000000000000000002" }
   ],
-  "analytics_engine_datasets": [{ "binding": "METRICS" }],
+  "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "filigree_metrics" }],
+  "vars": { "ENVIRONMENT": "development" },
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
   },
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // Bindings and vars are NOT inherited by environments, so staging repeats all of them.
+  // compatibility_*, main, assets, migrations (DO) and observability ARE inherited.
+  "env": {
+    "staging": {
+      "account_id": "f0f44e6c65a1566581cdd413e87cb650",
+      "workers_dev": true,
+      "vars": { "ENVIRONMENT": "staging" },
+      "durable_objects": {
+        "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "filigree-staging",
+          "database_id": "cbfc148d-c2da-443d-8e9f-be810ba1880e",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "filigree-staging-files" }],
+      "queues": {
+        "producers": [{ "binding": "NOTIFY", "queue": "filigree-staging-notify" }],
+        "consumers": [{ "queue": "filigree-staging-notify" }]
+      },
+      "kv_namespaces": [
+        { "binding": "CONFIG", "id": "8edbd6479da640aa902a2d801197e129" },
+        { "binding": "OAUTH_KV", "id": "e8c59847855f44f1a85d89366dd8428f" }
+      ],
+      "analytics_engine_datasets": [
+        { "binding": "METRICS", "dataset": "filigree_staging_metrics" }
+      ]
+    }
+  }
 }
