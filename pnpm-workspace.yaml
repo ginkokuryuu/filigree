@@ -2,6 +2,10 @@ packages:
   - apps/*
   - packages/*
   - tools/*
+# Release-age gate, in minutes (1440 = 24 h). pnpm 12 has a built-in 1440-minute default,
+# but that default is non-strict: it falls back to an immature version when nothing older
+# matches. Setting it explicitly makes minimumReleaseAgeStrict default to true.
+minimumReleaseAge: 1440
 allowBuilds:
   esbuild: true
   workerd: true
