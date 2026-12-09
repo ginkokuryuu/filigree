@@ -837,8 +837,8 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** `tools/seed` preset `gigabyte`; `scripts/day-simulation.ts`.
 
-- [ ] Seed a workspace to ~1 GB of object storage after pruning (assert via `ctx.storage.sql.databaseSize` < 1 GB).
-- [ ] Simulate a working day (10 users, the edits/day figure from decision 0003, 200 searches, 2 agents) and read the account's daily usage from the Cloudflare GraphQL Analytics API: requests, rows written, DO active time, KV writes, Queue operations — each under its Free plan limit in Global Constraints.
+- [ ] **Size check, locally** (`wrangler dev` / the Vitest workers pool run the same SQLite engine, and local runs cost no daily quota): seed a workspace to ~1 GB of object storage after pruning and assert `ctx.storage.sql.databaseSize` < 1 GB. Not on the Free account: ~1 GB is millions of rows written, weeks of the 100,000-a-day limit.
+- [ ] **Daily-limit check, on the staging account** against the persistent `loadtest` workspace (Task 1.9); daily usage depends on activity, not on workspace size. Simulate a working day (10 users, the edits/day figure from decision 0003, 200 searches, 2 agents) and read the account's daily usage from the Cloudflare GraphQL Analytics API: requests, rows written, DO active time, KV writes, Queue operations — each under its Free plan limit in Global Constraints.
 - [ ] Record results in `docs/decisions/0011-gate-4.md`. **Gate 4 check.**
 
 ---
