@@ -6,7 +6,8 @@
 // Cost of catching up N changes: ceil(N / B) `pull` messages, each costing the mean Durable Object CPU of one
 // catch-up batch of size B. Break-even N* = (R / S) * snapCpu / catchupCpu * B.
 // The per-row slope of a least-squares line over all four sizes is printed as a cross-check, because
-// tail cpuTime is whole milliseconds and the means of small values carry that rounding.
+// tail cpuTime is whole milliseconds and the means of small values carry that rounding (decision 0002 gives
+// the break-even as a range for this reason, with a GraphQL-p50 estimate as the upper end).
 import { readFileSync } from "node:fs";
 
 const [csvFile = "", sArg = "500", bArg = "500", rArg = "5000"] = process.argv.slice(2);
@@ -18,11 +19,15 @@ const rows = readFileSync(csvFile, "utf8").trim().split("\n").slice(1).map((l) =
 type Inv = { kind: string; size: number; rid: string; role: string; cpu: number; bytes: number };
 const invs: Inv[] = rows.map((c) => ({ kind: c[2] ?? "", size: Number(c[3]), rid: c[5] ?? "", role: c[6] ?? "", cpu: Number(c[8]), bytes: Number(c[11]) }));
 
-/** Mean CPU per request (sum over the request's invocations), only requests with a Durable Object trace item. */
+/**
+ * Mean CPU per request (sum over the request's invocations). Only complete requests count: the object's trace
+ * item must be present, and for HTTP (snapshot) requests the Worker's too, so a lost trace item cannot
+ * understate the total.
+ */
 function perRequest(kind: string, size: number): { mean: number; n: number; bytes: number } {
   const byRid = new Map<string, Inv[]>();
   for (const i of invs.filter((x) => x.kind === kind && x.size === size)) byRid.set(i.rid, [...(byRid.get(i.rid) ?? []), i]);
-  const totals = [...byRid.values()].filter((l) => l.some((i) => i.role === "do")).map((l) => l.reduce((s, i) => s + i.cpu, 0));
+  const totals = [...byRid.values()].filter((l) => l.some((i) => i.role === "do") && (kind.startsWith("catchup") || l.some((i) => i.role === "worker"))).map((l) => l.reduce((s, i) => s + i.cpu, 0));
   const bytes = [...byRid.values()].map((l) => l[0]?.bytes ?? 0);
   return { mean: totals.reduce((a, c) => a + c, 0) / totals.length, n: totals.length, bytes: bytes.reduce((a, c) => a + c, 0) / bytes.length };
 }

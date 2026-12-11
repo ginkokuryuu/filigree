@@ -107,18 +107,27 @@ All cold requests returned `ok`. The one Worker sample above 10 ms was the first
 ## Decision
 
 - **`SNAPSHOT_PAGE_SIZE = 250`.** It is the largest size with p99 ≤ 7: p99 was 5 in the tail sample and 6.08 in GraphQL. At 500, p99 is 8 in the tail and 7.98 in GraphQL.
-- **`CATCHUP_BATCH = 250`.** The batch must hold for insert-heavy runs as well (an import, or an agent creating issues in bulk). At 500, insert changes fail:
-  - the n = 50 tail sample gives p99 = 7, exactly the limit. Tail CPU is whole milliseconds and its rounding is not documented, so 7 does not show ≤ 7.0;
-  - GraphQL, over every invocation, gives **8.56**;
-  - the 30 extra captured requests in that bucket include one at **11 ms**, which is over the 10 ms limit itself.
+- **`CATCHUP_BATCH = 250`.** This is a deliberately **stricter** reading of the rule than the literal one. Read literally, the n = 50 tail sample passes **500**: insert-only batches of 500 reach p99 = 7, which is ≤ 7. The tail cannot settle a value that sits exactly on the boundary, because it reports whole milliseconds and its rounding is not documented. So the rule applied here is:
+  1. when the tail p99 is exactly at the 7 ms boundary, GraphQL's µs p99 over every invocation decides;
+  2. any captured invocation over 10 ms disqualifies the size.
 
-  At 250, insert changes reach p99 7 in the tail and 4.89 in GraphQL, and every source agrees. Update-only batches would pass at 500 (p99 5; 5.54 in GraphQL), but one constant has to cover the worst case. Halving the batch doubles the number of `pull` round trips during a catch-up and changes nothing else.
-- **`CATCHUP_MAX = 5,500`** changes. This is the gap above which resnapshotting one reference project is cheaper in CPU than catching up. The reference project is one project of the `large` preset, 5,000 issues, the same size as Task 1.9's `loadtest` workspace. The inputs are mean CPU per request at the chosen sizes, from `scripts/catchupmax.ts`:
-  - **Resnapshot:** ⌈5,000 / 250⌉ = 20 pages × 2.40 ms (object 1.84 + Worker 0.58 at p50 load) = **48 ms**.
-  - **Catch-up, insert changes:** 2.12 ms per 250-change `pull`, so the break-even is 20 × 2.40 / 2.12 × 250 = **5,660 changes**.
-  - **Catch-up, update changes:** 1.32 ms per `pull`, so the break-even is 20 × 2.40 / 1.32 × 250 = **9,091 changes**.
-  - **Cross-check.** A least-squares fit over all four sizes (snapshot 6.23 µs per row + 0.85 ms per request; inserts 7.07 µs + 0.17 ms; updates 3.69 µs + 0.47 ms) gives 6,190 and 8,632.
-  - **Choice.** Take the lower, insert-only break-even (5,660), rounded down to a multiple of `CATCHUP_BATCH`: **5,500**. At that gap a catch-up costs at most 22 messages, each well under 7 ms. A typical mostly-update gap would stay cheaper to catch up until about 9,000, so 5,500 errs towards resnapshotting a little early. The worst cost of that error is about 48 ms of CPU against about 29 ms.
+  For insert changes at 500, both conditions fail: GraphQL gives p99 **8.56**, and the 30 extra captured requests in that bucket include one at **11 ms**, which is over the limit itself. At 250, insert changes also sit at the boundary in the tail (p99 7 in the n = 50 sample, and 7 is the maximum of all 55 captured), but GraphQL gives **4.89** and nothing exceeds 10 ms, so 250 passes. The batch must hold for insert-heavy runs (an import, or an agent creating issues in bulk). Update-only batches would pass at 500 (p99 5; 5.54 in GraphQL), but one constant has to cover the worst case.
+
+  **Cost of the stricter choice:** a catch-up needs twice as many `pull` round trips, and each `pull` has a fixed cost (about 0.2–0.5 ms, from the least-squares fits below). A 5,500-change catch-up therefore takes 22 messages instead of 11, which is roughly 2–5 ms more object CPU in total.
+- **`CATCHUP_MAX = 5,500`** changes. This is a judgement inside a measured range. It is not a precise break-even rounded down.
+
+  The question is the gap above which resnapshotting one reference project costs less CPU than catching up. The reference project is one project of the `large` preset, 5,000 issues, the same size as Task 1.9's `loadtest` workspace. A resnapshot is ⌈5,000 / 250⌉ = 20 pages. Break-even N* = 20 × (CPU per snapshot request) / (CPU per `pull`) × 250. The inputs are 1–2 ms values, and the tail reports whole milliseconds and seems to truncate: the tail's object p50 for 250-row snapshot pages is 1 against GraphQL's 2.26, and its Worker p50 is 0 against GraphQL's 0.71. So N* is only known to within a range. The figures below come from `scripts/catchupmax.ts` (which counts only requests where both the Worker and the object trace arrived) and from the GraphQL blocks:
+
+  | Input | Snapshot request | Insert `pull` | N* (inserts) | N* (updates) |
+  |---|---|---|---|---|
+  | Tail means, all captured (`invocations-all.csv`) | 2.33 ms | 2.15 ms | **5,424** | 8,620 |
+  | Tail means, first 50 per bucket (`invocations-m.csv`) | 2.42 ms | 2.12 ms | 5,700 | 9,154 |
+  | Least-squares fit over all four sizes (`invocations-m.csv`) | 0.92 ms + 6.11 µs/row | 0.17 ms + 7.07 µs/row | 6,304 | 8,790 |
+  | GraphQL p50s (object 2.26 + Worker 0.71; insert pull 2.01; update pull 1.40) | 2.97 ms | 2.01 ms | **7,388** | 10,607 |
+
+  - **Range.** For insert-heavy gaps, the CPU break-even is therefore about **5,400–7,400 changes**. For update-heavy gaps it is about 8,600–10,600.
+  - **Choice: 5,500, near the bottom of the insert range.** At that gap, a catch-up is at most 22 messages, each well under 7 ms. An insert-heavy gap of that size is already past the **bytes** break-even (about 3,500 changes, below), so the low end of the range is preferred. For a mostly-update gap, 5,500 resnapshots early. The cost of that error is small: a resnapshot of about 47–59 ms of CPU against a catch-up of about 29–31 ms (22 pulls × 1.32–1.40 ms).
+  - **Any value in the 5,400–7,400 range is defensible.** The choice inside it moves CPU by a few tens of milliseconds per reconnect, at most.
   - **Bytes agree on the order of magnitude.** A 250-row snapshot page is about 655 bytes per row, so a resnapshot is 3.3 MB. A change is 318 bytes (update) to 927 bytes (insert). That puts the bytes break-even between 3,536 changes (all inserts) and 10,310 (all updates).
 
 ## Consequences for this plan
@@ -138,7 +147,7 @@ All cold requests returned `ok`. The one Worker sample above 10 ms was the first
 - **Task 1.7 (catch-up)** consumes `CATCHUP_BATCH` and `CATCHUP_MAX`. Proposed additions:
   - **Byte cap.** Also cap each `changes` message at about **200 KB** of serialised JSON. In this spike, CPU followed bytes more closely than row count: among the buckets with every row visible, each one at or under 233 KB had p99 ≤ 7, and each one at or over 318 KB failed, except the borderline 464 KB insert bucket. This refines the byte split that decision 0001 already proposed. It also protects the constants when Phase 2 widens issue rows.
   - **Bound the scan.** Bound the catch-up scan by `sync_id` range rather than by visible rows returned, for the same sparse-visibility reason as 1.8: `sync_id > after AND sync_id <= after + CATCHUP_BATCH`, filter, `more = upper bound < current`.
-  - **Optional.** `CATCHUP_MAX` is calibrated on a 5,000-issue project. For members who see far more rows (all of `large`: 40,000 issues), the break-even is about 45,000 to 73,000 changes. A later refinement could compare the gap with the caller's visible row count. The constant is a safe floor and is not changed now.
+  - **Optional.** `CATCHUP_MAX` is calibrated on a 5,000-issue project. For members who see far more rows (all of `large`: 40,000 issues), the same inputs scaled ×8 put the break-even at about 43,000–59,000 changes (inserts) and 69,000–85,000 (updates). A later refinement could compare the gap with the caller's visible row count. The constant is a safe floor and is not changed now.
 - **Task 1.9 (CPU budget check).** Its wording ("Snapshot page CPU depends on page size and row width, not on total workspace size (decision 0002)") holds only with the 1.8 query fixes above. Three corrections are proposed:
   - **A Tail Worker works on the Free plan.** No plan change is needed for that.
   - **Analytics Engine samples the points.** It kept 130 of 282 points (sample intervals 1 to 4) at only a few writes per second. So "exit 1 if any route's max `cpuTime` > 10" over AE rows sees about half of the invocations and can miss the worst one. Proposal: in the Tail Worker, write over-budget invocations (`cpuTime > 7`) as separate points under their own index so that they stay rare, and let `check-cpu-budget.ts` fail on any such point. Use the sampled per-invocation points, weighted by `_sample_interval`, only for p50 and p99 reporting.
