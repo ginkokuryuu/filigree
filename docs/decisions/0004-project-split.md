@@ -33,7 +33,7 @@ On the Free plan, one SQLite Durable Object holds at most 1 GB, gets 10 ms of CP
 **How a project object learns about permissions**
 
 - **P1. It asks the workspace object** on every transaction and every fan-out.
-- **P2. It keeps a read-only mirror** of the workspace tables it needs. The workspace object pushes revocations to the mirror and refreshes it on a lookup miss.
+- **P2. It keeps a read-only mirror** of the workspace tables it needs. The workspace object pushes every change to a mirrored table, and the host pulls IDs that are absent as a fallback.
 
 ## Analysis
 
@@ -45,7 +45,7 @@ On the Free plan, one SQLite Durable Object holds at most 1 GB, gets 10 ms of CP
   - incoming WebSocket messages;
   - alarm invocations.
 
-  Opening a WebSocket costs one request. Outgoing messages and protocol pings are free. `setWebSocketAutoResponse` replies cost no duration.
+  Opening a WebSocket costs one request. Outgoing messages and incoming protocol pings are free. But a browser cannot send a protocol ping: the WebSocket API in JavaScript has no ping method. So a browser keep-alive is an application message. `setWebSocketAutoResponse` can answer such a message without waking the object, and the page says it costs no duration. **The page does not say whether the incoming message still counts as a request.**
 
   For billing, 20 incoming messages count as one request. The page does not say whether the Free plan's daily limit counts them the same way, so this record gives both readings, 20:1 and 1:1. An incoming message to a hibernated object wakes it and is counted like any other message.
 - **Rows written: 100,000 a day per account, across every object.** A split adds no row allowance. Decision 0003's planning value of 5,000 edits a day is sized to use about all of it.
@@ -60,7 +60,7 @@ On the Free plan, one SQLite Durable Object holds at most 1 GB, gets 10 ms of CP
 
 ### Table placement
 
-Every table lives in exactly one owning object. "Mirror" means the project object keeps a read-only copy with **the same name and columns**, written only by the workspace object's access propagation, never by an op, and never added to the project object's `sync_log`. Because the names and columns match, Phase 1's apply code reads the same SQL in either object.
+Every table lives in exactly one owning object. "Mirror" means the project object keeps a read-only copy with **the same name and columns**. Only the workspace object's mirror propagation writes it (see "Transactions that span objects"); no op writes it, and the project object's `sync_log` never logs it. Because the names and columns match, Phase 1's apply code reads the same SQL in either object.
 
 | Table | Owner | Reason |
 |---|---|---|
@@ -101,10 +101,13 @@ So one object applies each transaction atomically, and its `applied_tx` deduplic
 
 `project.create` is workspace-scoped but writes the new project's `workflow_states`. While the workspace object hosts the project, that is one transaction. When a new project gets its own object, the workspace object initializes that object first and then commits the `projects` row.
 
-Three operations cross objects, and each is a server-side workflow with its own idempotency key:
+These operations cross objects, and each is a server-side workflow with its own idempotency key:
 
 - **Moving an issue between projects.** `IssuePatch` never contains `projectId`. A move is a separate op, `issue.move { issueId, toProjectId, stateId }`. It goes alone in a workspace-scope transaction and runs through `moveIssue` in `cross-project.ts`.
-  - **Both projects in one object** (all of Phases 1–3): one transaction, fully atomic. It updates the issue's `project_id`, takes a new `number` from the target's `counters` row, maps the state, and moves children by updating their `project_id`. The `sync_log` gets an `insert` of the issue (and its children) under the target `projectId`, and a `delete` of the issue under the source `projectId`. The issue keeps its `id`.
+  - **A change's `delete` is scoped to a project.** A `delete` logged under `projectId` P means "this entity is no longer in P", because it was deleted or because it moved out. That makes it a real data change in P's scope, not a synthetic one (rule 9). Readers key project rows on (`entityId`, `projectId`), with rule 10's semantics.
+  - **Both projects in one object** (all of Phases 1–3): one transaction, fully atomic. It updates the issue's `project_id`, takes a new `number` from the target's `counters` row, maps the state, and moves children by updating their `project_id`.
+    - The `sync_log` gets an `insert` under the target `projectId` and a scoped `delete` under the source `projectId`. Both are logged for the issue and for each logged child: comments, label links and attachments. `activity` is not logged (rule 9's exception), so its rows simply change `project_id`.
+    - The issue keeps its `id`.
   - **Two objects:** a Workflow whose steps are idempotent and keyed by the transaction's ID.
     1. Lock the issue in the source object. Writes to it get a temporary reject (below).
     2. Insert it into the target in batches, with its comments, activity, labels and attachments. The target object assigns the new number.
@@ -112,9 +115,25 @@ Three operations cross objects, and each is a server-side workflow with its own 
 
     **This is not atomic.** In the window between steps 2 and 3, a client that sees both projects may get the target `insert` first. Because the `id` is the same and of the client rule (rule 10), the issue shows once, in the target. It is never lost: the source deletes only after the target has committed. The `ack` arrives before the move finishes, so the client keeps the op pending until it sees the target's `insert` for that issue.
 - **Renaming a label.** No fan-out: project rows refer to label IDs, never names. A rename writes one workspace row and one workspace change, and is atomic.
-  - **Archiving a label** writes the workspace row and pushes the mirror row to each host, the same way as an access change. Until a host has the push, that host may still accept a new link to the label. That is harmless: Task 3.8's archive hides the label and keeps existing links.
-  - A **new label** reaches a host when that host misses the label on lookup. The host then pulls the label from the workspace object: one RPC, only on a miss. So an `issue.addLabel` that arrives before the label's mirror row is not rejected.
-- **Removing or downgrading a member**, and changing project membership or visibility. The workspace object commits the change atomically, in the same transaction as an `access_outbox` row for each affected host. It then calls each host's `syncAccess(rows)` RPC in parallel and waits for all of them **before it sends the `ack`**. Each host updates its mirror and runs `refreshVisibility` on its own sockets: a socket that can no longer see any project there is closed with 4403, and the others get new attachments. The mirror check at apply rejects that user's queued transactions with `forbidden`. An alarm retries outbox rows that were not delivered.
+  - **Archiving a label** updates a mirrored row, so it is propagated like every other mirror write (next item).
+- **Every workspace-scope write to a mirrored table.** The mirrored tables are `members`, `projects`, `project_members` and `labels`. The writes cover more than revocations:
+  - adding, removing, upgrading or downgrading a member;
+  - changing project membership or visibility;
+  - a `project.update` (the host formats keys in its `ack` from the mirrored key);
+  - `project.archive`;
+  - `label.create`, `label.update` and `label.archive`.
+
+  How propagation works:
+  - **The workspace object commits the write** atomically, in the same transaction as one `access_outbox` row per affected host. `members` and `labels` affect every host; `projects` and `project_members` affect the one host of that project. Each row carries the workspace object's `sync_id` for the change as an access version.
+  - **It then calls each host's `syncAccess(rows, version)` RPC in parallel**, and waits for all of them before it sends the `ack`. The `ack` is delayed only by the RPCs; awaiting I/O is not CPU time.
+  - **Each host** writes the mirror rows and records the version. It then runs `refreshVisibility` on its own sockets: a socket that can no longer see any project there is closed with 4403, and the others get new attachments. From then on, the mirror check at apply rejects that user's transactions with `forbidden`.
+  - **A successful push deletes its outbox row.** Rows written are 2 per host (outbox insert and delete), plus the mirror row at the host. These are admin writes, inside 0003's 10,000-row reserve.
+  - **A role upgrade reaches the host the same way.** A viewer promoted to member is not left with a permanent `forbidden` that Task 1.11 would roll back.
+  - **A failed push** is covered under "Permissions after a split".
+- **Pull on a miss is only a fallback for ordering races.** Example: an `issue.addLabel` arrives at a host before the push for a just-created label. `applyTransaction` runs inside a synchronous `transactionSync`, so it cannot fetch anything.
+  - Before admission, the host makes an asynchronous pre-pass over the workspace IDs the transaction references: the actor, assignees and label IDs.
+  - If any ID is absent from the mirror, the host awaits one `mirrorRows(ids)` RPC to the workspace object and writes what comes back. Then it applies the transaction synchronously.
+  - The pull fetches only IDs that are absent. A row that is present but stale is the push's job.
 
 ### Permissions after a split
 
@@ -122,29 +141,72 @@ Three operations cross objects, and each is a server-side workflow with its own 
 
 With P2, a host decides permissions from its own tables, using the same `can` and `canSeeProject` calls on the same tables as Phase 1. Connecting to a host checks D1 membership in the Worker, as Task 1.7 does, and the mirror in the object.
 
-**What "immediately" means (Review Focus 3).** Once the admin's action is acknowledged, every host has applied it. Between the workspace commit and a host's `syncAccess` there is a window of one RPC round trip. In that window a host can still fan out a change that was already being applied. Closing that window would need P1's per-fan-out check, so this record accepts the window. If the brief's "immediately" must mean zero window, the propagation order can be reversed for revocations: push to the hosts first, then commit in the workspace. That fails closed, but a failed commit then needs a compensating grant. That is a question for the user, and it does not change the boundary.
+**What "immediately" means (Review Focus 3).**
+
+- **When every push succeeds,** every host has applied a revocation by the time the admin gets the `ack`.
+- **Until a host's `syncAccess` lands,** that host still uses the old mirror, for one RPC round trip after the workspace commit. In that time it fans out every transaction it commits, from anyone, to the removed user's open sockets. It also still applies the removed user's own transactions.
+- **Closing that gap entirely** would need P1's check on every apply and every fan-out, so this record accepts it.
+
+**A failed push.** A `syncAccess` call can fail, for example when the host is overloaded or redeploying. The alarm retries it, but on its own that leaves the gap unbounded, and a removed user could even reconnect: the Worker's D1 check passes for a project-level removal or a downgrade, and the stale mirror admits them. Three measures bound it:
+
+- **The `ack` reports what is still pending.** The workspace object retries a failed push a few times (for example 3 attempts within about 5 s). If any host is still unconfirmed, it sends the `ack` with `pendingHosts: ObjectName[]`, and the admin UI says the change is still propagating. The alarm keeps retrying the outbox row.
+- **Each project object's mirror is a lease.** The mirror counts as current only for `MIRROR_LEASE` (proposed: 60 s) after its last confirmation from the workspace object. A push confirms it, and so does a successful pre-pass pull.
+  - When the lease has expired, the host must confirm before it admits a connection, applies a transaction or fans out a change. Confirming is one `accessVersion()` RPC to the workspace object; if the version is newer, the host fetches the delta. The lease time is kept in memory, so confirming writes no rows. Hibernation loses it, which only forces one extra confirmation.
+  - If the workspace object cannot be reached, the host **fails closed**. It rejects transactions with a temporary code (kept pending by Task 1.11, like `rate_limited`), refuses connections, and holds fan-out.
+  - So with a failed push, the gap lasts at most the lease, not until the alarm succeeds.
+- **The cost of the lease.** A host confirms only when it is active and its lease has run out, so it makes at most one RPC per lease period. That is at most 1,440 requests a day per host at 60 s: 4,320 for *k* = 3 hosts busy around the clock, and far fewer in a working day. A shorter lease bounds the gap more tightly and costs more.
+- **Removal from the whole workspace** is also enforced at the Worker for new connections, but only once the D1 membership row is gone. Task 2.2 should delete that row **before** the object commits the removal: the reverse of an invite's order, so that removal fails closed.
+
+If "immediately" must mean no gap at all, the order can be reversed for revocations: push to the hosts first, then commit in the workspace. That fails closed, but a failed commit then needs a compensating grant. The lease value and this choice are open questions for the user (see "Not settled"); neither changes the boundary.
 
 ### Subscription model and its cost on the Free plan
 
 The model is **S1 with G2: one socket per host object.** The client has one socket to the workspace object and one to each project object that hosts a project it can see. With G2, a typical split workspace has a few project objects (written *k* below), not one per project.
 
-One simulated day for each option, using Task 4.10's day: 10 users and 5,000 edits. This is an estimate. Assumed: 2 tabs per user, 10 connects per tab a day, and *k* = 3 project objects. Searches and MCP calls are left out; they add the same amount to every option except where noted.
+One simulated day for each option, using Task 4.10's day: 10 users and 5,000 edits. This is an estimate. Assumptions:
+
+- 2 tabs per user (20 tabs), 10 connects per tab a day, and *k* = 3 project objects;
+- for keep-alives, every tab open for 24 h and sending one ping per socket every 30 s, which is 2,880 pings per socket a day.
+
+Searches and MCP calls are left out; they add the same amount to every option except where noted.
 
 | | Phase 1 (one object) | S1 (socket per host) | S2 (workspace relays) |
 |---|---|---|---|
 | Socket opens (each 1 Worker request + 1 object request) | 200 | 800 | 200 |
 | Incoming `hello`/`pull` messages | about 200 | about 800 | about 200, plus about 600 relay RPCs |
 | Incoming `tx` messages | 5,000 | 5,000 | 5,000, plus 5,000 relay RPCs |
-| **Object requests a day, messages at 20:1** | **about 460** | **about 1,090** | **about 6,060** |
-| **Object requests a day, messages at 1:1** | **about 5,400** | **about 6,600** | **about 11,000** |
+| Open sockets (20 tabs × sockets per tab) | 20 | 80 | 20 |
+| Keep-alive messages a day (sockets × 2,880) | 57,600 | 230,400 | 57,600 |
+| **Object requests a day, without keep-alives: messages at 20:1** | **about 460** | **about 1,090** | **about 6,060** |
+| **Object requests a day, without keep-alives: messages at 1:1** | **about 5,400** | **about 6,600** | **about 11,000** |
+| Object requests a day, keep-alives counted at 20:1 | about 3,340 | **about 12,610** | **about 8,940** |
+| Object requests a day, keep-alives counted at 1:1 | about 63,000 | about 237,000 (**over the limit**) | about 68,600 |
 | Objects woken per edit | 1 | 1 | 2 |
 | Fan-out CPU per edit | workspace object, all sockets | the host, its own sockets only | workspace object, all sockets, plus serializing every change across an RPC |
 | Sockets per tab | 1 | 1 + *k* | 1 |
 
-- **S1 costs at most about 1,200 more object requests a day than Phase 1**, all of them socket opens and hellos. It adds no per-edit cost.
-- **S2 adds one full-price RPC for each edit and each pull.** That is about +5,600 requests a day here, wherever the 20:1 ratio applies, and it grows with edits. S2 also wakes the workspace object on every edit in every project, so every change passes through one single-threaded object, which is part of what the split was meant to relieve. Catch-up under S2 needs either a merged log in the workspace object, which would double rows written against 0003's budget, or a relayed pull for every batch.
-- **CPU per edit** was not measured for either option. S1's fan-out is the same code as Phase 1 over fewer sockets.
-- **Keep-alives must cost nothing, and with S1 this is a hard rule.** An application-level ping every 30 s on 1 + *k* sockets would be 20 tabs × 4 sockets × 2,880 = **230,400 incoming messages a day**. That is about 11,500 requests at 20:1, or over the whole limit at 1:1. Use protocol pings, or `setWebSocketAutoResponse` (0001's refinement for Task 1.7).
+**Keep-alives decide the request comparison**, and their cost is not settled:
+
+- **If auto-responded messages are not counted as requests,** S1 is cheaper than S2 on requests: 1,090 against 6,060 at 20:1.
+- **If they count at 20:1,** S1's (1 + *k*) sockets per tab make it about 3,700 requests a day dearer than S2: 12,610 against 8,940. Both are well inside 100,000.
+- **If they count at 1:1,** 30-second pings are not affordable in any option. Even Phase 1 would spend 57,600 of the 100,000 a day.
+
+Whatever the answer, keep-alive cost scales with sockets × (1 / ping interval). So the interval must be the longest at which the edge keeps an idle socket open. That needs measuring; this record does not assume a value. S1 can cut its share further without changing the model:
+
+- ping only the workspace socket at the short interval, and the project sockets at the edge's idle limit;
+- or close project sockets in a tab that has been hidden for a few minutes, at the cost of one `hello` each when it comes back.
+
+**Why S1 is chosen.** The reason is per-edit cost and single-threading, not request totals:
+
+- **S2 adds a full-price RPC for every edit and every pull.** That is about +5,600 requests a day here, and it grows with edits. Keep-alives grow with open tabs instead.
+- **S2 wakes two objects per edit**, which doubles active duration per edit.
+- **Under S2, every change in every project passes through the single-threaded workspace object.** Relieving that object is part of what the split is for.
+- **Catch-up under S2** needs either a merged log in the workspace object, which would double rows written against 0003's budget, or a relayed pull for every batch.
+- **Without keep-alives, S1 costs at most about 1,200 more object requests a day than Phase 1**, all of them socket opens and hellos, and adds no per-edit cost.
+
+If measurement shows that auto-responded pings count, Task 4.3 applies the interval measures above before choosing S2.
+
+**CPU per edit** was not measured for either option. S1's fan-out is the same code as Phase 1 over fewer sockets.
 - **Connections.** Browsers limit a profile to a few hundred open WebSockets (Chrome about 255, Firefox 200). G2 keeps 1 + *k* small. G1 with 30 projects and 3 tabs would be about 90 sockets. The client shares nothing between tabs until Task 1.11's later multi-tab leader.
 - **Routing.**
   - The browser knows each project's `host` from its store. It sends a project's transactions on that host's socket, and asks that host for snapshot pages.
@@ -163,7 +225,11 @@ One simulated day for each option, using Task 4.10's day: 10 users and 5,000 edi
 - **Names.** The workspace object keeps the name Task 1.7 gives it, the `workspaceId`. Renaming it later would orphan its storage. A project object is `<workspaceId>:<projectId>`.
 - **The split happens while the project stays writable.** The steps:
   1. The project object copies the project's rows.
-  2. It replays the workspace object's `sync_log` for that project from the point where the copy started. A change's insert carries the full row and an update carries its fields (Task 1.2), so the log can rebuild rows. `activity` and `applied_tx` are append-only and are copied by `created_at` watermark.
+  2. It replays the workspace object's `sync_log` for that project from the point where the copy started. A change's insert carries the full row and an update carries its fields (Task 1.2), so the log can rebuild rows. The replay keys rows on (`entityId`, `projectId`), with rule 10's semantics, so an issue moved in or out during the copy lands correctly.
+     - `activity` and `applied_tx` are append-only and are copied by `created_at` watermark.
+     - The watermark misses the older `activity` of an issue moved **into** the project during the copy. Those rows predate the watermark, and the issue was not in the project at bulk-copy time. The replay sees each such move as an issue `insert` under the project after the copy started, so at cutover the split copies all `activity` for those issue IDs, whatever their `created_at`.
+     - For an issue moved **out** during the copy, the cutover deletes the `activity` rows in the new object whose issue is no longer there.
+     - Comments, label links and attachments need no special step: their scoped `insert` and `delete` changes are in the log.
   3. A short freeze replays the last tail of the log.
   4. **Cutover:** one workspace transaction sets `projects.host` to the new object. That change is logged at workspace sync ID *S*. The new object records `meta.origin = { object: <workspace>, syncId: S }`, and its own sync IDs start at 1.
   5. The workspace object later deletes the project's rows in batches. These deletes are not logged: the rows still exist, in the new object.
@@ -208,12 +274,20 @@ The fixed rule is kept as written. Three conflicts were found:
 
 1. **"No SQL query joins two projects except through a function in `cross-project.ts`."**
    - **`cross-project.ts` cannot run SQL.** It runs in the Worker, and after the split the SQL runs in different objects.
-   - **Read literally, the rule forbids statements Phase 1 needs.** Task 1.8's snapshot (`+project_id IN (…)`), Task 1.7's catch-up over `sync_log`, Task 4.2's prune, and Task 3.6's search and facets each read rows of several projects in one statement.
+   - **"Joins two projects" is ambiguous.** Several Phase 1–3 statements read rows of several projects in one statement: Task 1.8's snapshot (`+project_id IN (…)`), Task 1.7's catch-up over `sync_log`, Task 4.2's prune, and Task 3.6's search (`ORDER BY … LIMIT`) and facets (`GROUP BY`). None of them is a join in the SQL sense, but a reviewer could read the rule either way.
 
-   These statements are safe. Each one serves one object's own stream, or gives a result that merges across objects. **Proposed clarification** (rule 2 below):
-   - a statement may read several projects' rows through an explicit `project_id` list, or through a table local to the object;
-   - it must never *relate* rows of two projects;
-   - every result a user sees as one list across projects is combined by a function in `cross-project.ts`, which calls one RPC per object and merges.
+   These statements are safe because each one is **split-decomposable**: the result for a set of projects equals a merge of the per-project results.
+   - **Snapshot pages and catch-up:** the union.
+   - **Prune:** independent per object.
+   - **Search:** a merge sort of each part's top *n*, then the first *n*.
+   - **Facets:** the sum of the counts.
+
+   What would break after a split is a statement that matches or correlates a row of one project against a row of another. **Proposed amendment** (rule 2 below):
+   - no statement matches or correlates rows of one project against rows of another, whether by `JOIN`, by correlated subquery or by `IN` subquery;
+   - a read over several projects must be split-decomposable, as shown by the split-equivalence test;
+   - every result a user sees as one list across projects is merged by a function in `cross-project.ts`, which calls one RPC per object.
+
+   Task 3.4's `i.id NOT IN (SELECT issue_id FROM issue_labels WHERE label_id = ?)` is allowed: it matches an issue only against its own label links, which are in the same project.
 2. **"Every per-project row carries `project_id`"** holds as written, but three tasks break it:
    - Task 2.1's `issue_labels` has no `project_id`;
    - Task 2.4's `notifications` has none;
@@ -244,12 +318,21 @@ The boundary holds whether or not they are adopted.
    - **Each object has its own** `sync_log`, `applied_tx` and `meta`.
    - **Project objects mirror** `members`, their own `projects` row, their own `project_members` rows, and `labels`, read-only.
 2. **Granularity: G2.** The workspace object remains a host. A split moves one project at a time into an object that hosts only that project.
-3. **Subscription: S1, one socket per host object.** Sync IDs are per object, and the client keeps `lastSyncIds` keyed by object name. A client learns of a split from the `projects.host` change. A project's new object is caught up from `lastSyncId: 0`, which means "since the cutover".
-4. **Permissions: P2, mirrors.** Revocations are pushed to every host before the `ack`, through a durable `access_outbox`. A lookup miss on a new ID pulls from the workspace object.
+3. **Subscription: S1, one socket per host object.**
+   - It is chosen for its per-edit cost and to keep every change off the single workspace object. On request totals S1 wins only if keep-alives cost nothing; that is to be measured.
+   - Sync IDs are per object, and the client keeps `lastSyncIds` keyed by object name.
+   - A client learns of a split from the `projects.host` change. A project's new object is caught up from `lastSyncId: 0`, which means "since the cutover".
+4. **Permissions: P2, mirrors.**
+   - Every workspace-scope write to a mirrored table writes `access_outbox` rows in the same transaction, and those rows are pushed to the affected hosts before the `ack`. If a push still fails after retries, the `ack` lists `pendingHosts`.
+   - Each project object's mirror is a lease of `MIRROR_LEASE`. After it expires, the object confirms with the workspace object before it admits, applies or fans out, and fails closed if it cannot.
+   - Pull on a miss is only an asynchronous pre-apply fallback for IDs that are absent.
 5. **Phase 1 rules.** Rules 1, 2 and 4 are the brief's fixed rule (rule 2 with the clarification above). Each rule says how it is checked.
    1. **Every per-project row carries `project_id`.** `schema.ts` exports `TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">`.
       - Check: a test asserts that every table in `sqlite_master` (except `sqlite_*` tables and FTS5 shadow tables) is classified, and that every `"project"` table has `project_id TEXT NOT NULL`. Each schema task extends the map.
-   2. **No SQL statement relates rows of two projects.** That means no join, subquery or aggregate whose result depends on two projects' rows together. A statement may read several projects only through an explicit `project_id` list, or through an object-local table (`sync_log`, `applied_tx`, `meta`). Anything a user sees as one list across projects comes from a function in `cross-project.ts`.
+   2. **The brief's rule:** no SQL query joins two projects except through a function in `cross-project.ts`. **With the proposed amendment:**
+      - no statement matches or correlates rows of one project against rows of another, whether by `JOIN`, by correlated subquery or by `IN` subquery;
+      - a statement that reads several projects, through an explicit `project_id` list or an object-local table (`sync_log`, `applied_tx`, `meta`), must be split-decomposable: its result for a set of projects equals the merge of the per-project results;
+      - anything a user sees as one list across projects is merged by a function in `cross-project.ts`.
       - Check: every PR that adds SQL is reviewed for joins; joins between project tables go through `issue_id` or carry `a.project_id = b.project_id`.
       - Check: **split-equivalence tests.** For snapshot (1.8), catch-up (1.7), and search and facets (3.6), the result for projects {A, B} equals the merge of the results for {A} and for {B}.
    3. **Only `cross-project.ts` gets Durable Object stubs.**
@@ -262,14 +345,16 @@ The boundary holds whether or not they are adopted.
       - Check: tests in 1.7, 1.8 and 1.10.
    5. **One transaction has one scope.** `Transaction` gains `projectId: string | null`. `OP_SCOPE: Record<Op["kind"], "project" | "workspace">` lives in `packages/sync`. Apply rejects with `invalid` any op whose target is outside the scope.
       - Check: the `Record` type covers every op kind, and a 1.6 test does the rest.
-   6. **Project-scope apply code reads workspace tables** only from the mirrored set (`members`, `projects`, `project_members`, `labels`), only by key, and never writes them. Workspace-scope ops are applied in their own function, which ends by calling `onAccessChanged(userIds, projectIds)`. In Phase 1 that function only runs `refreshVisibility`.
+   6. **Project-scope apply code reads workspace tables** only from the mirrored set (`members`, `projects`, `project_members`, `labels`), only by key, and never writes them. Workspace-scope ops are applied in their own function, which ends by calling `onMirrorChanged(rows)` whenever it wrote a mirrored table. In Phase 1 that hook only runs `refreshVisibility`. After a split, it writes `access_outbox` rows in the same transaction, and the object pushes them after the commit.
       - Check: review of the file layout in `apply.ts`.
    7. **Project rows refer to workspace rows by ID**, never by a copied name. This includes label IDs in `activity`.
       - Check: review in 2.1.
    8. **Per-project state that changes with project writes lives in project tables.** The issue counter is in `counters`, not in `projects`.
       - Check: rule 1's test classifies `projects` as `"workspace"`, and a 1.6 test asserts that `issue.create` writes no row of a `"workspace"` table.
-   9. **`sync_log` is a complete data log for project tables.** Every write to a project table appears as a change from which the row can be rebuilt. The exceptions are the append-only `activity` and `applied_tx` tables and the `counters` row. The log has no synthetic changes; for example, Task 4.1's "remove from client" is decided at fan-out, not logged as a delete.
-      - Check: a 1.6 test applies random transactions, rebuilds `issues` from `sync_log` alone, and compares the result with the table.
+   9. **`sync_log` is a complete data log for project tables, scoped by project.** Every write to a project table appears as a change, under the row's `projectId`, from which the row can be rebuilt. The exceptions are the append-only `activity` and `applied_tx` tables and the `counters` row.
+      - A `delete` under `projectId` P means the entity left P: it was deleted or moved out.
+      - The log has no synthetic changes, meaning changes that describe what a client may see rather than the data. For example, Task 4.1's "remove from client" is decided at fan-out, not logged as a delete.
+      - Check: a 1.6 test applies random transactions and rebuilds `issues` from `sync_log` alone, keyed on (`entityId`, `projectId`) with rule 10's semantics, then compares the result with the table. From Task 3.10 on, the random transactions include `issue.move`.
    10. **The client applies an `update` or `delete` of a project entity only when the change's `projectId` equals the stored row's.** An `insert` upserts. `resnapshot(object)` clears only the entities that object owns.
        - Check: tests in 1.10.
 6. **`cross-project.ts` in Phase 1** is created by Task 1.7 (not 4.3). It runs no SQL. With one object it is a pass-through:
@@ -305,12 +390,12 @@ These are proposed plan edits; none has been applied. Tasks not listed need no c
 - **Task 1.6.**
   - Apply checks the transaction's scope (rule 5), and splits project-scope from workspace-scope apply (rule 6).
   - `issue.create` writes `counters`.
-  - Add the tests `a transaction whose ops span two projects is invalid`, `issue.create writes no workspace table` and `replaying sync_log rebuilds issues` (rule 9).
+  - Add the tests `a transaction whose ops span two projects is invalid`, `issue.create writes no workspace table` and `replaying sync_log rebuilds issues` (rule 9, keyed on `entityId` and `projectId`).
   - The rows-written budgets are unchanged.
 - **Task 1.7.**
   - Create `cross-project.ts`, and route through `workspaceStub`.
   - Add the ESLint rule (rule 3) and the `hello.object` check.
-  - `refreshVisibility` is reached through `onAccessChanged`.
+  - `refreshVisibility` is reached through `onMirrorChanged`.
   - Add the test `hello for another object gets resnapshot`, and the split-equivalence test for catch-up.
 - **Task 1.8.**
   - The snapshot cursor becomes `{ syncId, entityIndex, afterId }`, and the first page returns `object`.
@@ -323,6 +408,7 @@ These are proposed plan edits; none has been applied. Tasks not listed need no c
   - `SyncClient` takes `object: ObjectName`, and sends only the outbox transactions whose host is that object.
   - A 4403 close leaves the workspace only when it comes from the workspace object; from a project object it drops that object's data.
   - Phase 4 adds a manager that runs one `SyncClient` per host.
+  - **Keep-alives.** The keep-alive is an application message answered by `setWebSocketAutoResponse`, at the longest interval the edge allows for an idle socket. This matters even in Phase 1: if auto-responded messages count 1:1, 30-second pings from 20 tabs open around the clock would use 57,600 of the 100,000 daily object requests (see "Subscription model").
 
 **Phase 2**
 
@@ -330,9 +416,11 @@ These are proposed plan edits; none has been applied. Tasks not listed need no c
   - `issue_labels` gains `project_id`, and `labels` stays workspace-wide.
   - `activity` stores label IDs.
   - `issue.addLabel` validates the label against the `labels` table, which becomes a mirror after a split.
+  - `label.create`, `label.update` and `label.archive` write a mirrored table, so they call `onMirrorChanged` (rule 6).
 - **Task 2.2.**
   - `member.*` and `project.*` are workspace scope.
-  - `member.remove`, `member.setRole`, `project.setMembers` and a visibility change call `onAccessChanged`. After a split, that call pushes to the hosts before the `ack`.
+  - Every op that writes `members`, `projects` or `project_members` calls `onMirrorChanged`. That covers adding a member (invite accept), `member.remove`, `member.setRole` (upgrades as well as downgrades), `project.create`, `project.update`, `project.setMembers` and visibility changes. After a split, the hook pushes to the hosts before the `ack`.
+  - `member.remove` deletes the D1 membership row **before** the object commits the removal. Removal then fails closed at the Worker for new connections. This is the reverse of an invite's order.
 - **Task 2.3.**
   - Attachments live in the host.
   - The R2 key prefix stays per workspace.
@@ -373,17 +461,44 @@ These are proposed plan edits; none has been applied. Tasks not listed need no c
     - Copy online with log replay and a cutover freeze, not a project frozen for the whole copy.
     - During the freeze, use the temporary `moved` code rather than `conflict`. Task 1.11 rolls back on `conflict`, so users would lose edits.
     - Set a daily rows budget for the copy (`SPLIT_ROWS_PER_DAY`), with progress shown to the owner.
+    - The replay keys rows on (`entityId`, `projectId`). At cutover, copy all `activity` of issues moved in during the copy, and delete the `activity` of issues moved out.
   - **The offer.**
     - Offer to create new projects in their own object once the workspace passes a size threshold.
     - Replace "offered at 80%" with a threshold computed from the copy's rows cost, about 10,000 rows per MB: 80% of 1 GB cannot be relieved in a reasonable time on Free.
-    - Add `access_outbox` and `syncAccess`.
-    - Add tests: `client says hello from 0 to the new object after cutover and misses nothing`, `snapshot across a cutover restarts`, `a resent outbox transaction after cutover is replayed, not applied twice` and `issue.move across objects shows the issue once`.
+  - **Mirrors.**
+    - Add `access_outbox`, `syncAccess(rows, version)`, `accessVersion()` and `mirrorRows(ids)`.
+    - Add the pre-apply pull for absent IDs, `MIRROR_LEASE` with fail-closed confirmation, and `pendingHosts` in the `ack`.
+  - **Keep-alives.** Before choosing between S1 and S2 for good, measure whether auto-responded messages count as requests. If they do, ping project sockets at the edge's idle limit only, or close them in hidden tabs.
+  - **Tests to add:**
+    - `client says hello from 0 to the new object after cutover and misses nothing`;
+    - `snapshot across a cutover restarts`;
+    - `a resent outbox transaction after cutover is replayed, not applied twice`;
+    - `issue.move across objects shows the issue once`;
+    - `a role upgrade reaches the host and the next edit is accepted`;
+    - `project.update of the key changes the key in the host's next ack`;
+    - `with a failed push, the host fails closed after the lease`;
+    - `an issue moved into a project during the copy keeps its older activity`.
 - **Task 4.4.** The cursor holds one position per host, not per project. Merged free-text results are ordered approximately (FTS5 rank is per object).
 - **Tasks 4.5 and 4.6.** Imports and bulk edits build one transaction per scope and route through `cross-project.ts`.
-- **Task 4.10.** When a split workspace is simulated, count 1 + *k* socket opens per connect, and the access pushes.
+- **Task 4.10.**
+  - When a split workspace is simulated, count 1 + *k* socket opens per connect, the mirror pushes and the lease confirmations.
+  - Keep tabs open with keep-alives running, and report the object requests that keep-alives account for.
 
 ## Not settled
 
-- **Whether the Free plan's 100,000 daily object requests count incoming WebSocket messages at 20:1**, as billing does, or at 1:1. S1 is chosen under both readings. Task 4.10's day simulation reads the real count.
+- **Whether the Free plan's 100,000 daily object requests count incoming WebSocket messages at 20:1**, as billing does, or at 1:1. Task 4.10's day simulation reads the real count.
+- **Whether messages answered by `setWebSocketAutoResponse` count as requests at all.** The pricing page says only that they cost no duration. This decides the request comparison between S1 and S2, and Phase 1's own keep-alive budget, as follows:
+
+  | If auto-responded messages count… | S1 requests a day | S2 requests a day |
+  |---|---|---|
+  | not at all | about 1,090 | about 6,060 |
+  | at 20:1 | about 12,610 | about 8,940 |
+  | at 1:1 | about 237,000 (over the limit) | about 68,600 |
+
+  Task 4.10, or a small probe on staging before Task 4.3, measures it: hold sockets open with pings for an hour, then read the object request count from GraphQL. The idle limit at the edge, which sets the longest usable ping interval, is measured the same way.
 - **The split's rows cost of about 10,000 rows per MB** is an estimate from assumed row sizes. Task 4.3 should measure it on a seeded project locally before fixing the offer threshold.
-- **The revocation window** (one RPC round trip, after the workspace commit) is accepted here. If Review Focus 3 must mean zero window, reverse the order for revocations (see "Permissions after a split").
+- **The revocation window.**
+  - When every push succeeds, the window is one RPC round trip after the workspace commit. During it the host fans out every transaction it commits to the removed user's open sockets, and still applies that user's own transactions.
+  - When a push fails, the window is bounded by `MIRROR_LEASE` (proposed: 60 s), after which the host fails closed.
+  - This record accepts both bounds. The lease value is a trade: at most 1,440 confirmations a day per active host at 60 s.
+  - If Review Focus 3 must mean no window at all, reverse the order for revocations (see "Permissions after a split"). That is the user's call.
