@@ -1,0 +1,6 @@
+# Standalone root for the throwaway snapshot-paging spike (0.7). Not part of the Filigree workspace.
+packages: []
+minimumReleaseAge: 1440
+allowBuilds:
+  esbuild: true
+  workerd: true

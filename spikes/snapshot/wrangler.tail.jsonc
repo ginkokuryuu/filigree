@@ -1,0 +1,9 @@
+// Throwaway Tail Worker for Spike 0.7: receives the trace items of `filigree-spike-snapshot` (attached through
+// wrangler.tailcheck.jsonc) and writes one Analytics Engine point per item. Deleted afterwards.
+{
+  "name": "filigree-spike-snapshot-tail",
+  "main": "tail/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "analytics_engine_datasets": [{ "binding": "SPIKE_AE", "dataset": "filigree_spike_snapshot" }]
+}

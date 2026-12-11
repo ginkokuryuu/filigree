@@ -1,0 +1,655 @@
+[
+ {
+  "bucket": "snap:250",
+  "sent": 80,
+  "used": 50,
+  "captured": 48,
+  "worst": {
+   "p50": 2,
+   "p90": 3,
+   "p99": 5,
+   "max": 5,
+   "mean": 1.9166666666666667
+  },
+  "do": {
+   "p50": 1,
+   "p99": 5,
+   "max": 5,
+   "wallP50": 2,
+   "wallP99": 5
+  },
+  "worker": {
+   "p50": 0,
+   "p99": 2,
+   "max": 2
+  },
+  "bytesMedian": 163520,
+  "bytesMax": 166997,
+  "items": "250",
+  "clientMsP50": 107.93950000000768,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 3,
+    "wallTime": 4
+   },
+   {
+    "role": "worker",
+    "cpuTime": 0,
+    "wallTime": 18
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snap:500",
+  "sent": 120,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 3,
+   "p90": 6,
+   "p99": 8,
+   "max": 8,
+   "mean": 3.54
+  },
+  "do": {
+   "p50": 3,
+   "p99": 8,
+   "max": 8,
+   "wallP50": 3,
+   "wallP99": 9
+  },
+  "worker": {
+   "p50": 0,
+   "p99": 2,
+   "max": 2
+  },
+  "bytesMedian": 326244,
+  "bytesMax": 330510,
+  "items": "500",
+  "clientMsP50": 104.8241000000271,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 6,
+    "wallTime": 7
+   },
+   {
+    "role": "worker",
+    "cpuTime": 0,
+    "wallTime": 16
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snap:1000",
+  "sent": 80,
+  "used": 50,
+  "captured": 49,
+  "worst": {
+   "p50": 6,
+   "p90": 12,
+   "p99": 18,
+   "max": 18,
+   "mean": 6.63265306122449
+  },
+  "do": {
+   "p50": 6,
+   "p99": 18,
+   "max": 18,
+   "wallP50": 6,
+   "wallP99": 20
+  },
+  "worker": {
+   "p50": 0,
+   "p99": 2,
+   "max": 2
+  },
+  "bytesMedian": 653378,
+  "bytesMax": 658416,
+  "items": "1000",
+  "clientMsP50": 162.10099999999966,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 18,
+    "wallTime": 20
+   },
+   {
+    "role": "worker",
+    "cpuTime": 0,
+    "wallTime": 31
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snap:2000",
+  "sent": 80,
+  "used": 50,
+  "captured": 48,
+  "worst": {
+   "p50": 12,
+   "p90": 17,
+   "p99": 25,
+   "max": 25,
+   "mean": 12.583333333333334
+  },
+  "do": {
+   "p50": 12,
+   "p99": 25,
+   "max": 25,
+   "wallP50": 22,
+   "wallP99": 40
+  },
+  "worker": {
+   "p50": 0,
+   "p99": 3,
+   "max": 3
+  },
+  "bytesMedian": 1308260,
+  "bytesMax": 1310021,
+  "items": "2000",
+  "clientMsP50": 240.43769999999495,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 15,
+    "wallTime": 22
+   },
+   {
+    "role": "worker",
+    "cpuTime": 1,
+    "wallTime": 26
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snaprpc:250",
+  "sent": 80,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 1,
+   "p90": 3,
+   "p99": 5,
+   "max": 5,
+   "mean": 1.7
+  },
+  "do": {
+   "p50": 1,
+   "p99": 5,
+   "max": 5,
+   "wallP50": 13,
+   "wallP99": 93
+  },
+  "worker": {
+   "p50": 1,
+   "p99": 3,
+   "max": 3
+  },
+  "bytesMedian": 163374,
+  "bytesMax": 166997,
+  "items": "250",
+  "clientMsP50": 96.16229999999632,
+  "round0": [
+   {
+    "role": "worker",
+    "cpuTime": 1,
+    "wallTime": 18
+   },
+   {
+    "role": "do",
+    "cpuTime": 1,
+    "wallTime": 13
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snaprpc:500",
+  "sent": 80,
+  "used": 50,
+  "captured": 48,
+  "worst": {
+   "p50": 3,
+   "p90": 7,
+   "p99": 10,
+   "max": 10,
+   "mean": 3.5416666666666665
+  },
+  "do": {
+   "p50": 3,
+   "p99": 10,
+   "max": 10,
+   "wallP50": 18,
+   "wallP99": 143
+  },
+  "worker": {
+   "p50": 2,
+   "p99": 9,
+   "max": 9
+  },
+  "bytesMedian": 327386,
+  "bytesMax": 330944,
+  "items": "500",
+  "clientMsP50": 108.68169999998645,
+  "round0": [
+   {
+    "role": "worker",
+    "cpuTime": 1,
+    "wallTime": 17
+   },
+   {
+    "role": "do",
+    "cpuTime": 2,
+    "wallTime": 14
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snaprpc:1000",
+  "sent": 80,
+  "used": 50,
+  "captured": 47,
+  "worst": {
+   "p50": 7,
+   "p90": 13,
+   "p99": 18,
+   "max": 18,
+   "mean": 8.191489361702128
+  },
+  "do": {
+   "p50": 5,
+   "p99": 18,
+   "max": 18,
+   "wallP50": 31,
+   "wallP99": 218
+  },
+  "worker": {
+   "p50": 5,
+   "p99": 14,
+   "max": 14
+  },
+  "bytesMedian": 653323,
+  "bytesMax": 658416,
+  "items": "1000",
+  "clientMsP50": 156.63019999995595,
+  "round0": [
+   {
+    "role": "worker",
+    "cpuTime": 5,
+    "wallTime": 34
+   },
+   {
+    "role": "do",
+    "cpuTime": 6,
+    "wallTime": 25
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snaprpc:2000",
+  "sent": 120,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 11,
+   "p90": 20,
+   "p99": 30,
+   "max": 30,
+   "mean": 12.98
+  },
+  "do": {
+   "p50": 11,
+   "p99": 30,
+   "max": 30,
+   "wallP50": 42,
+   "wallP99": 216
+  },
+  "worker": {
+   "p50": 5,
+   "p99": 24,
+   "max": 24
+  },
+  "bytesMedian": 1308260,
+  "bytesMax": 1310021,
+  "items": "2000",
+  "clientMsP50": 271.07970000000205,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 13,
+    "wallTime": 43
+   },
+   {
+    "role": "worker",
+    "cpuTime": 5,
+    "wallTime": 49
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "catchup-ins:250",
+  "sent": 80,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 2,
+   "p90": 3,
+   "p99": 7,
+   "max": 7,
+   "mean": 2.12
+  },
+  "do": {
+   "p50": 2,
+   "p99": 7,
+   "max": 7,
+   "wallP50": 2,
+   "wallP99": 8
+  },
+  "bytesMedian": 232018,
+  "bytesMax": 233837,
+  "items": "250",
+  "clientMsP50": 71.00500000000466,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 2,
+    "wallTime": 3
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "catchup-ins:500",
+  "sent": 120,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 3,
+   "p90": 5,
+   "p99": 7,
+   "max": 7,
+   "mean": 3.56
+  },
+  "do": {
+   "p50": 3,
+   "p99": 7,
+   "max": 7,
+   "wallP50": 4,
+   "wallP99": 8
+  },
+  "bytesMedian": 463658,
+  "bytesMax": 466418,
+  "items": "500",
+  "clientMsP50": 96.4893000000011,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 4,
+    "wallTime": 4
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "catchup-ins:1000",
+  "sent": 120,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 6,
+   "p90": 10,
+   "p99": 14,
+   "max": 14,
+   "mean": 7.16
+  },
+  "do": {
+   "p50": 6,
+   "p99": 14,
+   "max": 14,
+   "wallP50": 8,
+   "wallP99": 17
+  },
+  "bytesMedian": 926699,
+  "bytesMax": 929239,
+  "items": "1000",
+  "clientMsP50": 146.3178000000771,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 12,
+    "wallTime": 15
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "catchup-ins:2000",
+  "sent": 80,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 13,
+   "p90": 17,
+   "p99": 29,
+   "max": 29,
+   "mean": 14.38
+  },
+  "do": {
+   "p50": 13,
+   "p99": 29,
+   "max": 29,
+   "wallP50": 16,
+   "wallP99": 32
+  },
+  "bytesMedian": 1852497,
+  "bytesMax": 1854375,
+  "items": "2000",
+  "clientMsP50": 272.55320000002393,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 15,
+    "wallTime": 18
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "catchup-upd:250",
+  "sent": 80,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 1,
+   "p90": 2,
+   "p99": 4,
+   "max": 4,
+   "mean": 1.32
+  },
+  "do": {
+   "p50": 1,
+   "p99": 4,
+   "max": 4,
+   "wallP50": 1,
+   "wallP99": 5
+  },
+  "bytesMedian": 79500,
+  "bytesMax": 79831,
+  "items": "250",
+  "clientMsP50": 41.8982000000251,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 3,
+    "wallTime": 3
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "catchup-upd:500",
+  "sent": 120,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 2,
+   "p90": 3,
+   "p99": 5,
+   "max": 5,
+   "mean": 2.16
+  },
+  "do": {
+   "p50": 2,
+   "p99": 5,
+   "max": 5,
+   "wallP50": 2,
+   "wallP99": 6
+  },
+  "bytesMedian": 158899,
+  "bytesMax": 159412,
+  "items": "500",
+  "clientMsP50": 47.55559999999241,
+  "round0": [],
+  "nonOk": 0
+ },
+ {
+  "bucket": "catchup-upd:1000",
+  "sent": 120,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 4,
+   "p90": 6,
+   "p99": 13,
+   "max": 13,
+   "mean": 4.52
+  },
+  "do": {
+   "p50": 4,
+   "p99": 13,
+   "max": 13,
+   "wallP50": 5,
+   "wallP99": 14
+  },
+  "bytesMedian": 317827,
+  "bytesMax": 318339,
+  "items": "1000",
+  "clientMsP50": 57.10719999999856,
+  "round0": [],
+  "nonOk": 0
+ },
+ {
+  "bucket": "catchup-upd:2000",
+  "sent": 80,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 7,
+   "p90": 10,
+   "p99": 17,
+   "max": 17,
+   "mean": 7.72
+  },
+  "do": {
+   "p50": 7,
+   "p99": 17,
+   "max": 17,
+   "wallP50": 8,
+   "wallP99": 20
+  },
+  "bytesMedian": 635682,
+  "bytesMax": 635980,
+  "items": "2000",
+  "clientMsP50": 76.49910000000091,
+  "round0": [],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snap-sparse8:250",
+  "sent": 80,
+  "used": 50,
+  "captured": 50,
+  "worst": {
+   "p50": 4,
+   "p90": 6,
+   "p99": 8,
+   "max": 8,
+   "mean": 4
+  },
+  "do": {
+   "p50": 4,
+   "p99": 8,
+   "max": 8,
+   "wallP50": 4,
+   "wallP99": 9
+  },
+  "worker": {
+   "p50": 1,
+   "p99": 5,
+   "max": 5
+  },
+  "bytesMedian": 163930,
+  "bytesMax": 164728,
+  "items": "250",
+  "clientMsP50": 233.66360000002896,
+  "round0": [
+   {
+    "role": "do",
+    "cpuTime": 3,
+    "wallTime": 4
+   },
+   {
+    "role": "worker",
+    "cpuTime": 2,
+    "wallTime": 200
+   }
+  ],
+  "nonOk": 0
+ },
+ {
+  "bucket": "snap-naive:500",
+  "sent": 80,
+  "used": 50,
+  "captured": 48,
+  "worst": {
+   "p50": 7,
+   "p90": 13,
+   "p99": 27,
+   "max": 27,
+   "mean": 7.9375
+  },
+  "do": {
+   "p50": 7,
+   "p99": 27,
+   "max": 27,
+   "wallP50": 7,
+   "wallP99": 28
+  },
+  "worker": {
+   "p50": 1,
+   "p99": 2,
+   "max": 2
+  },
+  "bytesMedian": 327655,
+  "bytesMax": 330944,
+  "items": "500",
+  "clientMsP50": 143.9039000000048,
+  "round0": [
+   {
+    "role": "worker",
+    "cpuTime": 2,
+    "wallTime": 39
+   }
+  ],
+  "nonOk": 0
+ }
+]

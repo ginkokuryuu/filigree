@@ -1,0 +1,14 @@
+// Throwaway Worker for Spike 0.7 (snapshot paging CPU), deployed to the Free plan staging account as its own
+// Worker and deleted afterwards. CPU per invocation comes from `wrangler tail --format json` (TraceItem.cpuTime):
+// a Tail Worker is not available on the Free plan (see wrangler.tailcheck.jsonc). The GraphQL Analytics API
+// (scripts/graphql.ts) cross-checks it. The SPIKE_KEY secret gates every route.
+{
+  "name": "filigree-spike-snapshot",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "SNAP", "class_name": "SnapshotObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SnapshotObject"] }]
+}

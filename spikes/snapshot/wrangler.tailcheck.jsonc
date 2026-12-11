@@ -1,0 +1,14 @@
+// wrangler.jsonc plus `tail_consumers`. The Free plan account accepted it on 2026-12-11 (an earlier, unfinished
+// run of this spike had noted API code 100150, "Workers Paid plan required"; that no longer reproduces).
+// The second measurement run (s07r4) used this config so that every trace item also reached the Tail Worker.
+{
+  "name": "filigree-spike-snapshot",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "SNAP", "class_name": "SnapshotObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SnapshotObject"] }],
+  "tail_consumers": [{ "service": "filigree-spike-snapshot-tail" }]
+}

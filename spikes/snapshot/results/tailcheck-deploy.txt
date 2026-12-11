@@ -1,0 +1,14 @@
+
+ ⛅️ wrangler 4.171.1 (update available 4.173.1)
+───────────────────────────────────────────────
+Total Upload: 9.77 KiB / gzip: 2.91 KiB
+Your Worker has access to the following bindings:
+Binding                        Resource            
+env.SNAP (SnapshotObject)      Durable Object      
+
+Your Worker is sending Tail events to the following Workers:
+- filigree-spike-snapshot-tail
+Uploaded filigree-spike-snapshot (5.24 sec)
+Deployed filigree-spike-snapshot triggers (1.87 sec)
+  https://filigree-spike-snapshot.<subdomain>.workers.dev
+Current Version ID: 3557f1f1-c693-4f41-a3bc-73b414baf4bd

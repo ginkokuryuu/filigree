@@ -1,0 +1,16 @@
+runId,phase,kind,size,i,rid,role,event,cpuTime,wallTime,outcome,bytes,items,more,status,clientMs
+s07r3,cold,snap,250,0,s07r3-cold-snap-250-0,do,fetch /snapshot,3,30,ok,161497,250,,200,1435.4
+s07r3,cold,snap,250,0,s07r3-cold-snap-250-0,worker,fetch /snapshot,13,78,ok,161497,250,,200,1435.4
+s07r3,cold,snap,250,1,s07r3-cold-snap-250-1,do,fetch /snapshot,5,8,ok,165165,250,,200,344.7
+s07r3,cold,snap,250,1,s07r3-cold-snap-250-1,worker,fetch /snapshot,4,37,ok,165165,250,,200,344.7
+s07r3,cold,snap,250,2,s07r3-cold-snap-250-2,do,fetch /snapshot,5,9,ok,165603,250,,200,553.9
+s07r3,cold,snap,250,2,s07r3-cold-snap-250-2,worker,fetch /snapshot,3,39,ok,165603,250,,200,553.9
+s07r3,cold,snap,250,3,s07r3-cold-snap-250-3,do,fetch /snapshot,5,10,ok,161778,250,,200,417.6
+s07r3,cold,snap,250,3,s07r3-cold-snap-250-3,worker,fetch /snapshot,1,32,ok,161778,250,,200,417.6
+s07r3,cold,snap,250,4,s07r3-cold-snap-250-4,do,fetch /snapshot,5,10,ok,164803,250,,200,483.9
+s07r3,cold,snap,250,4,s07r3-cold-snap-250-4,worker,fetch /snapshot,2,39,ok,164803,250,,200,483.9
+s07r3,cold,catchup-ins,250,0,s07r3-cold-catchup-ins-250-0,do,ws message,6,11,ok,231366,250,true,200,72.7
+s07r3,cold,catchup-ins,250,1,s07r3-cold-catchup-ins-250-1,do,ws message,2,4,ok,232431,250,true,200,72.4
+s07r3,cold,catchup-ins,250,2,s07r3-cold-catchup-ins-250-2,do,ws message,4,9,ok,231584,250,true,200,336.6
+s07r3,cold,catchup-ins,250,3,s07r3-cold-catchup-ins-250-3,do,ws message,3,5,ok,231971,250,true,200,75.1
+s07r3,cold,catchup-ins,250,4,s07r3-cold-catchup-ins-250-4,do,ws message,6,12,ok,233733,250,true,200,102.7

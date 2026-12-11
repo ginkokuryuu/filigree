@@ -1,0 +1,19 @@
+{
+  "name": "filigree-spike-snapshot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "types": "wrangler types worker/worker-configuration.d.ts",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc -p tsconfig.json",
+    "load": "node scripts/load.ts",
+    "measure": "node scripts/measure.ts",
+    "analyze": "node scripts/analyze.ts",
+    "cold": "node scripts/cold.ts",
+    "catchupmax": "node scripts/catchupmax.ts",
+    "graphql": "node scripts/graphql.ts"
+  },
+  "devDependencies": {
+    "wrangler": "4.171.1"
+  }
+}
