@@ -1,0 +1,13 @@
+{
+  "name": "filigree-spike-write-cost",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "measure": "node scripts/run.ts",
+    "types": "wrangler types worker/worker-configuration.d.ts",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "wrangler": "4.171.1"
+  }
+}

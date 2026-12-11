@@ -1,0 +1,12 @@
+// Throwaway Worker for Spike 0.8 (rows written per edit). Never deployed: scripts/run.ts starts it locally
+// through wrangler's `unstable_startWorker` (workerd + miniflare), measures, and disposes it.
+{
+  "name": "filigree-spike-write-cost",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [{ "name": "COST", "class_name": "CostObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CostObject"] }]
+}
