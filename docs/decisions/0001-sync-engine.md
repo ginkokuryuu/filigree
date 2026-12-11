@@ -53,7 +53,7 @@ Deliberate differences:
 - **The first load is a paged snapshot** (decision 0002), not a single pull.
 - **Visibility is per project.**
 
-As the plan stands, Task 1.7's fan-out sends the changes themselves rather than a poke; the plan text was not changed on this point.
+Task 1.7's fan-out sends the changes themselves rather than a poke (ruling 2026-12-12): a poke would cost every client one more round trip and one more billed request per transaction.
 
 ## Consequences for this plan
 
