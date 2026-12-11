@@ -47,6 +47,7 @@ The Free plan allows **100,000 SQLite rows written a day** per account for Durab
   - `issue.delete` (3.8) sets `deleted_at`, `deleted_by` and `updated_at`, and writes one `activity` row.
   - `activity` is not a `sync_log` entity of its own.
 - **FTS5 shadow tables.** After every transaction the object compares FTS5's shadow tables (`_data`, `_idx`, `_docsize`, `_content`, `_config`) with their previous state and counts the rows inserted, changed or deleted. A row rewritten with identical content is not seen, so this is a lower bound.
+- **Removed index entries.** `rowsWritten` does not count these, so the harness derives them for every `UPDATE` and `DELETE` from the statement and the live schema. It checks the derivation against `rowsWritten − 1` on every `UPDATE` without triggers.
 - **Text length.** Description updates of 100, 1,000, 10,000 and 100,000 characters (the `issueDescription` limit), 5 of each.
 - **Long mixed run.** 400 transactions in the working-day mix (below) for each FTS configuration. FTS5 merges segments rarely but in large writes, and this run spreads that cost over many edits.
 - **Query cost of the index drops.** 8,000 issues (8 projects × 1,000) with 0–2 labels each. For each query: `EXPLAIN QUERY PLAN` and `cursor.rowsRead` for one page of 50.
@@ -152,13 +153,42 @@ Two read costs turned up along the way. Neither changes this decision.
   - **Load test, on staging:** Task 1.9's 50 edits per push come to about 465 rows with their prune, or about 5,000 a day at 10 pushes. The one-time `loadtest` seed (about 20,000 rows) does not fit in the reserve, so it should run on a quiet day.
   - **Admin and later rows:** workspace init and migrations, member, project and label admin, trash purge, and rows from later tasks that are not modelled here (2.3 attachments, 3.7 saved searches). Notifications (2.4) are not covered by the reserve; see Consequences.
 
-| Schema | Mix: rows per edit (tx + prune) | **Mix: edits a day** | Heaviest single op | Worst case: rows per edit | **Worst case: edits a day** |
+| Schema (`rowsWritten` only, before notifications) | Mix: rows per edit (tx + prune) | **Mix: edits a day** | Heaviest single op | Worst case: rows per edit | **Worst case: edits a day** |
 |---|---|---|---|---|---|
 | Spec (1.5 + 2.1 + 3.4 as written) | 14.6 | 6,181 | `issue.addLabel` | 18 | 5,000 |
 | Proposed, before 3.4 (no FTS) | 8.8 | 10,192 | `issue.create` | 11 | 8,181 |
 | **Proposed, with FTS** | **9.3** | **9,667** | `issue.create` | 12 | **7,500** |
 
-- **If FTS5 shadow rows were billed** (see "Not settled locally"), the proposed schema would cost 11.8 rows per edit in the mix (long-run mean, merges included), which is **7,599** edits a day. The spec as written would cost 22.5, which is 4,002.
+These figures count only `rowsWritten`, and they are before notifications. The sensitivity below widens them into a range.
+
+**Sensitivity.** Two kinds of write are not in `rowsWritten`, and production may or may not bill them (see "Not settled locally"):
+
+- **Removed index entries.** An `UPDATE` removes the old entry from every index that holds a SET column. A `DELETE` removes one entry per index, apart from a `WITHOUT ROWID` table's own primary key.
+  - The harness derives these per statement from the live schema (`pragma_index_list`). For all 26 `UPDATE`s where it can be checked, the derivation equals `rowsWritten − 1`.
+  - In the proposed schema: 3 per state or assignee change; 1 per title, description or priority change, and per comment or label change; 0 per create and 0 in the prune.
+  - **1.92 per edit** in the mix.
+- **FTS5 shadow rows.** **2.53 per edit** in the mix: the long-run mean, merges included.
+
+**Notifications (Task 2.4)** add counted rows on top. They were not measured; the estimate is 2–3 per edit (see Consequences).
+
+Proposed schema with FTS, in the mix:
+
+| What production bills | Rows per edit | Edits a day | With notifications (+2 to +3 rows per edit) |
+|---|---|---|---|
+| `rowsWritten` only | 9.31 | **9,667** | 7,311–7,957 |
+| + removed index entries | 11.23 | 8,014 | |
+| + FTS5 shadow rows | 11.84 | 7,599 | |
+| + both | 13.76 | 6,539 | **5,369**–5,709 |
+
+The spec as written gives 6,181 on `rowsWritten` alone and 3,540 with both, or 3,167–3,282 once notifications are added.
+
+**Range and planning value.** For the proposed schema, edits a day lie between **5,369** and **9,667**:
+
+- **5,369** is the low end: every unsettled item goes the wrong way, and notifications cost +3 rows per edit.
+- **9,667** is the high end: production bills only `rowsWritten`, and there are no notifications yet.
+
+Every open item pushes the figure down. The shadow mean was also measured on an index of only about 2,000 documents, and FTS5's merges grow with the index. So the plan uses the low end, rounded down: a **planning value of 5,000 edits a day**, until Task 4.10 has measured what production bills. 9,667 is not a planning value.
+
 - **An all-fields update is the single heaviest transaction**, at 13 rows plus 2 for the prune. It carries five edits' worth of activity, so it is not used as the worst case.
 - **The limit is per account, not per workspace.** These figures are for a whole deployment.
 
@@ -192,12 +222,22 @@ Two read costs turned up along the way. Neither changes this decision.
    | `label.update` | – | 3 | 3 |
    | `issue.delete` (Task 3.8) | – | – | 5 |
 
-4. **Edits per day: 9,667 in the mix (use 9,600 in the plan) and 7,500 in the worst case**, with the proposed schema. The schema as written would allow 6,181 and 5,000.
+4. **Edits per day, with the proposed schema: a range of 5,369–9,667 in the mix, and a planning value of 5,000.**
+   - **9,667** assumes production bills only `rowsWritten` and that notifications don't exist yet. It is the figure before Task 2.4. On the same basis, the worst case (every edit an `issue.create`) is 7,500.
+   - **5,369** assumes production also bills removed index entries and FTS5 shadow rows, and that notifications cost +3 rows per edit.
+   - **The plan uses 5,000** until Task 4.10 has measured billing. After that, 0003 is updated with the figure billing supports (see Task 4.10 below).
+   - The schema as written would give 6,181 at the high end and 3,167 at the low end.
 
 ## Not settled locally
 
 - **Whether production bills exactly `cursor.rowsWritten`.** The runtime that counts is the same workerd code locally and in production. The assumption is that Cloudflare's daily usage equals the sum of the cursors. Checking that needs a deploy, which this spike did not do. Task 4.10's staging day simulation reads the account's real daily usage, so it will catch a difference.
-- **Whether FTS5 shadow writes, and index entries that are removed, are billed.** Locally no cursor sees them. If production counted them through some other path, the figure would drop to about 7,600 edits a day (the sensitivity above). 4.10 settles this too: compare its GraphQL `rowsWritten` with the sum of `ApplyResult.rowsWritten`.
+- **Whether removed index entries and FTS5 shadow writes are billed.** Locally no cursor sees either of them. If production counted them through some other path, the mix would drop as follows (the sensitivity table above):
+  - removed index entries alone: **8,014** edits a day;
+  - shadow rows alone: **7,599**;
+  - both: **6,539**, or 5,369–5,709 with notifications.
+
+  4.10 settles this too, by comparing its GraphQL `rowsWritten` with the sum of `ApplyResult.rowsWritten`.
+- **Merges at scale.** The shadow mean (2.53 per edit) comes from an index of about 2,000 documents. FTS5 merges larger segments as the index grows, so the amortized shadow cost per edit rises slowly with workspace size. It was not measured at 40,000 documents. This only matters if shadow rows are billed.
 - **`sqlite_version()` is not allowed in the Durable Object.** `contentless_delete=1` (SQLite 3.43 or later) worked, so the engine is at least that recent.
 
 ## Consequences for this plan
@@ -224,7 +264,12 @@ Proposed plan edits. None has been applied to the plan text.
   - a rowid table with `id TEXT PRIMARY KEY` plus a `(user_id, …)` index costs 3;
   - `markRead` costs 1 row per notification, plus its own transaction overhead.
 
-  At one recipient per edit, the clustered table and one `markRead` per notification add about 2–3 rows per edit, which brings the mix to about **7,300–8,000** edits a day. Proposal: 2.4 uses the clustered table, adds its writes to the budgets, and reruns this arithmetic.
+  At one recipient per edit, the clustered table and one `markRead` per notification add about 2–3 rows per edit. That brings the mix to **7,311–7,957** edits a day if only `rowsWritten` is billed, or **5,369–5,709** if removed index entries and shadow rows are billed too.
+
+  Proposal:
+  - 2.4 uses the clustered table, measures its rows per notifying edit, and adds them to the budgets;
+  - 2.4 sets `NOTIFY_ROWS` in `spikes/write-cost/scripts/run.ts` to the measured value and reruns `pnpm measure`;
+  - 2.4 updates the range and the planning value in this record.
 - **Task 3.4.** Two changes:
   - **Restrict the update trigger to `AFTER UPDATE OF title, description`.** Without the column list, every state, assignee, priority, comment and label change also rewrites the FTS document: +2 counted rows and 3 or more shadow rows per edit, and 3–4× as many merges.
   - Raise `issue.create` to 10 and the all-fields budget to 13.
@@ -236,6 +281,10 @@ Proposed plan edits. None has been applied to the plan text.
   - **Add a test:** `sync_id keeps increasing after a prune that would empty the log`.
   - **Prune `applied_tx` in `tx_id` order.** `tx_id` is a UUIDv7, so the oldest rows come first and each batch can stop early.
   - **Account for the prune load:** at steady state it deletes about as many rows as the edits of 30 days earlier wrote to `sync_log` and `applied_tx`, about 2.2 rows per edit.
-- **Task 4.10.** Simulate **9,600 edits in the mix above**, spread over the 10 users and 2 agents. A single day does not include the prune load, which comes from edits made 30 days earlier. So either run `housekeep` over an aged `sync_log` of the same size on the same day, or assert that daily usage ≤ 100,000 − 2.2 × edits. Compare the account's GraphQL `rowsWritten` with the sum of `ApplyResult.rowsWritten`; that comparison settles the questions listed under "Not settled locally".
+- **Task 4.10.** Changes:
+  - **Simulate the planning value that is current in this record after 2.4's rerun**, not a hard-coded figure. Today that is 5,000 edits. Run them in the mix above, spread over the 10 users and 2 agents, with notifications on.
+  - **Add the prune load.** A single day does not include it, because it comes from edits made 30 days earlier. Either run `housekeep` on the same day over an aged `sync_log` of the same size, or assert that daily usage ≤ 100,000 − 2.2 × edits.
+  - **Measure what production bills.** Compare the account's GraphQL `rowsWritten` with the sum of `ApplyResult.rowsWritten` and of the notification writes. That comparison settles the questions under "Not settled locally".
+  - **Then raise the planning value**, to the bound that the measured billing supports. If billing equals the cursor sum, that is the `rowsWritten`-plus-notifications figure (7,311 at the low end of today's estimate).
 - **Task 1.9.** `load-staging.ts` makes 50 edits per push, which costs about 360 rows in the mix, or 465 once their prune is counted. That fits in the reserve.
 - **Spec "Indexes for the common filters"**: no index changes. Note the `WITHOUT ROWID` shapes, and the restricted FTS update trigger, next to the index list.

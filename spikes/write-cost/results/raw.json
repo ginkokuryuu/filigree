@@ -209,35 +209,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 6
+      "rows": 6,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -270,27 +278,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -323,27 +337,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -376,27 +396,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -429,27 +455,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -482,27 +514,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -537,35 +575,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 6
+      "rows": 6,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -598,27 +644,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -651,27 +703,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -704,27 +762,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -757,27 +821,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -810,27 +880,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -865,35 +941,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -1127,31 +1211,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -1385,31 +1476,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -1643,31 +1741,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -1901,31 +2006,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -2159,47 +2271,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -2433,31 +2556,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -2691,31 +2821,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -2949,31 +3086,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -3207,27 +3351,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -3461,35 +3611,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -3723,35 +3881,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 1
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -3985,27 +4151,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -4239,23 +4411,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -4489,23 +4666,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -4741,35 +4923,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 6
+      "rows": 6,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -4802,31 +4992,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -4859,31 +5056,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -4916,31 +5120,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -4973,31 +5184,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5030,47 +5248,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5103,31 +5332,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5160,31 +5396,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5217,31 +5460,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5274,27 +5524,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5327,35 +5583,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5388,35 +5652,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5449,27 +5721,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5502,23 +5780,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5551,23 +5834,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5602,35 +5890,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -5864,31 +6160,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -6122,31 +6425,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -6380,31 +6690,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -6638,31 +6955,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -6896,47 +7220,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -7170,31 +7505,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -7428,31 +7770,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -7686,31 +8035,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -7944,27 +8300,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -8198,35 +8560,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -8460,35 +8830,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -8722,27 +9100,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -8976,23 +9360,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -9226,23 +9615,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -9478,35 +9872,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -9740,31 +10142,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -9998,31 +10407,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -10256,31 +10672,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -10514,31 +10937,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -10772,47 +11202,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -11046,31 +11487,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -11304,31 +11752,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -11562,31 +12017,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -11820,27 +12282,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -12074,35 +12542,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -12336,35 +12812,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -12598,27 +13082,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -12852,23 +13342,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -13102,23 +13597,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -13354,35 +13854,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -13616,31 +14124,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -13874,31 +14389,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -14132,31 +14654,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -14390,31 +14919,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -14648,47 +15184,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 5
+      "rows": 5,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -14922,31 +15469,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -15180,31 +15734,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -15438,31 +15999,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -15696,27 +16264,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -15950,35 +16524,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -16212,35 +16794,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -16474,27 +17064,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -16728,23 +17324,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -16978,23 +17579,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -17230,35 +17836,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -17512,31 +18126,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -17790,31 +18411,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -18068,31 +18696,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -18346,31 +18981,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -18624,47 +19266,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 5
+      "rows": 5,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -18918,31 +19571,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -19196,31 +19856,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -19474,31 +20141,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -19752,27 +20426,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -20026,35 +20706,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -20308,35 +20996,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -20590,27 +21286,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -20864,23 +21566,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -21134,23 +21841,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -21406,35 +22118,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -21668,31 +22388,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -21926,31 +22653,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -22184,31 +22918,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -22442,31 +23183,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -22700,47 +23448,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -22974,31 +23733,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -23232,31 +23998,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -23490,31 +24263,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -23748,27 +24528,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -24002,35 +24788,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -24264,35 +25058,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -24526,27 +25328,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -24780,23 +25588,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -25030,23 +25843,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -25282,35 +26100,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -25544,31 +26370,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -25802,31 +26635,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -26060,31 +26900,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -26318,31 +27165,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -26576,47 +27430,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -26850,31 +27715,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -27108,31 +27980,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -27366,31 +28245,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -27624,27 +28510,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -27878,35 +28770,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -28140,35 +29040,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -28402,27 +29310,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -28656,23 +29570,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -28906,23 +29825,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -29158,35 +30082,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -29400,31 +30332,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -29638,31 +30577,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -29876,31 +30822,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -30114,31 +31067,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -30352,47 +31312,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -30606,31 +31577,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -30844,31 +31822,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -31082,31 +32067,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -31320,27 +32312,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -31554,35 +32552,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -31796,35 +32802,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -32038,27 +33052,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -32272,23 +33292,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -32502,23 +33527,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -32734,35 +33764,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 6
+      "rows": 6,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -32996,31 +34034,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -33254,31 +34299,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 2
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -33512,31 +34564,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 2
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -33770,31 +34829,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -34028,47 +35094,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 5
+      "rows": 5,
+      "removed": 2
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -34302,31 +35379,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -34560,31 +35644,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -34818,31 +35909,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -35076,27 +36174,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -35330,35 +36434,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -35592,35 +36704,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -35854,27 +36974,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -36108,23 +37234,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -36358,23 +37489,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -36610,35 +37746,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 6
+      "rows": 6,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -36872,31 +38016,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -37130,31 +38281,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 2
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -37388,31 +38546,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 3
+      "rows": 3,
+      "removed": 2
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -37646,31 +38811,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -37904,47 +39076,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 5
+      "rows": 5,
+      "removed": 2
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -38178,31 +39361,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -38436,31 +39626,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -38694,31 +39891,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -38952,27 +40156,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -39206,35 +40416,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -39468,35 +40686,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -39730,27 +40956,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -39984,23 +41216,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -40234,23 +41471,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -40486,35 +41728,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read project (visibility)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE projects.issue_counter",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "read first unstarted state",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issues",
-      "rows": 7
+      "rows": 7,
+      "removed": 0
      },
      {
       "label": "sync_log (issue insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -40748,31 +41998,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -41006,31 +42263,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (state_id, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -41264,31 +42528,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (assignee_id, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 3
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -41522,31 +42793,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (description, updated_at)",
-      "rows": 4
+      "rows": 4,
+      "removed": 1
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -41780,47 +43058,58 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (title, description, state_id, assignee_id, priority, updated_at)",
-      "rows": 6
+      "rows": 6,
+      "removed": 3
      },
      {
       "label": "activity (title)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (description)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (state_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (assignee_id)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -42054,31 +43343,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read issue",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (priority, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (priority)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -42312,31 +43608,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -42570,31 +43873,38 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT comments",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "sync_log (comment insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -42828,27 +44138,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read comment (author)",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE comments (body, updated_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (comment update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -43082,35 +44398,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -43344,35 +44668,43 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "DELETE issue_labels",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (labels)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue_label delete)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -43606,27 +44938,33 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE issues (deleted_at, deleted_by, updated_at)",
-      "rows": 2
+      "rows": 2,
+      "removed": 1
      },
      {
       "label": "activity (deleted_at)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (issue update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -43860,23 +45198,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "INSERT labels",
-      "rows": 2
+      "rows": 2,
+      "removed": 0
      },
      {
       "label": "sync_log (label insert)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -44110,23 +45453,28 @@
     "steps": [
      {
       "label": "read applied_tx",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "read member",
-      "rows": 0
+      "rows": 0,
+      "removed": 0
      },
      {
       "label": "UPDATE labels (name)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "sync_log (label update)",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      },
      {
       "label": "INSERT applied_tx",
-      "rows": 1
+      "rows": 1,
+      "removed": 0
      }
     ],
     "stepsStable": true,
@@ -56500,6 +57848,212 @@
    "worstEdits": 7500,
    "mixShadow": 11.242500000000001,
    "mixShadowEdits": 8005
+  }
+ },
+ "sensitivity": {
+  "spec-p2fts": {
+   "counted": 14.560000000000002,
+   "removed": 2.93,
+   "shadow": 7.9275,
+   "edits": 6181,
+   "editsRemoved": 5145,
+   "editsShadow": 4002,
+   "editsBoth": 3540,
+   "editsNotify": [
+    5434,
+    5125
+   ],
+   "editsBothNotify": [
+    3282,
+    3167
+   ]
+  },
+  "prop-p2": {
+   "counted": 8.83,
+   "removed": 1.9200000000000002,
+   "shadow": 0,
+   "edits": 10192,
+   "editsRemoved": 8372,
+   "editsShadow": 10192,
+   "editsBoth": 8372,
+   "editsNotify": [
+    8310,
+    7607
+   ],
+   "editsBothNotify": [
+    7058,
+    6545
+   ]
+  },
+  "prop-p2fts": {
+   "counted": 9.309999999999999,
+   "removed": 1.9200000000000002,
+   "shadow": 2.5325,
+   "edits": 9667,
+   "editsRemoved": 8014,
+   "editsShadow": 7599,
+   "editsBoth": 6539,
+   "editsNotify": [
+    7957,
+    7311
+   ],
+   "editsBothNotify": [
+    5709,
+    5369
+   ]
+  },
+  "fts-ext": {
+   "counted": 10.749999999999998,
+   "removed": 1.9200000000000002,
+   "shadow": 7.9275,
+   "edits": 8372,
+   "editsRemoved": 7103,
+   "editsShadow": 4818,
+   "editsBoth": 4369,
+   "editsNotify": [
+    7058,
+    6545
+   ],
+   "editsBothNotify": [
+    3982,
+    3813
+   ]
+  },
+  "fts-contentless": {
+   "counted": 9.11,
+   "removed": 1.9200000000000002,
+   "shadow": 2.4975,
+   "edits": 9879,
+   "editsRemoved": 8159,
+   "editsShadow": 7753,
+   "editsBoth": 6653,
+   "editsNotify": [
+    8100,
+    7431
+   ],
+   "editsBothNotify": [
+    5796,
+    5445
+   ]
+  },
+  "fts-regular": {
+   "counted": 9.11,
+   "removed": 1.9200000000000002,
+   "shadow": 2.805,
+   "edits": 9879,
+   "editsRemoved": 8159,
+   "editsShadow": 7553,
+   "editsBoth": 6505,
+   "editsNotify": [
+    8100,
+    7431
+   ],
+   "editsBothNotify": [
+    5683,
+    5346
+   ]
+  },
+  "fts-ext-of-col": {
+   "counted": 9.309999999999999,
+   "removed": 1.9200000000000002,
+   "shadow": 2.0175,
+   "edits": 9667,
+   "editsRemoved": 8014,
+   "editsShadow": 7945,
+   "editsBoth": 6793,
+   "editsNotify": [
+    7957,
+    7311
+   ],
+   "editsBothNotify": [
+    5902,
+    5539
+   ]
+  },
+  "fts-ext-of-none": {
+   "counted": 9.309999999999999,
+   "removed": 1.9200000000000002,
+   "shadow": 2.2825,
+   "edits": 9667,
+   "editsRemoved": 8014,
+   "editsShadow": 7763,
+   "editsBoth": 6660,
+   "editsNotify": [
+    7957,
+    7311
+   ],
+   "editsBothNotify": [
+    5801,
+    5450
+   ]
+  },
+  "fts-ext-of-nosize": {
+   "counted": 9.309999999999999,
+   "removed": 1.9200000000000002,
+   "shadow": 2.3,
+   "edits": 9667,
+   "editsRemoved": 8014,
+   "editsShadow": 7751,
+   "editsBoth": 6651,
+   "editsNotify": [
+    7957,
+    7311
+   ],
+   "editsBothNotify": [
+    5795,
+    5444
+   ]
+  },
+  "idx-no-updated": {
+   "counted": 8.31,
+   "removed": 1,
+   "shadow": 2.5325,
+   "edits": 10830,
+   "editsRemoved": 9667,
+   "editsShadow": 8300,
+   "editsBoth": 7599,
+   "editsNotify": [
+    8729,
+    7957
+   ],
+   "editsBothNotify": [
+    6501,
+    6063
+   ]
+  },
+  "idx-no-assignee-state": {
+   "counted": 8.73,
+   "removed": 1.4200000000000002,
+   "shadow": 2.5325,
+   "edits": 10309,
+   "editsRemoved": 8866,
+   "editsShadow": 7991,
+   "editsBoth": 7096,
+   "editsNotify": [
+    8387,
+    7672
+   ],
+   "editsBothNotify": [
+    6129,
+    5738
+   ]
+  },
+  "idx-no-state": {
+   "counted": 8.71,
+   "removed": 1.32,
+   "shadow": 2.5325,
+   "edits": 10332,
+   "editsRemoved": 8973,
+   "editsShadow": 8005,
+   "editsBoth": 7164,
+   "editsNotify": [
+    8403,
+    7685
+   ],
+   "editsBothNotify": [
+    6180,
+    5783
+   ]
   }
  },
  "phrase": [

@@ -14,6 +14,8 @@ const MIX_RUN = 400;
 const DAILY_LIMIT = 100_000;
 /** Rows a day kept back for writes that are not edits (see the decision record). */
 const RESERVE = 10_000;
+/** Estimated (not measured) counted rows per edit that Task 2.4's notifications would add: low and high. */
+const NOTIFY_ROWS = [2, 3] as const;
 /** Assumed working-day mix, in % of edits (one edit = one single-op transaction). */
 const MIX: Record<string, number> = {
   "issue.update:state": 30,
@@ -27,8 +29,8 @@ const MIX: Record<string, number> = {
   "issue.removeLabel": 1,
 };
 
-type Step = { label: string; rows: number };
-type TxResult = { kind: string; total: number; steps: Step[]; textChars: number };
+type Step = { label: string; rows: number; removed: number };
+type TxResult = { kind: string; total: number; removed: number; steps: Step[]; textChars: number };
 type ShadowDiff = { tables: Record<string, number>; rows: number; dataBytes: number };
 type Config = { name: string; title: string; phase: 1 | 2; fts: string };
 
@@ -202,11 +204,28 @@ try {
     p();
     for (const [k, a] of Object.entries(results[cfg]!)) {
       const parts = a.steps.filter((s) => s.rows > 0).map((s) => `${s.label} ${s.rows}`);
-      p(`- **${k}** = ${stats(a.totals).max}: ${parts.join(" + ")}${a.stepsStable ? "" : " (breakdown varied across rounds)"}`);
+      const removed = a.steps.reduce((x, s) => x + s.removed, 0);
+      p(`- **${k}** = ${stats(a.totals).max}: ${parts.join(" + ")}${removed ? ` (and ${removed} index entr${removed === 1 ? "y" : "ies"} removed, not counted)` : ""}${a.stepsStable ? "" : " (breakdown varied across rounds)"}`);
     }
     p();
   }
-  p("Reads (applied_tx, member, project, issue, states) wrote 0 rows and are omitted. An UPDATE or INSERT on `issues` includes the rows its FTS triggers write.");
+  p("Reads (applied_tx, member, project, issue, states) wrote 0 rows and are omitted. An UPDATE or INSERT on `issues` includes the rows its FTS triggers write. " +
+    "\"Removed\" index entries are derived from each UPDATE/DELETE statement and the live schema (`pragma_index_list`): an UPDATE removes the old entry from every index holding a SET column; a DELETE removes one entry per index other than a WITHOUT ROWID table's own primary key.");
+  p();
+  // Consistency check of the derivation: on a table without triggers, every index an UPDATE rewrites is one
+  // counted insert, so `rowsWritten - 1` must equal the derived removed entries.
+  let checked = 0;
+  const mismatches: string[] = [];
+  for (const c of mod.CONFIGS.filter((x) => x.fts === "none")) {
+    for (const [k, a] of Object.entries(results[c.name]!)) {
+      for (const s of a.steps) {
+        if (!s.label.startsWith("UPDATE") || s.rows === 0) continue;
+        checked++;
+        if (s.removed !== s.rows - 1) mismatches.push(`${c.name} ${k} ${s.label}: rows ${s.rows}, removed ${s.removed}`);
+      }
+    }
+  }
+  p(`Derivation check (configurations without FTS triggers): for ${checked} UPDATE statements, derived removed entries = rowsWritten − 1 in ${checked - mismatches.length}.${mismatches.length ? ` Mismatches: ${mismatches.join("; ")}` : ""}`);
   p();
 
   // --- FTS shadow tables ------------------------------------------------------------------------------------
@@ -370,6 +389,42 @@ try {
   for (const cfg of ["spec-p2fts", "prop-p2fts"]) p(`- \`${cfg}\`: issue.update:all = ${total(cfg, "issue.update:all")} rows (+ ${f1(pruneCost(cfg, "issue.update:all"))} prune).`);
   p();
   raw.perDay = perDay;
+
+  // Sensitivity: writes `rowsWritten` does not count, in case production bills them, and notifications (Task 2.4).
+  p("### Sensitivity: writes the cursor does not count, and notifications");
+  p();
+  p("Per edit in the mix. Counted = rowsWritten of the transaction plus its later prune (the table above). " +
+    "Removed = index entries removed by the transaction and its prune (derived, section 5). Shadow = FTS5 shadow rows, long-run mean of the mixed run (section 6). " +
+    `Notifications (Task 2.4) are an estimate, not measured: +${NOTIFY_ROWS[0]} to +${NOTIFY_ROWS[1]} counted rows per edit (one recipient, a WITHOUT ROWID clustered table, one markRead).`);
+  p();
+  p("| Configuration | Counted | Removed | Shadow | Edits/day: counted | + removed | + shadow | + both | Counted + notifications | Both + notifications |");
+  p("|---|---|---|---|---|---|---|---|---|---|");
+  const budget = DAILY_LIMIT - RESERVE;
+  const sens: Record<string, unknown> = {};
+  for (const c of mod.CONFIGS.filter((x) => x.phase === 2)) {
+    const pr = await call<{ sync_log: number; applied_tx: number }>(`tx:${c.name}`, "pruneRemoved");
+    const removedPer = (k: string) => {
+      const a = results[c.name]![k]!;
+      const syncRows = a.steps.filter((s) => s.label.startsWith("sync_log")).length;
+      return a.steps.reduce((x, s) => x + s.removed, 0) + syncRows * pr.sync_log + pr.applied_tx;
+    };
+    const counted = (perDay[c.name] as { mix: number }).mix;
+    const removed = Object.entries(MIX).reduce((a, [k, w]) => a + (w / 100) * removedPer(k), 0);
+    const shadow = mixRuns[c.name] ? stats(mixRuns[c.name]!.shadow).mean : 0;
+    const e = (rows: number) => Math.floor(budget / rows);
+    const row = {
+      counted, removed, shadow,
+      edits: e(counted), editsRemoved: e(counted + removed), editsShadow: e(counted + shadow), editsBoth: e(counted + removed + shadow),
+      editsNotify: [e(counted + NOTIFY_ROWS[0]), e(counted + NOTIFY_ROWS[1])],
+      editsBothNotify: [e(counted + removed + shadow + NOTIFY_ROWS[0]), e(counted + removed + shadow + NOTIFY_ROWS[1])],
+    };
+    sens[c.name] = row;
+    const n = (x: number) => x.toLocaleString("en-US");
+    p(`| \`${c.name}\` | ${f1(counted)} | ${f1(removed)} | ${f1(shadow)} | ${n(row.edits)} | ${n(row.editsRemoved)} | ${n(row.editsShadow)} | ${n(row.editsBoth)} | ` +
+      `${n(row.editsNotify[1])}–${n(row.editsNotify[0])} | ${n(row.editsBothNotify[1])}–${n(row.editsBothNotify[0])} |`);
+  }
+  p();
+  raw.sensitivity = sens;
 
   p("## 11. Budget candidates (max rowsWritten of one single-op transaction)");
   p();

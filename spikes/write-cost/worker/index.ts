@@ -13,10 +13,11 @@ import { CONNECTORS, VERBS, WORDS } from "../../../tools/seed/src/words.ts";
 import { CONFIGS, LONG_COMMENT, LONG_DESCRIPTION, schemaSql, TOKENIZE, type Config, type Kind } from "./configs.ts";
 
 
-type Step = { label: string; rows: number };
+/** `removed`: index entries the statement deletes, which `rowsWritten` does not count (see `removedEntries`). */
+type Step = { label: string; rows: number; removed: number };
 type Row = Record<string, SqlStorageValue>;
 
-export type TxResult = { kind: string; total: number; steps: Step[]; textChars: number };
+export type TxResult = { kind: string; total: number; removed: number; steps: Step[]; textChars: number };
 export type ShadowDiff = {
   /** Rows inserted, changed or deleted, per shadow table. */
   tables: Record<string, number>;
@@ -163,7 +164,7 @@ export class CostObject extends DurableObject {
     const run = (label: string, q: string, ...b: unknown[]): Row[] => {
       const cur = sql.exec(q, ...b);
       const rows = cur.toArray();
-      steps.push({ label, rows: cur.rowsWritten });
+      steps.push({ label, rows: cur.rowsWritten, removed: this.removedEntries(q, cur.rowsWritten) });
       return rows;
     };
     const txId = crypto.randomUUID();
@@ -312,7 +313,13 @@ export class CostObject extends DurableObject {
       run("INSERT applied_tx", `INSERT INTO applied_tx(tx_id, sync_id, result, created_at) VALUES (?,?,?,?)`,
         txId, lastSyncId, JSON.stringify({ ok: true, syncId: lastSyncId }), now);
     });
-    return { kind, total: steps.reduce((a, s) => a + s.rows, 0), steps, textChars };
+    return {
+      kind,
+      total: steps.reduce((a, s) => a + s.rows, 0),
+      removed: steps.reduce((a, s) => a + s.removed, 0),
+      steps,
+      textChars,
+    };
   }
 
   // --- FTS5 shadow tables ---------------------------------------------------------------------------------------
@@ -503,6 +510,55 @@ export class CostObject extends DurableObject {
     w("FTS5 DELETE of the 100,000-character row", `DELETE FROM f WHERE rowid = 2`);
     w("FTS5 'optimize' (merges all segments)", `INSERT INTO f(f) VALUES ('optimize')`);
     return out;
+  }
+
+  // --- index entries removed (not counted by rowsWritten) --------------------------------------------------------
+  private indexCache = new Map<string, { withoutRowid: boolean; indexes: { origin: string; cols: string[] }[] }>();
+  /** The table's B-tree indexes from the live schema (pragma_index_list / pragma_index_info). */
+  private tableIndexes(table: string) {
+    const hit = this.indexCache.get(table);
+    if (hit) return hit;
+    const sql = this.sql;
+    const ddl = String(sql.exec(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table).one().sql);
+    const byName = new Map<string, { origin: string; cols: string[] }>();
+    for (const r of sql.exec(
+      `SELECT il.name AS idx, il.origin AS origin, ii.name AS col FROM pragma_index_list(?) il, pragma_index_info(il.name) ii`,
+      table,
+    )) {
+      const e = byName.get(r.idx as string) ?? { origin: r.origin as string, cols: [] };
+      e.cols.push(r.col as string);
+      byName.set(r.idx as string, e);
+    }
+    const v = { withoutRowid: /WITHOUT\s+ROWID/i.test(ddl), indexes: [...byName.values()] };
+    this.indexCache.set(table, v);
+    return v;
+  }
+  /** Index entries a statement removes, derived from its SQL and the live schema. `rowsWritten` counts index
+   *  entries inserted but not those removed: an UPDATE removes the old entry from every index that holds a SET
+   *  column; a DELETE removes one entry per secondary index (and the TEXT PRIMARY KEY autoindex of a rowid table)
+   *  per deleted row. The FTS5 table and its triggers touch no B-tree index. Statements here change one row by key. */
+  private removedEntries(q: string, rowsWritten: number): number {
+    const up = /^\s*UPDATE\s+(\w+)\s+SET\s+([\s\S]+?)\s+WHERE\s/i.exec(q);
+    if (up) {
+      if (rowsWritten === 0) return 0;
+      const cols = up[2]!.split(",").map((s) => s.split("=")[0]!.trim());
+      const t = this.tableIndexes(up[1]!);
+      return t.indexes.filter((i) => !(t.withoutRowid && i.origin === "pk") && i.cols.some((col) => cols.includes(col))).length;
+    }
+    const del = /^\s*DELETE\s+FROM\s+(\w+)/i.exec(q);
+    if (del) {
+      const t = this.tableIndexes(del[1]!);
+      return rowsWritten * t.indexes.filter((i) => !(t.withoutRowid && i.origin === "pk")).length;
+    }
+    return 0;
+  }
+  /** Index entries removed per row when Task 4.2 deletes a sync_log row and an applied_tx row. */
+  pruneRemoved() {
+    this.config();
+    return {
+      sync_log: this.removedEntries("DELETE FROM sync_log", 1),
+      applied_tx: this.removedEntries("DELETE FROM applied_tx", 1),
+    };
   }
 
   /** Which free-text shapes Task 3.4 generates still work under each `detail=` option. */
