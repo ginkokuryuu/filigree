@@ -1,6 +1,6 @@
 # 0003: Rows written per edit under 100,000 a day
 
-Status: decided, 2026-12-11 (Spike 0.8). Evidence: `spikes/write-cost/`. `pnpm measure` there prints every table below and writes them to `results/output.md`, with the raw data in `results/raw.json`.
+Status: decided 2026-12-11 (Spike 0.8); approved as recommended by the user 2026-12-12; plan edits applied 2026-12-12 after user review. Evidence: `spikes/write-cost/`. `pnpm measure` there prints every table below and writes them to `results/output.md`, with the raw data in `results/raw.json`.
 
 ## Question
 
@@ -242,7 +242,7 @@ Every open item pushes the figure down. The shadow mean was also measured on an 
 
 ## Consequences for this plan
 
-Proposed plan edits. None has been applied to the plan text.
+The user approved these as recommended on 2026-12-12 (the shape changes, the per-op budgets and the planning value of 5,000 edits a day), and they were applied to the plan text that day. One item is not in the plan: the note for the spec's "Indexes for the common filters" (last bullet) belongs in the spec, which that change did not touch.
 
 - **Task 1.2.** `budgets.ts` exports `ROWS_WRITTEN_BUDGET` with the Task 1.6 column above: `{"issue.create": 9, "issue.update": 6}`. Add `ISSUE_UPDATE_ALL_FIELDS_BUDGET`, because a single number per op kind cannot be tight for both a one-field and a full patch. 2.1 and 3.4 raise both constants to their columns.
 - **Task 1.5.** `sync_log(sync_id INTEGER PRIMARY KEY, …)` without `AUTOINCREMENT`, and `applied_tx(…) WITHOUT ROWID`.

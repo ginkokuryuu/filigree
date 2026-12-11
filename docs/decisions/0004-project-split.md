@@ -1,6 +1,6 @@
 # 0004: Project split boundary
 
-Status: decided, 2026-12-11 (Spike 0.9). This is a design record: nothing was built, deployed or measured. Every cost below is computed from the Free plan limits, Cloudflare's published pricing rules and the row counts that decision 0003 measured. Estimates are labelled as estimates. The plan edits at the end are proposals, and none has been applied.
+Status: decided 2026-12-11 (Spike 0.9); approved by the user 2026-12-12 with two rulings (`MIRROR_LEASE = 300 s`; a lease-bounded revocation gap meets Review Focus 3); plan edits applied 2026-12-12 after user review. This is a design record: nothing was built, deployed or measured. Every cost below is computed from the Free plan limits, Cloudflare's published pricing rules and the row counts that decision 0003 measured. Estimates are labelled as estimates.
 
 ## Question
 
@@ -162,20 +162,20 @@ With P2, a host decides permissions from its own tables, using the same `can` an
 **A failed push.** A `syncAccess` call can fail, for example when the host is overloaded or redeploying. The alarm retries it, but on its own that leaves the gap unbounded, and a removed user could even reconnect: the Worker's D1 check passes for a project-level removal or a downgrade, and the stale mirror admits them. Three measures bound it:
 
 - **The `ack` reports what is still pending.** The workspace object retries a failed push a few times (for example 3 attempts within about 5 s). If any host is still unconfirmed, it sends the `ack` with `pendingHosts: ObjectName[]`, and the admin UI says the change is still propagating. The alarm keeps retrying the outbox row.
-- **Each project object's mirror is a lease.** The mirror counts as current only for `MIRROR_LEASE` (proposed: 60 s) after its last confirmation from the workspace object.
+- **Each project object's mirror is a lease.** The mirror counts as current only for `MIRROR_LEASE` (decided: **300 s**, user ruling 2026-12-12) after its last confirmation from the workspace object.
   - **Only a gap-free confirmation renews it.** That means a push or a `mirrorDelta` reply after which the host's `mirror_seq` equals the `latestSeq` the workspace object sent. A later push therefore cannot renew the lease while an earlier `seq` is missing: the host must fill the gap with `mirrorDelta` first.
   - **When the lease has expired,** the host must confirm before it admits a connection, applies a transaction or fans out a change. Confirming is one `mirrorDelta(mirror_seq)` RPC to the workspace object. It returns any missing rows (usually none) and `latestSeq`.
   - **The lease time is persisted** in `mirror_state`, so it survives hibernation. A project object that wakes inside its lease confirms nothing. Each renewal rewrites `mirror_state`: 1 row written. Pushes already write that row, so a push's renewal costs nothing extra.
   - **If the workspace object cannot be reached,** the host **fails closed**. It rejects transactions with a temporary code (kept pending by Task 1.11, like `rate_limited`), refuses connections, and holds fan-out.
   - **So with a failed push,** the gap lasts at most the lease, counted from the last gap-free confirmation. It does not run until the alarm succeeds, and pushes that land in the meantime do not extend it.
 - **The cost of the lease.** A host confirms only when it is active and its persisted lease has run out, so it makes at most one RPC per lease period. Each confirmation is 1 request to the workspace object and 1 row written in the host.
-  - **At 60 s,** that is at most 1,440 of each a day per host: **4,320 requests and 4,320 rows** for *k* = 3 hosts busy around the clock.
-  - **In a working day** of 10 h of activity, it is 600 per host, or **1,800 of each** for *k* = 3.
+  - **At 300 s,** that is at most 288 of each a day per host: **864 requests and 864 rows** for *k* = 3 hosts busy around the clock.
+  - **In a working day** of 10 h of activity, it is 120 per host, or **360 of each** for *k* = 3.
   - **The cost does not grow with edits.** P1 is rejected because its cost does: at least one workspace-object request per transaction and per fan-out, which is 5,000 or more a day at the planning value.
-  - **The rows matter on the Free plan.** 1,800–4,320 rows a day is 18–43 % of 0003's 10,000-row reserve. The cost scales with 1 / `MIRROR_LEASE`: a 300 s lease costs 360–864 a day for *k* = 3, and widens the failure-case gap to 5 minutes.
+  - **The rows matter on the Free plan.** 360–864 rows a day is 3.6–8.6 % of 0003's 10,000-row reserve. The cost scales with 1 / `MIRROR_LEASE`. For comparison, the 60 s lease first proposed would cost 1,800–4,320 a day for *k* = 3 (18–43 % of the reserve) and narrow the failure-case gap from 5 minutes to 1.
 - **Removal from the whole workspace** is also enforced at the Worker for new connections, but only once the D1 membership row is gone. Task 2.2 should delete that row **before** the object commits the removal: the reverse of an invite's order, so that removal fails closed.
 
-If "immediately" must mean no gap at all, the order can be reversed for revocations: push to the hosts first, then commit in the workspace. That fails closed, but a failed commit then needs a compensating grant. The lease value and this choice are open questions for the user (see "Not settled"); neither changes the boundary.
+If "immediately" must mean no gap at all, the order can be reversed for revocations: push to the hosts first, then commit in the workspace. That fails closed, but a failed commit then needs a compensating grant. **The user ruled on both on 2026-12-12:** `MIRROR_LEASE = 300 s`, and "immediately" allows the lease-bounded gap, so the order is not reversed (see "Settled by the user"). Neither changes the boundary.
 
 ### Subscription model and its cost on the Free plan
 
@@ -199,25 +199,25 @@ Searches and MCP calls are left out; they add the same amount to every option ex
 | **Object requests a day, without keep-alives: messages at 1:1** | **about 5,400** | **about 6,600** | **about 11,000** |
 | Object requests a day, keep-alives counted at 20:1 | about 3,340 | **about 12,610** | **about 8,940** |
 | Object requests a day, keep-alives counted at 1:1 | about 63,000 | about 237,000 (**over the limit**) | about 68,600 |
-| Mirror-lease confirmations a day (60 s lease; each is 1 request to the workspace object and 1 row written; **not in the totals above**) | 0 | 1,800 (10 h active) to 4,320 (24 h) | 0: the relaying workspace object checks access itself |
+| Mirror-lease confirmations a day (300 s lease; each is 1 request to the workspace object and 1 row written; **not in the totals above**) | 0 | 360 (10 h active) to 864 (24 h) | 0: the relaying workspace object checks access itself |
 | Objects woken per edit | 1 | 1 | 2 |
 | Fan-out CPU per edit | workspace object, all sockets | the host, its own sockets only | workspace object, all sockets, plus serializing every change across an RPC |
 | Sockets per tab | 1 | 1 + *k* | 1 |
 
-**Adding the mirror lease to S1.** S1 relies on P2's mirrors; S2 does not need them, because the relaying object can check access itself. Adding S1's 1,800–4,320 lease confirmations:
+**Adding the mirror lease to S1.** S1 relies on P2's mirrors; S2 does not need them, because the relaying object can check access itself. Adding S1's 360–864 lease confirmations (300 s lease):
 
 | S1 requests a day, with the lease | S1 | S2 for comparison |
 |---|---|---|
-| Without keep-alives, messages at 20:1 | 2,890–5,410 | 6,060 |
-| Without keep-alives, messages at 1:1 | 8,400–10,920 | 11,000 |
-| Keep-alives counted at 20:1 | 14,410–16,930 | 8,940 |
+| Without keep-alives, messages at 20:1 | 1,450–1,954 | 6,060 |
+| Without keep-alives, messages at 1:1 | 6,960–7,464 | 11,000 |
+| Keep-alives counted at 20:1 | 12,970–13,474 | 8,940 |
 
-The lease also writes 1,800–4,320 rows a day in the hosts. S2 writes none for this.
+The lease also writes 360–864 rows a day in the hosts. S2 writes none for this.
 
 **Keep-alives decide the request comparison**, and their cost is not settled:
 
-- **If auto-responded messages are not counted as requests,** S1 is cheaper than S2 on requests: 1,090 against 6,060 at 20:1, or 2,890–5,410 with the lease.
-- **If they count at 20:1,** S1's (1 + *k*) sockets per tab make it about 3,700 requests a day dearer than S2: 12,610 against 8,940. With the lease, the gap is 5,470–7,990 (14,410–16,930 against 8,940). All of these are well inside 100,000.
+- **If auto-responded messages are not counted as requests,** S1 is cheaper than S2 on requests: 1,090 against 6,060 at 20:1, or 1,450–1,954 with the lease.
+- **If they count at 20:1,** S1's (1 + *k*) sockets per tab make it about 3,700 requests a day dearer than S2: 12,610 against 8,940. With the lease, the gap is 4,030–4,534 (12,970–13,474 against 8,940). All of these are well inside 100,000.
 - **If they count at 1:1,** 30-second pings are not affordable in any option. Even Phase 1 would spend 57,600 of the 100,000 a day.
 
 Whatever the answer, keep-alive cost scales with sockets × (1 / ping interval). So the interval must be the longest at which the edge keeps an idle socket open. That needs measuring; this record does not assume a value. S1 can cut its share further without changing the model:
@@ -231,7 +231,7 @@ Whatever the answer, keep-alive cost scales with sockets × (1 / ping interval).
 - **S2 wakes two objects per edit**, which doubles active duration per edit.
 - **Under S2, every change in every project passes through the single-threaded workspace object.** Relieving that object is part of what the split is for.
 - **Catch-up under S2** needs either a merged log in the workspace object, which would double rows written against 0003's budget, or a relayed pull for every batch.
-- **Without keep-alives, S1 costs at most about 1,200 more object requests a day than Phase 1**, all of them socket opens and hellos, and adds no per-edit cost. After a split, the mirror lease adds 1,800–4,320 more, also independent of edits.
+- **Without keep-alives, S1 costs at most about 1,200 more object requests a day than Phase 1**, all of them socket opens and hellos, and adds no per-edit cost. After a split, the mirror lease adds 360–864 more, also independent of edits.
 
 If measurement shows that auto-responded pings count, Task 4.3 applies the interval measures above before choosing S2.
 
@@ -311,7 +311,7 @@ The fixed rule is kept as written. Three conflicts were found:
    - **Search:** a merge sort of each part's top *n*, then the first *n*.
    - **Facets:** the sum of the counts.
 
-   What would break after a split is a statement that matches or correlates a row of one project against a row of another. **Proposed amendment** (rule 2 below):
+   What would break after a split is a statement that matches or correlates a row of one project against a row of another. **Amendment** (approved by the user 2026-12-12; rule 2 below):
    - no statement matches or correlates rows of one project against rows of another, whether by `JOIN`, by correlated subquery or by `IN` subquery;
    - a read over several projects must be split-decomposable, as shown by the split-equivalence test;
    - every result a user sees as one list across projects is merged by a function in `cross-project.ts`, which calls one RPC per object.
@@ -359,7 +359,7 @@ The boundary holds whether or not they are adopted.
 5. **Phase 1 rules.** Rules 1, 2 and 4 are the brief's fixed rule (rule 2 with the clarification above). Each rule says how it is checked.
    1. **Every per-project row carries `project_id`.** `schema.ts` exports `TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">`.
       - Check: a test asserts that every table in `sqlite_master` (except `sqlite_*` tables and FTS5 shadow tables) is classified, and that every `"project"` table has `project_id TEXT NOT NULL`. Each schema task extends the map.
-   2. **The brief's rule:** no SQL query joins two projects except through a function in `cross-project.ts`. **With the proposed amendment:**
+   2. **The brief's rule:** no SQL query joins two projects except through a function in `cross-project.ts`. **With the amendment (approved 2026-12-12):**
       - no statement matches or correlates rows of one project against rows of another, whether by `JOIN`, by correlated subquery or by `IN` subquery;
       - a statement that reads several projects, through an explicit `project_id` list or an object-local table (`sync_log`, `applied_tx`, `meta`), must be split-decomposable: its result for a set of projects equals the merge of the per-project results;
       - anything a user sees as one list across projects is merged by a function in `cross-project.ts`.
@@ -404,7 +404,7 @@ The boundary holds whether or not they are adopted.
 
 ## Consequences for this plan
 
-These are proposed plan edits; none has been applied. Tasks not listed need no change.
+These plan edits were approved by the user and applied to the plan text on 2026-12-12. Tasks not listed need no change.
 
 **Phase 1**
 
@@ -515,7 +515,7 @@ These are proposed plan edits; none has been applied. Tasks not listed need no c
 - **Tasks 4.5 and 4.6.** Imports and bulk edits build one transaction per scope and route through `cross-project.ts`.
 - **Task 4.10.**
   - When a split workspace is simulated, count 1 + *k* socket opens per connect and the mirror pushes.
-  - Count the lease confirmations. Each is 1 workspace-object request and 1 row written. Estimated at 1,800–4,320 of each a day for *k* = 3 at 60 s, which is 18–43 % of 0003's 10,000-row reserve, so the reserve must be checked against it.
+  - Count the lease confirmations. Each is 1 workspace-object request and 1 row written. Estimated at 360–864 of each a day for *k* = 3 at the decided 300 s, which is 3.6–8.6 % of 0003's 10,000-row reserve, so the reserve must be checked against it.
   - Keep tabs open with keep-alives running, and report the object requests that keep-alives account for.
 
 ## Not settled
@@ -529,10 +529,14 @@ These are proposed plan edits; none has been applied. Tasks not listed need no c
   | at 20:1 | about 12,610 | about 8,940 |
   | at 1:1 | about 237,000 (over the limit) | about 68,600 |
 
-  Task 4.10, or a small probe on staging before Task 4.3, measures it: hold sockets open with pings for an hour, then read the object request count from GraphQL. The idle limit at the edge, which sets the longest usable ping interval, is measured the same way.
+  The plan now measures it on staging in Phase 1 (Task 1.9 Step 4): hold sockets open with pings for an hour, then read the object request count from GraphQL. The idle limit at the edge, which sets the longest usable ping interval, is measured the same way. Task 4.10 reads the real count again.
 - **The split's rows cost of about 10,000 rows per MB** is an estimate from assumed row sizes. Task 4.3 should measure it on a seeded project locally before fixing the offer threshold.
-- **The revocation window.**
-  - When every push succeeds, the window is one RPC round trip after the workspace commit. During it the host fans out every transaction it commits to the removed user's open sockets, and still applies that user's own transactions.
-  - When a push fails, the window is bounded by `MIRROR_LEASE` (proposed: 60 s), after which the host fails closed.
-  - This record accepts both bounds. The lease value is a trade. At 60 s a host makes at most 1,440 confirmations a day, each costing 1 request and 1 row written: 1,800–4,320 of each for *k* = 3. At 300 s that falls to 360–864, and the failure-case gap grows to 5 minutes.
-  - If Review Focus 3 must mean no window at all, reverse the order for revocations (see "Permissions after a split"). That is the user's call.
+- **New-member gap.** No task sends a project's existing rows to a user who newly gains visibility of that project (added as a member, or granted access to a private project): `refreshVisibility` only widens what later fan-out reaches. The plan records it as an open question attached to Task 1.7, to be settled before 1.7 is dispatched. This record does not design it.
+
+## Settled by the user (2026-12-12)
+
+- **`MIRROR_LEASE = 300 s`.** The lease value is a trade. At 300 s a host makes at most 288 confirmations a day, each costing 1 request and 1 row written: 360–864 of each for *k* = 3, and the failure-case gap is up to 5 minutes. (At the first proposed 60 s it would have been 1,440 a day per host, 1,800–4,320 for *k* = 3, with a 1-minute gap.)
+- **The revocation window meets Review Focus 3.** "Immediately" means: revocation takes effect immediately in the workspace object and in every reachable project object; if a push to a project object fails, that object fails closed at most `MIRROR_LEASE` (5 minutes) after its last gap-free confirmation.
+  - When every push succeeds, the window is one RPC round trip after the workspace commit. During it the host fans out every transaction it commits to the removed user's open sockets, and still applies that user's own transactions. This is accepted.
+  - The order for revocations is **not** reversed (see "Permissions after a split").
+  - The plan's Review Focus 3 was amended to say so.

@@ -1,6 +1,6 @@
 # 0002: Snapshot paging and catch-up batches under 10 ms CPU
 
-Status: decided, 2026-12-11 (Spike 0.7). Evidence: `spikes/snapshot/` (code, and raw results in `spikes/snapshot/results/`) and the task 0.7 report.
+Status: decided 2026-12-11 (Spike 0.7); approved by the user 2026-12-12; plan edits applied 2026-12-12 after user review. Evidence: `spikes/snapshot/` (code, and raw results in `spikes/snapshot/results/`) and the task 0.7 report.
 
 ## Question
 
@@ -132,23 +132,25 @@ All cold requests returned `ok`. The one Worker sample above 10 ms was the first
 
 ## Consequences for this plan
 
+The user approved these on 2026-12-12, and they were applied to the plan text that day. Where a proposal below offers two options, the plan took the first: 1.9 sends a warm-up request per route (rather than gating on p99.9). The 1.7 byte cap is the plan constant `CHANGES_MAX_BYTES = 200_000`.
+
 - **Task 1.2:** `packages/sync/src/constants.ts` exports these three values.
   ```ts
   SNAPSHOT_PAGE_SIZE = 250
   CATCHUP_BATCH = 250
   CATCHUP_MAX = 5_500
   ```
-- **Task 1.8 (snapshot)** consumes `SNAPSHOT_PAGE_SIZE`. Proposed additions, not yet in the plan text:
+- **Task 1.8 (snapshot)** consumes `SNAPSHOT_PAGE_SIZE`. Additions (applied 2026-12-12):
   - **Keep the page on the primary key.** Write the issue page as `… WHERE id > ? AND +project_id IN (…) ORDER BY id LIMIT ?`, or any form whose `EXPLAIN QUERY PLAN` is a `SEARCH … (id>?)` with no `USE TEMP B-TREE FOR ORDER BY`. Add a test that asserts this. Without it, the 500-row page cost p99 27 ms, and the cost grows with project size.
   - **Bound the rows scanned, not the rows returned.** When a member sees only some projects, a page of 250 visible rows can step over thousands of invisible rows. At 1 in 8 visible, p99 was 8 ms; at the end of a big workspace it is unbounded. Proposal: scan `id > cursor ORDER BY id LIMIT SNAPSHOT_PAGE_SIZE`, filter to visible projects, and set `nextCursor` to the last *scanned* id. Pages may then be short or empty, and the client keeps paging until `nextCursor` is `null`. The 1.8 test "returns every issue exactly once across pages" still holds.
   - **Pass the object's `Response` through.** Prefer `stub.fetch` over RPC plus `JSON.stringify` in the Worker. Both pass at 250, but RPC roughly doubles the work. At 500 the RPC Worker invocation reached p99 9 ms, against 2 ms for pass-through. With pass-through, most of the Worker invocation's 10 ms stays free for `requireSession` and routing.
   - **`/api/dev/seed`:** 100 issues per batch fits easily (at most 5 ms object CPU, 600 rows written).
   - **Note for 1.11 (first load).** A full `large` snapshot (40,000 issues) is 160 sequential pages, about 16 s at the ~100 ms round trip measured here. That is acceptable for a one-time load, but 1.11 should show progress.
-- **Task 1.7 (catch-up)** consumes `CATCHUP_BATCH` and `CATCHUP_MAX`. Proposed additions:
+- **Task 1.7 (catch-up)** consumes `CATCHUP_BATCH` and `CATCHUP_MAX`. Additions (applied 2026-12-12):
   - **Byte cap.** Also cap each `changes` message at about **200 KB** of serialised JSON. In this spike, CPU followed bytes more closely than row count: among the buckets with every row visible, each one at or under 233 KB had p99 ≤ 7, and each one at or over 318 KB failed, except the borderline 464 KB insert bucket. This refines the byte split that decision 0001 already proposed. It also protects the constants when Phase 2 widens issue rows.
   - **Bound the scan.** Bound the catch-up scan by `sync_id` range rather than by visible rows returned, for the same sparse-visibility reason as 1.8: `sync_id > after AND sync_id <= after + CATCHUP_BATCH`, filter, `more = upper bound < current`.
   - **Optional.** `CATCHUP_MAX` is calibrated on a 5,000-issue project. For members who see far more rows (all of `large`: 40,000 issues), the same inputs scaled ×8 put the break-even at about 43,000–59,000 changes (inserts) and 69,000–85,000 (updates). A later refinement could compare the gap with the caller's visible row count. The constant is a safe floor and is not changed now.
-- **Task 1.9 (CPU budget check).** Its wording ("Snapshot page CPU depends on page size and row width, not on total workspace size (decision 0002)") holds only with the 1.8 query fixes above. Three corrections are proposed:
+- **Task 1.9 (CPU budget check).** Its wording ("Snapshot page CPU depends on page size and row width, not on total workspace size (decision 0002)") holds only with the 1.8 query fixes above. Three corrections (applied 2026-12-12):
   - **A Tail Worker works on the Free plan.** No plan change is needed for that.
   - **Analytics Engine samples the points.** It kept 130 of 282 points (sample intervals 1 to 4) at only a few writes per second. So "exit 1 if any route's max `cpuTime` > 10" over AE rows sees about half of the invocations and can miss the worst one. Proposal: in the Tail Worker, write over-budget invocations (`cpuTime > 7`) as separate points under their own index so that they stay rare, and let `check-cpu-budget.ts` fail on any such point. Use the sampled per-invocation points, weighted by `_sample_interval`, only for p50 and p99 reporting.
   - **The first request after a deploy can exceed 10 ms.** The Worker's first request on a new version cost 13 ms once in 5 deploys. A strict max gate would flake right after `deploy-staging`. Proposal: send one warm-up request per route before the measured load and exclude it, or gate on p99.9 instead of max.

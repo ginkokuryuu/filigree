@@ -20,7 +20,7 @@ The build has five phases. **A phase starts only when the previous gate passes.*
 
 - **Phases 0 and 1 are fully specified** below and are ready to execute.
 - **Phases 2–4 are specified at task level** (files, interfaces, tests). Before each of those phases starts, re-read its tasks against the Phase 0 decision records (`docs/decisions/`) and amend the tasks they invalidate. Each amendment is a commit to this file.
-- **Planned path for the sync engine: custom, Linear-style.** The spec's repo layout already has `packages/sync` ("the transaction and sync-log protocol, shared by client and server"), and Phase 4 needs partial sync and a project split, which the spec says the custom engine controls fully. Spike 0.6 still compares LiveStore; **if LiveStore wins, Tasks 1.2, 1.6–1.8, 1.10 and 1.11 are rewritten before Phase 1 starts.**
+- **Sync engine: custom, Linear-style (decided, decision 0001; confirmed by the user 2026-12-12).** The spec's repo layout already has `packages/sync` ("the transaction and sync-log protocol, shared by client and server"), and Phase 4 needs partial sync and a project split, which the spec says the custom engine controls fully. Spike 0.6 compared LiveStore, which failed criteria (a)–(d). Decisions 0001–0004 were applied to the task text below on 2026-12-12.
 
 ## Global Constraints
 
@@ -30,6 +30,18 @@ Every task's requirements implicitly include these. Values are copied from the s
 - **Free plan by default, Paid plan optional.** Everything must work on the Workers Free plan; nothing may require the Paid plan. A deployment on a Paid account runs the same code and gets more headroom. The few values that depend on the plan (so far: the per-object storage limit that triggers a project split) come from one `PLAN` variable (`"free"`, the default, or `"paid"`) through `planLimits()` in `apps/worker/src/config/plan.ts` (Task 4.3). The design rules below (10 ms CPU per request, paging, hibernation) apply on both plans. **Testing uses Free plan accounts only** (local, CI, staging, gates, the fresh-account deploy); Paid plan values are covered by unit tests, not by a Paid account.
 - **R2 is optional (decided in Phase 0).** Enabling R2 needs a payment method on file even inside its free tier, and R2 has no hard spending cap, so a Free plan deployment must not depend on it. Every feature works without the `FILES` binding; attachments and uploaded avatars switch off when it is missing, and imports/exports use a path that needs no R2. The default `wrangler.jsonc` therefore declares no `r2_buckets`; enabling R2 is an opt-in step in the setup guide (Task 4.7). **Analytics Engine** is required but must be switched on once in the dashboard (free, no card); the setup guide covers it.
 - **CPU time per request: 10 ms.** Applies to every Worker request, every Durable Object event, every Workflow step.
+- **Write capacity: planning value 5,000 edits a day per deployment** (decision 0003). The measured range is 5,369–9,667 edits a day in the working-day mix, after a reserve of 10,000 rows a day for writes that are not edits. The limit is per account, not per workspace. Task 4.10 measures what production bills and may raise the value; 9,667 is not a planning value.
+- **Project split rules (decision 0004).** Phase 1 code follows these so that a Phase 4 split is a migration, not a rewrite:
+  1. Every per-project row carries `project_id`. `schema.ts` exports `TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">`, and each schema task extends it.
+  2. No statement matches or correlates rows of one project against rows of another, whether by `JOIN`, correlated subquery or `IN` subquery. A statement that reads several projects (through an explicit `project_id` list or an object-local table: `sync_log`, `applied_tx`, `meta`) must be **split-decomposable**: its result for a set of projects equals the merge of the per-project results. Anything a user sees as one list across projects is merged by a function in `apps/worker/src/workspace/cross-project.ts`. Checked by review and by split-equivalence tests in 1.7, 1.8 and 3.6.
+  3. Only `cross-project.ts` (and `apps/worker/test/**`) gets Durable Object stubs (ESLint `no-restricted-syntax` on `getByName` and `idFromName`).
+  4. Sync state is keyed by object name (`ObjectName`, `packages/sync/src/objects.ts`): the client stores `lastSyncIds[object]`, `hello` carries `object`, and each object has its own `meta.pruned_floor`.
+  5. One transaction has one scope: `Transaction.projectId: string | null`, and `OP_SCOPE: Record<Op["kind"], "project" | "workspace">` fixes each op kind's scope.
+  6. Project-scope apply code reads workspace tables only from the mirrored set (`members`, `projects`, `project_members`, `labels`), only by key, and never writes them. Workspace-scope ops are applied in their own function, which calls `onMirrorChanged(rows)` whenever it wrote a mirrored table.
+  7. Project rows refer to workspace rows by ID, never by a copied name (including label IDs in `activity`).
+  8. Per-project state that changes with project writes lives in project tables (the issue counter is in `counters`, not `projects`).
+  9. `sync_log` is a complete data log for project tables, scoped by project: every write to a project table appears as a change under the row's `projectId`, except the append-only `activity` and `applied_tx` and the `counters` row. A `delete` under `projectId` P means the entity left P. No synthetic changes.
+  10. The client applies an `update` or `delete` of a project entity only when the change's `projectId` equals the stored row's; an `insert` upserts; `resnapshot` from an object clears only that object's entities.
 - **Click to new page: 16 ms (one frame).** No network request between a click and the new page.
 - **Durable Object storage:** 1 GB per object, 5 GB per account. **D1:** 500 MB per database, 10 databases. **SQLite rows written:** 100,000 a day (Durable Objects and D1, each). **KV writes:** 1,000 a day. **Requests:** 100,000 a day (Workers, and Durable Objects separately). **DO active time:** 13,000 GB-s a day. **R2:** 10 GB. **Queues:** 10,000 operations a day, messages kept 24 hours. **Cron Triggers:** 5 per account (use one). **Analytics Engine:** 100,000 data points a day.
 - **TypeScript end to end.** One pnpm monorepo: `apps/web`, `apps/worker`, `packages/domain`, `packages/sync`, `packages/query`.
@@ -50,7 +62,7 @@ Five inputs or conditions the spec implies but its tests don't exercise, most li
 
 1. **A client reconnecting with a `lastSyncId` below the pruned floor** must get `resnapshot`, never a silent partial catch-up. → Task 1.7 test `resnapshot when lastSyncId is below the pruned floor`; Task 4.2 moves the floor.
 2. **Two clients editing different fields of the same issue at once** must both survive (last write wins *per field*, not per row). → Task 1.6 test `concurrent updates to different fields both survive`; Task 1.10 test `server change to another field keeps the pending local edit`.
-3. **A member removed (or downgraded) while their WebSocket is open** must stop receiving that project's changes immediately, and their queued transactions must be rejected. → Task 1.7 test `removing a member stops fan-out to their open socket`.
+3. **A member removed (or downgraded) while their WebSocket is open** must stop receiving that project's changes immediately, and their queued transactions must be rejected. "Immediately" (user ruling 2026-12-12, decision 0004): revocation takes effect immediately in the workspace object and in every reachable project object; if a push to a project object fails, that object fails closed at most `MIRROR_LEASE` (300 s, 5 min) after its last gap-free confirmation. → Task 1.7 test `removing a member stops fan-out to their open socket`; Task 4.3 test `with a failed push, the host fails closed after the lease`.
 4. **Search input with quotes, unbalanced parentheses or FTS5 syntax characters** (`"`, `*`, `NEAR`, `^`, `:`) must give a parse error with an offset or be matched literally, never an SQL/FTS5 error. → Task 3.1 test `reports unbalanced parenthesis with offset`; Task 3.4 test `FTS5 operators in free text are matched literally`.
 5. **An optimistically created issue** must show a provisional key until the server assigns one, and two clients creating issues in the same project at the same moment never get the same key. → Task 1.6 test `parallel creates get distinct keys`; Task 1.10 test `optimistic create shows provisional key until ack`.
 
@@ -71,13 +83,13 @@ filigree/
   spikes/                      throwaway spike code (never imported by apps/ or packages/)
   apps/
     worker/
-      wrangler.jsonc           Worker, WorkspaceObject class, D1, R2, Queue, KV, AE, static assets
+      wrangler.jsonc           Worker, WorkspaceObject class, D1, Queue, KV, AE, static assets (R2 only when the deployer enables it)
       src/index.ts             entry: fetch / queue / scheduled; OAuthProvider wrapper from Phase 3
       src/app.ts               Hono app (routes mounted here)
       src/auth/                Better Auth config, session middleware
       src/db/                  Drizzle schema + migrations for central D1
       src/routes/              HTTP routes (workspaces, snapshot, sync upgrade, attachments, search, client-errors)
-      src/workspace/           WorkspaceObject (thin shell), SQLite schema + migrations, apply, hub, snapshot
+      src/workspace/           WorkspaceObject (thin shell), SQLite schema + migrations, apply, hub, snapshot, cross-project.ts (the only holder of DO stubs)
       src/mcp/                 MCP server + tools (Phase 3)
       src/oauth/               consent page + grant listing (Phase 3)
       src/jobs/                queue consumer, cron housekeeping, Workflows (Phases 2, 4)
@@ -95,7 +107,7 @@ filigree/
       e2e/                     Playwright specs
   packages/
     domain/src/                entities, roles/permissions, issue keys, validation (no Cloudflare imports)
-    sync/src/                  Transaction, Op, Change, ClientMessage, ServerMessage (Zod), constants
+    sync/src/                  Transaction, Op, Change, ClientMessage, ServerMessage (Zod), constants, budgets, objects (ObjectName, OP_SCOPE)
     query/src/                 grammar.peggy, ast.ts, resolve.ts, compile-client.ts, compile-sql.ts, tokenize.ts, lezer/
 ```
 
@@ -140,11 +152,11 @@ Set up the repo and settle the choices that are expensive to change later. Each 
 - Create: `apps/worker/{package.json,tsconfig.json,wrangler.jsonc,src/index.ts,src/app.ts,src/workspace/object.ts}`, `apps/worker/test/{setup.ts,health.test.ts}`, `apps/worker/vitest.config.ts`
 
 **Interfaces:**
-- Produces: `Env` type in `apps/worker/src/env.ts` with bindings `WORKSPACE: DurableObjectNamespace<WorkspaceObject>`, `DB: D1Database`, `FILES: R2Bucket`, `NOTIFY: Queue`, `CONFIG: KVNamespace`, `OAUTH_KV: KVNamespace`, `METRICS: AnalyticsEngineDataset`, `ASSETS: Fetcher`. `app: Hono<{ Bindings: Env }>` in `src/app.ts`. Class `WorkspaceObject extends DurableObject<Env>` (empty for now).
+- Produces: `Env` type in `apps/worker/src/env.ts` with bindings `WORKSPACE: DurableObjectNamespace<WorkspaceObject>`, `DB: D1Database`, `FILES?: R2Bucket` (optional: present only where the deployer enables R2; see Global Constraints), `NOTIFY: Queue`, `CONFIG: KVNamespace`, `OAUTH_KV: KVNamespace`, `METRICS: AnalyticsEngineDataset`, `ASSETS: Fetcher`. `app: Hono<{ Bindings: Env }>` in `src/app.ts`. Class `WorkspaceObject extends DurableObject<Env>` (empty for now).
 
 - [ ] **Step 1: Write the failing test** `health.test.ts`: `const res = await SELF.fetch("https://x/api/health"); expect(res.status).toBe(200); expect(await res.json()).toEqual({ ok: true })`.
 - [ ] **Step 2:** Run `pnpm test --project worker` → FAIL (no route).
-- [ ] **Step 3:** Write `wrangler.jsonc`: `compatibility_date` = the scaffold date, `compatibility_flags: ["nodejs_compat"]`, `durable_objects.bindings: [{ name: "WORKSPACE", class_name: "WorkspaceObject" }]`, `migrations: [{ tag: "v1", new_sqlite_classes: ["WorkspaceObject"] }]`, D1 `DB`, R2 `FILES`, Queue producer+consumer `NOTIFY`, KV `CONFIG` and `OAUTH_KV`, `analytics_engine_datasets: [{ binding: "METRICS" }]`, `assets: { directory: "../web/dist", binding: "ASSETS", not_found_handling: "single-page-application" }`, `observability: { enabled: true }`. Add `GET /api/health` to the Hono app.
+- [ ] **Step 3:** Write `wrangler.jsonc`: `compatibility_date` = the scaffold date, `compatibility_flags: ["nodejs_compat"]`, `durable_objects.bindings: [{ name: "WORKSPACE", class_name: "WorkspaceObject" }]`, `migrations: [{ tag: "v1", new_sqlite_classes: ["WorkspaceObject"] }]`, D1 `DB`, R2 `FILES` (optional; absent on staging), Queue producer+consumer `NOTIFY`, KV `CONFIG` and `OAUTH_KV`, `analytics_engine_datasets: [{ binding: "METRICS" }]`, `assets: { directory: "../web/dist", binding: "ASSETS", not_found_handling: "single-page-application" }`, `observability: { enabled: true }`. Add `GET /api/health` to the Hono app.
 - [ ] **Step 4:** Run `pnpm test --project worker` → PASS.
 - [ ] **Step 5:** Commit `feat(worker): worker skeleton declaring DO, D1, R2, Queue, KV, AE bindings`.
 
@@ -223,7 +235,7 @@ The loader that writes seed data into a Durable Object arrives with Task 1.8 (`P
 
 - [ ] **Step 1:** Assign every table (Phase 1–4: `projects`, `project_members`, `issues`, `issue_labels`, `labels`, `members`, `workflow_states`, `comments`, `activity`, `attachments`, `notifications`, `saved_searches`, `sync_log`, `applied_tx`, `counters`) to either the **workspace object** (membership, permissions, workspace-wide config) or a **project object**.
 - [ ] **Step 2:** Define how a client subscribes after a split (one socket per object, or the workspace object relays) and how sync IDs are ordered across objects (per-object sync IDs; client keeps a `lastSyncId` per object).
-- [ ] **Step 3:** Record the rule Phase 1 code must follow so the split is a migration, not a rewrite: **every per-project row carries `project_id`; no SQL query joins two projects except through a function in `apps/worker/src/workspace/cross-project.ts`; sync state is keyed by object name.**
+- [ ] **Step 3:** Record the rule Phase 1 code must follow so the split is a migration, not a rewrite: **every per-project row carries `project_id`; no SQL query joins two projects except through a function in `apps/worker/src/workspace/cross-project.ts`; sync state is keyed by object name.** (Decision 0004 amended the second rule with the split-decomposable criterion; the rules in force are under Global Constraints.)
 - [ ] **Step 4:** Commit `docs: decision 0004 project split boundary`.
 
 ### Task 0.10: Spike — Better Auth on Workers
@@ -271,7 +283,7 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 ### Task 1.2: Sync protocol types
 
 **Files:**
-- Create: `packages/sync/src/{protocol.ts,budgets.ts,constants.ts}`
+- Create: `packages/sync/src/{protocol.ts,budgets.ts,constants.ts,objects.ts}`
 - Test: `packages/sync/src/protocol.test.ts`
 
 **Interfaces:**
@@ -279,17 +291,18 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
   ```ts
   type TxId = string;          // UUIDv7, made by the client
   type SyncId = number;        // strictly increasing per sync object
+  type ObjectName = string;    // objects.ts; the sync object a change, cursor or socket belongs to
   type Actor = { userId: string; via: string | null }; // via = agent client name (Phase 3)
   type Op =
     | { kind: "issue.create"; issueId: string; projectId: string; title: string; description?: string; stateId?: string; assigneeId?: string | null }
     | { kind: "issue.update"; issueId: string; patch: IssuePatch };
-  type Transaction = { id: TxId; ops: Op[] };            // 1–50 ops
+  type Transaction = { id: TxId; projectId: string | null; ops: Op[] };  // 1–50 ops; projectId = the scope (null = workspace)
   type EntityName = "project" | "issue" | "member" | "workflow_state" | "project_member";
   type Change = { syncId: SyncId; txId: TxId; actor: Actor; entity: EntityName; entityId: string;
                   projectId: string | null; action: "insert" | "update" | "delete";
                   data: Record<string, unknown> };      // insert: full row; update: changed fields only
   type ClientMessage =
-    | { t: "hello"; lastSyncId: SyncId }
+    | { t: "hello"; object: ObjectName; lastSyncId: SyncId }
     | { t: "pull"; after: SyncId }
     | { t: "tx"; tx: Transaction };
   type RejectCode = "forbidden" | "invalid" | "not_found" | "conflict" | "rate_limited";
@@ -302,10 +315,12 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
   parseClientMessage(raw: string): ClientMessage   // throws ZodError on bad input
   parseServerMessage(raw: string): ServerMessage
   ```
-  `constants.ts` exports `SNAPSHOT_PAGE_SIZE`, `CATCHUP_BATCH`, `CATCHUP_MAX` (values from decision 0002). `budgets.ts` exports `ROWS_WRITTEN_BUDGET: Record<Op["kind"], number>` (values from decision 0003).
-- Later tasks extend `Op` and `EntityName`; each extension adds its schema here with a round-trip test.
+  `constants.ts` exports (decision 0002) `SNAPSHOT_PAGE_SIZE = 250`, `CATCHUP_BATCH = 250`, `CATCHUP_MAX = 5_500`, and the byte cap on one outgoing `changes` message, `CHANGES_MAX_BYTES = 200_000` of serialised JSON (decision 0002's ~200 KB; it stays far under the 900,000-byte frame cap of decision 0001, above which frames can fail on hibernated Durable Object WebSockets).
+  `budgets.ts` exports (decision 0003, Task 1.6 column) `ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = { "issue.create": 9, "issue.update": 6 }` — the maximum `rowsWritten` of a one-op transaction, where `issue.update` means a one-field patch — and `ISSUE_UPDATE_ALL_FIELDS_BUDGET = 6`, for an `issue.update` whose patch sets every field. Tasks 2.1, 3.4 and 3.8 raise both as their schema lands.
+  `objects.ts` exports `workspaceObjectName(workspaceId): ObjectName` (= `workspaceId`), `projectObjectName(workspaceId, projectId): ObjectName` (Phase 4: `` `${workspaceId}:${projectId}` ``) and `OP_SCOPE: Record<Op["kind"], "project" | "workspace">` (decision 0004 rule 5: `issue.*` except `issue.move`, `comment.*`, `attachment.*` are project scope; `member.*`, `project.*`, `label.*`, `savedSearch.*`, `notification.markRead`, `issue.move` are workspace scope).
+- Later tasks extend `Op` and `EntityName` (and `OP_SCOPE`, whose `Record` type forces every new kind to be scoped); each extension adds its schema here with a round-trip test. Task 4.3 adds the temporary `RejectCode` `moved`.
 
-- [ ] **Step 1: Write the failing tests:** round-trip every `ClientMessage`/`ServerMessage` variant through `JSON.stringify` → `parse*`; `parseClientMessage` rejects a `tx` with 0 ops, with 51 ops, with an `issue.update` whose `patch` is empty, and unknown `t`.
+- [ ] **Step 1: Write the failing tests:** round-trip every `ClientMessage`/`ServerMessage` variant through `JSON.stringify` → `parse*`; `parseClientMessage` rejects a `tx` with 0 ops, with 51 ops, with an `issue.update` whose `patch` is empty, and unknown `t`; it rejects a `tx` whose `issue.create.projectId` differs from `tx.projectId`, and one that puts a workspace-scope op in a project-scope transaction.
 - [ ] **Step 2:** Run `pnpm test --project sync` → FAIL.
 - [ ] **Step 3:** Implement with Zod discriminated unions; reuse `issueTitle`/`issueDescription` from `@filigree/domain`.
 - [ ] **Step 4:** Run → PASS.
@@ -357,18 +372,20 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 - Produces:
   - `type Migration = { version: number; up: (sql: SqlStorage) => void }`
   - `migrate(sql: SqlStorage, migrations: readonly Migration[]): { from: number; to: number }` — reads `PRAGMA user_version`, runs each newer migration inside `ctx.storage.transactionSync`, sets `user_version`. Called from the `WorkspaceObject` constructor inside `ctx.blockConcurrencyWhile`.
-  - `WORKSPACE_MIGRATIONS` v1 tables:
-    - `projects(id TEXT PK, key TEXT UNIQUE, name TEXT, visibility TEXT, issue_counter INTEGER NOT NULL DEFAULT 0, created_at INTEGER, archived_at INTEGER)`
+  - `WORKSPACE_MIGRATIONS` v1 tables (shapes from decisions 0003 and 0004):
+    - `projects(id TEXT PK, key TEXT UNIQUE, name TEXT, visibility TEXT, created_at INTEGER, archived_at INTEGER)` — workspace table; the issue counter lives in `counters`
     - `project_members(project_id, user_id, PK(project_id,user_id))`
     - `members(user_id TEXT PK, role TEXT, name TEXT, image TEXT, joined_at INTEGER)`
-    - `workflow_states(id TEXT PK, project_id TEXT, name TEXT, category TEXT, position REAL)`
-    - `issues(id TEXT PK, project_id TEXT, number INTEGER, title TEXT, description TEXT, state_id TEXT, assignee_id TEXT, creator_id TEXT, created_at INTEGER, updated_at INTEGER, UNIQUE(project_id, number))`
-    - indexes `issues(project_id, state_id, assignee_id)`, `issues(assignee_id, state_id)`, `issues(updated_at)`
-    - `sync_log(sync_id INTEGER PK AUTOINCREMENT, tx_id TEXT, actor TEXT, entity TEXT, entity_id TEXT, project_id TEXT, action TEXT, data TEXT, created_at INTEGER)`
-    - `applied_tx(tx_id TEXT PK, sync_id INTEGER, result TEXT, created_at INTEGER)`
-    - `meta(key TEXT PK, value TEXT)` holding `workspace_id`, `pruned_floor` (default `0`).
+    - `workflow_states(id TEXT PK, project_id TEXT NOT NULL, name TEXT, category TEXT, position REAL)`
+    - `issues(id TEXT PK, project_id TEXT NOT NULL, number INTEGER, title TEXT, description TEXT, state_id TEXT, assignee_id TEXT, creator_id TEXT, created_at INTEGER, updated_at INTEGER, UNIQUE(project_id, number))`
+    - indexes `issues(project_id, state_id, assignee_id)`, `issues(assignee_id, state_id)`, `issues(updated_at)` — keep all three (decision 0003)
+    - `counters(project_id TEXT NOT NULL PRIMARY KEY, issue_counter INTEGER NOT NULL) WITHOUT ROWID` — one row per project, not synced
+    - `sync_log(sync_id INTEGER PRIMARY KEY, tx_id TEXT, actor TEXT, entity TEXT, entity_id TEXT, project_id TEXT, action TEXT, data TEXT, created_at INTEGER)` — **no `AUTOINCREMENT`** (it writes a `sqlite_sequence` row per change); `sync_id` keeps increasing because Task 4.2 never deletes the newest row
+    - `applied_tx(tx_id TEXT PRIMARY KEY, project_id TEXT, sync_id INTEGER, result TEXT, created_at INTEGER) WITHOUT ROWID` — `project_id` is the transaction's scope (`null` = workspace)
+    - `meta(key TEXT PK, value TEXT)` holding `workspace_id`, `pruned_floor` (default `0`), `role` (`"workspace"`; Task 4.3 adds `"project"`).
+  - `TABLE_PLACEMENT` (decision 0004 rule 1): `projects`, `project_members`, `members` → `"workspace"`; `workflow_states`, `issues`, `counters` → `"project"`; `sync_log`, `applied_tx`, `meta` → `"object"`.
 
-- [ ] **Step 1: Write the failing tests** (via `runInDurableObject`): fresh object → `user_version === WORKSPACE_MIGRATIONS.at(-1).version` and all tables exist; an object at v1 with 3 issues, then `migrate` with an extra test-only v2 (`ALTER TABLE issues ADD COLUMN x`) → `{from:1,to:2}`, 3 issues kept; a migration that throws leaves `user_version` unchanged.
+- [ ] **Step 1: Write the failing tests** (via `runInDurableObject`): fresh object → `user_version === WORKSPACE_MIGRATIONS.at(-1).version` and all tables exist; an object at v1 with 3 issues, then `migrate` with an extra test-only v2 (`ALTER TABLE issues ADD COLUMN x`) → `{from:1,to:2}`, 3 issues kept; a migration that throws leaves `user_version` unchanged; `every table is placed and project tables carry project_id` — every table in `sqlite_master` (except `sqlite_*` and FTS5 shadow tables) is in `TABLE_PLACEMENT`, and every `"project"` table has `project_id TEXT NOT NULL`.
 - [ ] **Step 2:** Run → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run → PASS.
@@ -381,12 +398,13 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 - Test: `apps/worker/test/apply.test.ts`
 
 **Interfaces:**
-- Consumes: `can`, `canSeeProject`, `formatIssueKey` (1.1); `Transaction`, `Change`, `ROWS_WRITTEN_BUDGET` (1.2); schema (1.5).
+- Consumes: `can`, `canSeeProject`, `formatIssueKey` (1.1); `Transaction`, `Change`, `OP_SCOPE`, `ROWS_WRITTEN_BUDGET`, `ISSUE_UPDATE_ALL_FIELDS_BUDGET` (1.2); schema and `TABLE_PLACEMENT` (1.5).
 - Produces:
   - `applyTransaction(sql: SqlStorage, actor: Actor, tx: Transaction, now: number): ApplyResult` where `ApplyResult = { ok: true; syncId: SyncId; changes: Change[]; created: { issueId: string; key: string }[]; rowsWritten: number; replay: boolean } | { ok: false; code: RejectCode; message: string }`.
-  - Order inside one `transactionSync`: (1) if `applied_tx` has `tx.id` → return stored result with `replay: true` and **no** new changes; (2) load actor's member row → `forbidden` if missing; (3) per op, check `can(role, "issue.write")` and `canSeeProject` → `forbidden`; (4) `issue.create`: increment `projects.issue_counter`, insert issue with `number`, default state = first `unstarted` state; (5) `issue.update`: write only fields present in `patch`, set `updated_at`; (6) append one `sync_log` row per changed entity; (7) insert `applied_tx`. Any reject rolls the whole transaction back.
+  - Order inside one `transactionSync`: (1) if `applied_tx` has `tx.id` → return stored result with `replay: true` and **no** new changes; (2) load actor's member row → `forbidden` if missing; (3) per op, check `can(role, "issue.write")` and `canSeeProject` → `forbidden`; check the scope (decision 0004 rule 5): an op whose `OP_SCOPE` differs from the transaction's, or whose target entity exists in a project other than `tx.projectId` → `invalid` (an unknown entity is still `not_found`); (4) `issue.create`: increment `counters.issue_counter` for the project (keep the counter row: `max(number) + 1` would reuse a purged issue's key after Task 4.2 purges the trash), insert issue with `number`, default state = first `unstarted` state; (5) `issue.update`: write only fields present in `patch`, set `updated_at`; (6) append one `sync_log` row per changed entity; (7) insert `applied_tx` with `project_id = tx.projectId`. Any reject rolls the whole transaction back.
+  - Project-scope and workspace-scope ops are applied by separate functions in `apply.ts` (decision 0004 rule 6). Project-scope code reads `members`, `projects`, `project_members` only by key and never writes them. The workspace-scope function ends by calling `onMirrorChanged(rows)` whenever it wrote a mirrored table; in Phase 1 the hook only runs `refreshVisibility` (1.7).
   - `WorkspaceObject.submit(actor: Actor, tx: Transaction): Promise<ApplyResult>` (RPC; also used by MCP in Phase 3).
-  - `WorkspaceObject.init(opts: { workspaceId: string; owner: { userId, name, image }; firstProject: { key: string; name: string } }): Promise<void>` — idempotent; inserts owner member, first project, `DEFAULT_WORKFLOW_STATES`.
+  - `WorkspaceObject.init(opts: { workspaceId: string; owner: { userId, name, image }; firstProject: { key: string; name: string } }): Promise<void>` — idempotent; inserts owner member, first project with its `counters` row, `DEFAULT_WORKFLOW_STATES`.
 
 - [ ] **Step 1: Write the failing tests:**
   - `creates issues with sequential keys` — two creates → `WEB-1`, `WEB-2`.
@@ -395,7 +413,10 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
   - `viewer is rejected` — `{ ok:false, code:"forbidden" }` and no rows changed.
   - `concurrent updates to different fields both survive` — update title from A, then state from B → issue has A's title and B's state; each `sync_log.data` holds only its own field.
   - `invalid op rolls back the whole transaction` — tx `[create ok, update unknown issue]` → `not_found`, no issue created.
-  - `rows written stay in budget` — for each op kind, `result.rowsWritten <= ROWS_WRITTEN_BUDGET[kind]`.
+  - `rows written stay in budget` — one op per transaction: `issue.create`, and `issue.update` with a one-field patch for each of title, description, state and assignee, each `result.rowsWritten <= ROWS_WRITTEN_BUDGET[kind]`; plus one `issue.update` whose patch sets every field, `<= ISSUE_UPDATE_ALL_FIELDS_BUDGET`. Keep `<=`: the budgets equal the measured cost (decision 0003), so an extra index or trigger write fails the test.
+  - `a transaction whose ops span two projects is invalid`.
+  - `issue.create writes no workspace table` — no row of a `TABLE_PLACEMENT` `"workspace"` table changes.
+  - `replaying sync_log rebuilds issues` — apply random transactions, rebuild `issues` from `sync_log` alone, keyed on (`entityId`, `projectId`) with rule 10's semantics, compare with the table (decision 0004 rule 9; from Task 3.10 on the random transactions include `issue.move`).
 - [ ] **Step 2:** Run `pnpm test --project worker -t "apply"` → FAIL.
 - [ ] **Step 3:** Implement; sum `cursor.rowsWritten` of every statement into `rowsWritten`.
 - [ ] **Step 4:** Run → PASS.
@@ -404,17 +425,24 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 ### Task 1.7: WebSocket hub — connect, fan-out, catch-up
 
 **Files:**
-- Create: `apps/worker/src/workspace/hub.ts`, `apps/worker/src/routes/sync.ts`; Modify: `object.ts`
+- Create: `apps/worker/src/workspace/{hub.ts,cross-project.ts}`, `apps/worker/src/routes/sync.ts`; Modify: `object.ts`, `eslint.config.js`
 - Test: `apps/worker/test/hub.test.ts`, helper `openSocket` in `test/helpers.ts`
 
+**Reference design (decision 0001):** Replicache's push/pull shape — server result always wins, contentless "poke" to trigger a pull — is the reference for this protocol. Ideas only: **no Replicache code is copied** (its licence was not verified), the same rule as for Gateweave Track. Deliberate differences: catch-up reads our `sync_log` cursor (not Replicache's row-version/CVR diff, which may exceed 10 ms on large workspaces), the first load is a paged snapshot (1.8), visibility is per project, and (as this task stands) fan-out sends the changes themselves rather than a poke.
+
 **Interfaces:**
-- Consumes: `requireSession` (1.4), `applyTransaction` (1.6), protocol (1.2).
+- Consumes: `requireSession` (1.4), `applyTransaction`, `onMirrorChanged` (1.6), protocol and `objects.ts` (1.2).
 - Produces:
-  - Route `GET /api/w/:workspaceId/sync` (WebSocket upgrade): `requireSession`, check `workspace_memberships` → 403; forward to `env.WORKSPACE.getByName(workspaceId)` with header `x-filigree-actor: {"userId","sessionExpiresAt"}`. The Durable Object is not publicly addressable, so the header is trusted only there.
-  - In the object: `ctx.acceptWebSocket(server, [userId])`; `ws.serializeAttachment({ userId, sessionExpiresAt, visibleProjectIds: string[], role })`.
-  - `webSocketMessage`: if `Date.now() >= sessionExpiresAt` → `ws.close(4401, "session expired")`. `hello` → if `lastSyncId < pruned_floor` or `current - lastSyncId > CATCHUP_MAX` → `resnapshot`; else send up to `CATCHUP_BATCH` visible changes with `more`; when none left, `caught-up`. `pull` → next batch. `tx` → `applyTransaction`; on ok, broadcast `changes` to every socket whose attachment can see each change's `projectId` (`null` = workspace-wide, everyone), **then** send `ack` to the sender; on reject send `reject` to the sender only.
+  - `cross-project.ts` (decision 0004 §Decision 6; runs no SQL; with one object it is a pass-through): `workspaceStub(env, workspaceId): DurableObjectStub<WorkspaceObject>`; `hostStub(env, workspaceId, object: ObjectName)` (Phase 1: throws unless `object` is the workspace object); `forEachHost<T>(env, workspaceId, fn: (stub, object: ObjectName) => Promise<T>): Promise<T[]>` (Phase 1: calls `fn` once). ESLint `no-restricted-syntax` bans `getByName` and `idFromName` outside `cross-project.ts` and `apps/worker/test/**` (rule 3).
+  - Route `GET /api/w/:workspaceId/sync` (WebSocket upgrade): `requireSession`, check `workspace_memberships` → 403; forward to `workspaceStub(env, workspaceId)` with header `x-filigree-actor: {"userId","sessionExpiresAt"}`. The Durable Object is not publicly addressable, so the header is trusted only there.
+  - In the object: `ctx.acceptWebSocket(server, [userId])`; `ws.serializeAttachment({ userId, sessionExpiresAt, visibleProjectIds: string[], role })`. Keep-alives are answered without waking the object: `ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(<ping>, <pong>))` (the browser WebSocket API cannot send protocol pings, so the keep-alive is an application message; 1.11 sends it).
+  - `webSocketMessage`: if `Date.now() >= sessionExpiresAt` → `ws.close(4401, "session expired")`. `hello` → if `hello.object` is not this object, or `lastSyncId < pruned_floor`, or `current - lastSyncId > CATCHUP_MAX` → `resnapshot`; else send a batch with `more`; when none left, `caught-up`. `pull` → next batch. **A batch is bounded by `sync_id` range, not by visible rows returned** (decision 0002): read `sync_id > after AND sync_id <= after + CATCHUP_BATCH`, filter to the socket's visible projects, `more = upper bound < current`; a batch may therefore carry few or no changes. `tx` → `applyTransaction`; on ok, broadcast `changes` to every socket whose attachment can see each change's `projectId` (`null` = workspace-wide, everyone), **then** send `ack` to the sender; on reject send `reject` to the sender only.
+  - **Every outgoing `changes` message is split by bytes as well as count:** at most `CATCHUP_BATCH` changes and at most `CHANGES_MAX_BYTES` of serialised JSON (decisions 0001, 0002). A fan-out or batch over the cap is sent as several `changes` messages. *Decide in this task:* how the client's next `pull.after` advances past a batch that scanned a range but returned few or no visible changes (the client needs the scanned upper bound, which `changes` does not carry today).
+  - **Apply and fan-out are serialized** (decision 0001): a transaction is applied and broadcast before the next one is admitted, so a later transaction never broadcasts before an earlier one.
   - An alarm set to the earliest `sessionExpiresAt` closes expired sockets with 4401.
-  - `refreshVisibility(userId)`: recomputes and re-serializes attachments for that user's sockets; called after any change to `members` or `project_members`; a removed member's sockets are closed with `4403`.
+  - `refreshVisibility(userId)`: recomputes and re-serializes attachments for that user's sockets; reached through `onMirrorChanged` (1.6) after any change to `members` or `project_members`; a removed member's sockets are closed with `4403`.
+  - **Open question — settle before this task is dispatched (new-member gap, decision 0004 review):** no task sends a project's existing rows to a user who newly gains visibility of it (added as a member, or granted access to a private project). `refreshVisibility` only widens the attachment, so that user sees later changes but not the rows that already exist. The design is not chosen; see "Decisions and open questions".
+  - **Measure (staging, Phase 1; recorded by Task 1.9):** whether messages answered by `setWebSocketAutoResponse` count toward the 100,000 daily Durable Object requests (decision 0004 "Not settled").
 
 - [ ] **Step 1: Write the failing tests:**
   - `edit from A reaches B` — two sockets; A sends `tx` → B receives `changes` containing the issue; A receives `changes` then `ack`.
@@ -425,6 +453,10 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
   - `expired session closes the socket` — `sessionExpiresAt` in the past → close code 4401 on next message.
   - `removing a member stops fan-out to their open socket` — remove B (as owner tx in Phase 2; here via a test-only RPC `removeMember`) → B closed with 4403 and receives no further `changes`.
   - `non-member cannot connect` — 403.
+  - `hello for another object gets resnapshot`.
+  - `catch-up scans by sync_id range` — a member who sees 1 project in 8 gets batches with `more: true` that hold fewer than `CATCHUP_BATCH` changes, and every visible change exactly once.
+  - `changes messages stay under the byte cap` — a batch of wide changes over `CHANGES_MAX_BYTES` arrives as several messages, each at most `CHANGES_MAX_BYTES`.
+  - `catch-up is split-equivalent` — catch-up for projects {A, B} equals the merge of catch-up for {A} and for {B} (rule 2).
 - [ ] **Step 2:** Run → FAIL.
 - [ ] **Step 3:** Implement with the hibernation API (`webSocketMessage`, `webSocketClose`, `ctx.getWebSockets()`); no in-memory state that hibernation would lose.
 - [ ] **Step 4:** Run → PASS.
@@ -437,16 +469,19 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 - Test: `apps/worker/test/{workspaces.test.ts,snapshot.test.ts}`
 
 **Interfaces:**
-- Consumes: `WorkspaceObject.init` (1.6), `SNAPSHOT_PAGE_SIZE` (1.2), `generateWorkspace` (0.5).
+- Consumes: `WorkspaceObject.init` (1.6), `SNAPSHOT_PAGE_SIZE` (1.2), `workspaceStub` (1.7), `generateWorkspace` (0.5).
 - Produces:
   - `POST /api/workspaces` body `{ name: string; slug: string; firstProject: { key: string; name: string } }` (Zod) → 201 `{ id, slug }`; writes D1 `workspaces` + `workspace_memberships`, then `init`. Slug taken → 409.
-  - `GET /api/w/:workspaceId/snapshot?cursor=<opaque>` → `{ syncId: SyncId | null; entities: { entity: EntityName; rows: object[] }[]; nextCursor: string | null }`. `syncId` is present on the first page only (the max `sync_id` at that moment); pages walk entities in a fixed order (members, projects, project_members, workflow_states, issues) by `id`, `SNAPSHOT_PAGE_SIZE` rows per page, filtered to projects the caller can see.
-  - `POST /api/dev/seed` `{ preset: "large" }` — only when `env.ENVIRONMENT !== "production"`; loads seed data into a workspace in batches that each fit 10 ms CPU.
+  - `GET /api/w/:workspaceId/snapshot?cursor=<opaque>` → `{ object: ObjectName | null; syncId: SyncId | null; entities: { entity: EntityName; rows: object[] }[]; nextCursor: string | null }`. `object` and `syncId` are present on the first page only (`syncId` = the max `sync_id` at that moment); pages walk entities in a fixed order (members, projects, project_members, workflow_states, issues) by `id`, filtered to projects the caller can see. The snapshot covers only projects this object hosts (in Phase 1, all of them), and sends workspace entities only when `meta.role` is `"workspace"` (decision 0004).
+  - **Pages are bounded by rows scanned, not rows returned** (decision 0002): scan `id > cursor ORDER BY id LIMIT SNAPSHOT_PAGE_SIZE`, filter to visible projects, and set `nextCursor` to the last **scanned** id. Pages may be short or empty; the client keeps paging until `nextCursor` is `null`.
+  - **The issue page stays on the primary key:** `… WHERE id > ? AND +project_id IN (…) ORDER BY id LIMIT ?` (the `+` stops SQLite choosing `issues(project_id, state_id, assignee_id)` and sorting in a temp B-tree, which cost p99 27 ms at 500 rows and grows with project size).
+  - **The Worker passes the object's `Response` through:** the object serialises the page and the route returns `stub.fetch(…)`'s `Response` (not RPC plus `JSON.stringify` in the Worker, which roughly doubles the work), so most of the Worker's 10 ms stays free for `requireSession` and routing.
+  - `POST /api/dev/seed` `{ preset: "large" }` — only when `env.ENVIRONMENT !== "production"`; loads seed data into a workspace in batches of 100 issues (measured at most 5 ms object CPU and 600 rows written per batch, decision 0002).
   - Helper `createWorkspace(owner)` in `test/helpers.ts`.
 
-- [ ] **Step 1: Write the failing tests:** create workspace → 201, `GET /api/me` lists it, owner is `owner` in the object; duplicate slug → 409; invalid project key → 400; snapshot of 2.5 × `SNAPSHOT_PAGE_SIZE` issues returns every issue exactly once across pages and `syncId` only on page 1; a private project's issues are absent for a non-member; `/api/dev/seed` → 404 when `ENVIRONMENT = "production"`.
+- [ ] **Step 1: Write the failing tests:** create workspace → 201, `GET /api/me` lists it, owner is `owner` in the object; duplicate slug → 409; invalid project key → 400; snapshot of 2.5 × `SNAPSHOT_PAGE_SIZE` issues returns every issue exactly once across pages and `object` and `syncId` only on page 1; a private project's issues are absent for a non-member; `/api/dev/seed` → 404 when `ENVIRONMENT = "production"`; `issue page query stays on the primary key` — `EXPLAIN QUERY PLAN` of the issue page is a `SEARCH … (id>?)` with no `USE TEMP B-TREE FOR ORDER BY`; `a page scans at most SNAPSHOT_PAGE_SIZE issue rows` — for a member who sees 1 project in 8, each page's `rowsRead` is bounded and pages may be short; `snapshot is split-equivalent` — the snapshot for projects {A, B} equals the merge of the snapshots for {A} and for {B} (rule 2).
 - [ ] **Step 2:** Run → FAIL.
-- [ ] **Step 3:** Implement. Snapshot cursor = base64 JSON `{ entityIndex, afterId }`.
+- [ ] **Step 3:** Implement. Snapshot cursor = base64 JSON `{ syncId, entityIndex, afterId }` (it carries page 1's `syncId`; Task 4.3 restarts a snapshot that runs across a split's cutover).
 - [ ] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Commit `feat(worker): workspace creation, paged snapshot, dev seeding`.
 
@@ -456,12 +491,13 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 - Create: `apps/worker/src/tail/index.ts`, `apps/worker/wrangler.tail.jsonc`, `scripts/check-cpu-budget.ts`; Modify: `.github/workflows/ci.yml`, `wrangler.jsonc` (`tail_consumers`)
 
 **Interfaces:**
-- Produces: Tail Worker writing one Analytics Engine point per invocation: `blobs: [route, outcome, txId ?? ""]`, `doubles: [cpuTime, wallTime]`, `indexes: [scriptName]`. `scripts/check-cpu-budget.ts --since <iso>` queries the Analytics Engine SQL API and exits 1 if any route's max `cpuTime` > 10.
+- Produces: Tail Worker writing one Analytics Engine point per invocation: `blobs: [route, outcome, txId ?? ""]`, `doubles: [cpuTime, wallTime]`, `indexes: [scriptName]`. A Tail Worker works on the Free plan (decision 0002). **Analytics Engine samples points** (it kept 130 of 282 in the spike), so a max over the per-invocation points can miss the worst invocation. The Tail Worker therefore **also writes every over-budget invocation (`cpuTime > 7`) as a separate point under its own index** (`indexes: ["over-budget"]`), which stays rare enough not to be sampled away. `scripts/check-cpu-budget.ts --since <iso>` queries the Analytics Engine SQL API and exits 1 if there is any over-budget point (so the gate sits at the 7 ms design line, 30 % under the 10 ms limit); it uses the sampled per-invocation points, weighted by `_sample_interval`, only for p50/p99 reporting. Live `wrangler tail` is not a substitute (it lost about 35 % of object trace items).
 
 - [ ] **Step 1:** Implement the Tail Worker; `route` is the matched Hono route pattern, set by the Worker in a log line the tail reads.
-- [ ] **Step 2:** CI `deploy-staging`, after deploy: make sure the persistent staging load-test workspace exists (slug `loadtest`, seed preset `loadtest` = 1 project × 5,000 issues + 40 members, added to `PRESETS`; ≈ 20,000 rows written **once**). The seed call is idempotent and skips when the workspace already exists. **Never seed per push:** the whole `large` preset is ≈ 160,000 rows written, over the Free plan's 100,000 a day. Snapshot page CPU depends on page size and row width, not on total workspace size (decision 0002), so 5,000 issues is enough. Then run `scripts/load-staging.ts` (walk the full snapshot; 50 edits, a few hundred rows written per push), then `check-cpu-budget.ts`.
+- [ ] **Step 2:** CI `deploy-staging`, after deploy: make sure the persistent staging load-test workspace exists (slug `loadtest`, seed preset `loadtest` = 1 project × 5,000 issues + 40 members, added to `PRESETS`; ≈ 20,000 rows written **once**, on a quiet day: it does not fit in decision 0003's 10,000-row reserve). The seed call is idempotent and skips when the workspace already exists. **Never seed per push:** the whole `large` preset is ≈ 160,000 rows written, over the Free plan's 100,000 a day. Snapshot page CPU depends on page size and row width, not on total workspace size (decision 0002) — this holds only with Task 1.8's primary-key page query and rows-scanned bound — so 5,000 issues is enough. **Warm up first:** the first request after a deploy can exceed 10 ms (13 ms once in 5 deploys, decision 0002), so send one warm-up request per route before the measured load and exclude it from the check. Then run `scripts/load-staging.ts` (walk the full snapshot; 50 edits ≈ 360 rows written per push, 465 once their prune is counted, inside decision 0003's 10,000-row reserve), then `check-cpu-budget.ts`.
 - [ ] **Step 3:** Verify: push → job green; temporarily set page size to 20,000 on a branch → job red; revert.
-- [ ] **Step 4:** Commit `ci: enforce 10 ms CPU budget from Tail Worker data`.
+- [ ] **Step 4 (measure, record in decision 0004 "Not settled"):** on staging, hold sockets open with keep-alives answered by `setWebSocketAutoResponse` for an hour, then read the object request count from the GraphQL Analytics API: do auto-responded messages count toward the 100,000 daily Durable Object requests, and at 1:1 or 20:1? Measure the edge's idle limit for a socket the same way (it sets the longest usable keep-alive interval for Task 1.11). Record the answer; it does not block this task.
+- [ ] **Step 5:** Commit `ci: enforce 10 ms CPU budget from Tail Worker data`.
 
 ### Task 1.10: Client local store
 
@@ -469,16 +505,18 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 - Create: `apps/web/src/store/{workspace-store.ts,persist.ts}`
 - Test: `apps/web/src/store/workspace-store.test.ts` (Vitest `web` project, `fake-indexeddb`)
 
-**Interfaces:**
-- Consumes: protocol types (1.2), domain types (1.1).
-- Produces: `class WorkspaceStore` (MobX):
-  - `lastSyncId: SyncId`; `issues: ReadonlyMap<string, IssueView>`, `projects`, `members`, `workflowStates` (observable, **visible** = confirmed + pending replayed).
-  - `IssueView = Issue & { key: string | null; pending: boolean }` — `key` is `null` until the server assigns it; UI shows `<PROJECTKEY>-?`.
-  - `loadSnapshotPage(page: SnapshotPage): void`, `applyChanges(changes: Change[]): void`, `applyLocal(tx: Transaction): void`, `confirm(ack: AckMessage): void`, `rollback(txId: TxId): void`, `pendingTransactions(): Transaction[]`.
-  - Algorithm: keep `confirmed` maps and an ordered `pending: Transaction[]`. `applyLocal` appends and applies ops to visible state. `applyChanges` writes to `confirmed`, then rebuilds visible state **only for touched entity IDs** by replaying pending ops that touch them. `rollback` removes the tx and rebuilds its entities.
-  - `persist.ts`: `openPersistence(workspaceId): Promise<Persistence>` with `load(): Promise<StoreState | null>`, `save(delta): Promise<void>` (debounced 200 ms), using `idb`, DB `filigree:<workspaceId>`, stores `entities` (key `[entity, id]`), `outbox`, `meta`.
+**Reference design (decision 0001):** Replicache's client side — a pending-mutation queue persisted immediately, rewind to the last server state and replay pending on each server update, server result always wins (which covers rejects and server-assigned keys). Ideas only: **no Replicache code is copied** (its licence was not verified), the same rule as for Gateweave Track. The local store is an in-memory MobX object graph persisted to IndexedDB (decision 0001).
 
-- [ ] **Step 1: Write the failing tests:** `optimistic update is visible immediately`; `rollback restores confirmed value`; `server change to another field keeps the pending local edit` (pending title + server state → both visible); `server change to the same field is overridden by the pending edit until confirm`; `optimistic create shows provisional key until ack` (`key === null`, then `"WEB-7"` after `confirm`); `persisted state reloads with lastSyncId and outbox`.
+**Interfaces:**
+- Consumes: protocol types and `ObjectName` (1.2), domain types (1.1).
+- Produces: `class WorkspaceStore` (MobX):
+  - `lastSyncIds: Record<ObjectName, SyncId>` (decision 0004 rule 4); `issues: ReadonlyMap<string, IssueView>`, `projects`, `members`, `workflowStates` (observable, **visible** = confirmed + pending replayed).
+  - `IssueView = Issue & { key: string | null; pending: boolean }` — `key` is `null` until the server assigns it; UI shows `<PROJECTKEY>-?`.
+  - `loadSnapshotPage(page: SnapshotPage): void`, `applyChanges(object: ObjectName, changes: Change[]): void`, `applyLocal(tx: Transaction): void`, `confirm(ack: AckMessage): void`, `rollback(txId: TxId): void`, `clearObject(object: ObjectName): void` (for `resnapshot`: clears only the entities that object owns), `pendingTransactions(): Transaction[]` (each carries its `projectId` scope).
+  - Algorithm: keep `confirmed` maps and an ordered `pending: Transaction[]`. `applyLocal` appends and applies ops to visible state. `applyChanges` writes to `confirmed`, then rebuilds visible state **only for touched entity IDs** by replaying pending ops that touch them. `rollback` removes the tx and rebuilds its entities. Rule 10: an `update` or `delete` of a project entity applies only when the change's `projectId` equals the stored row's; an `insert` upserts (and so moves an entity to its new project).
+  - `persist.ts`: `openPersistence(workspaceId): Promise<Persistence>` with `load(): Promise<StoreState | null>`, `save(delta): Promise<void>` (debounced 200 ms; entity snapshots only), `saveOutbox(pending: Transaction[]): Promise<void>`, using `idb`, DB `filigree:<workspaceId>`, stores `entities` (key `[entity, id]`), `outbox`, `meta` (the `lastSyncId` key includes the object name). **The outbox is written to IndexedDB immediately on `applyLocal`, not on the 200 ms debounce** (decision 0001: the LiveStore spike lost an event committed less than 6 ms before the tab closed, and a 200 ms debounce has the same window).
+
+- [ ] **Step 1: Write the failing tests:** `optimistic update is visible immediately`; `rollback restores confirmed value`; `server change to another field keeps the pending local edit` (pending title + server state → both visible); `server change to the same field is overridden by the pending edit until confirm`; `optimistic create shows provisional key until ack` (`key === null`, then `"WEB-7"` after `confirm`); `persisted state reloads with lastSyncIds and outbox`; `outbox is written without the debounce` — right after `applyLocal`, with fake timers not advanced, the IndexedDB `outbox` store holds the tx; `update with another projectId is ignored`; `insert moves an entity to its new project`; `lastSyncId is stored per object`.
 - [ ] **Step 2:** Run `pnpm test --project web -t "store"` → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run → PASS.
@@ -492,15 +530,17 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 
 **Interfaces:**
 - Consumes: `WorkspaceStore` (1.10), protocol (1.2), snapshot route (1.8).
-- Produces: `class SyncClient { constructor(opts: { workspaceId: string; store: WorkspaceStore; socketFactory?: (url: string) => WebSocketLike; fetch?: typeof fetch }); start(): Promise<void>; mutate(ops: Op[]): TxId; stop(): void; status: "connecting" | "syncing" | "live" | "offline" }`.
-  - `start`: if the store has no `lastSyncId`, page the snapshot (`loadSnapshotPage` each page), then connect with `hello{lastSyncId}`; on `resnapshot` clear and repeat.
-  - `mutate`: builds `{ id: uuidv7(), ops }`, `store.applyLocal`, adds to outbox, sends if connected.
+- Produces: `class SyncClient { constructor(opts: { workspaceId: string; object: ObjectName; store: WorkspaceStore; socketFactory?: (url: string) => WebSocketLike; fetch?: typeof fetch }); start(): Promise<void>; mutate(ops: Op[]): TxId; stop(): void; status: "connecting" | "syncing" | "live" | "offline"; loadProgress: { pages: number; done: boolean } }`. One `SyncClient` per sync object; in Phase 1 there is one, for the workspace object. Phase 4 (Task 4.3) adds a manager that runs one per host.
+  - `start`: if the store has no `lastSyncIds[object]`, page the snapshot (`loadSnapshotPage` each page) until `nextCursor` is `null` — pages may be short or empty (1.8) — then connect with `hello{object, lastSyncId}`; on `resnapshot` call `store.clearObject(object)` and repeat. **Show first-load progress** (`loadProgress`, rendered by the sync status in 1.12): a full `large` snapshot is 160 sequential pages, about 16 s at the ~100 ms round trip measured in decision 0002.
+  - `mutate`: builds `{ id: uuidv7(), projectId, ops }` with `projectId` from the ops' scope (`OP_SCOPE`; all ops of one transaction share one scope), `store.applyLocal` (which writes the outbox immediately), sends if connected. Only outbox transactions whose host is this client's `object` are sent on its socket.
+  - **Keep-alive:** an application message answered by the object's `setWebSocketAutoResponse` (1.7), at the longest interval at which the edge keeps an idle socket open (measured in Task 1.9). If auto-responded messages count 1:1 as requests, 30-second pings from 20 tabs open around the clock would use 57,600 of the 100,000 daily object requests (decision 0004).
+  - **Multi-tab:** each tab runs its own client in Phase 1. A multi-tab leader (SharedWorker or Web Locks) is a later optimisation, not Phase 1 (decision 0001).
   - On every (re)connect after `caught-up`: resend every outbox tx in order (server dedupes by ID).
   - `ack` → `store.confirm`, drop from outbox.
   - `reject` is split by code. **Permanent** (`forbidden`, `invalid`, `not_found`, `conflict`) → `store.rollback`, drop from outbox, emit `onReject(code, message)` for a toast. **Temporary** (`rate_limited`) → keep the tx pending in the outbox and resend it after backoff (same 250 ms → 10 s schedule); never roll back. Network failures need no code: unacked txs are resent on reconnect.
-  - Reconnect with exponential backoff 250 ms → 10 s with jitter. Close code 4401 → navigate to sign-in; 4403 → leave workspace.
+  - Reconnect with exponential backoff 250 ms → 10 s with jitter. Close code 4401 → navigate to sign-in; 4403 → leave the workspace when it comes from the workspace object; from a project object (Phase 4) it drops only that object's data.
 
-- [ ] **Step 1: Write the failing tests:** `first start loads snapshot then says hello with its syncId`; `unacked tx is resent after reconnect`; `permanent reject rolls back and emits onReject`; `rate_limited reject keeps the tx pending and resends it after backoff`; `resnapshot clears store and reloads`; `4401 calls onSignedOut`.
+- [ ] **Step 1: Write the failing tests:** `first start loads snapshot then says hello with its syncId`; `snapshot paging continues past an empty page`; `unacked tx is resent after reconnect`; `permanent reject rolls back and emits onReject`; `rate_limited reject keeps the tx pending and resends it after backoff`; `resnapshot clears store and reloads`; `4401 calls onSignedOut`.
 - [ ] **Step 2:** Run → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run → PASS.
@@ -510,7 +550,7 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 
 **Files:**
 - Create: `apps/web/src/routes/{sign-in.tsx,workspaces.tsx,issues.tsx,issue.$key.tsx}`, `apps/web/src/components/issues/{issue-row.tsx,create-issue-dialog.tsx}`, `apps/web/src/components/shell/{app-shell.tsx,sidebar.tsx,page-header.tsx,sync-status.tsx}`, `apps/web/src/components/ui/*` (added with the shadcn CLI: button, dialog, dropdown-menu, popover, input, textarea, avatar, sonner)
-- Layout: app shell and sidebar per §1 (Projects section, sync status in the footer; Inbox/Views rows hidden until their phases), page header per §2 without Filter/Display, a plain non-virtualized list with the §3 row anatomy, the issue page per §5 with title, description and the properties panel (Status, Assignee only), sign-in and create-workspace per §7. Starter visuals per §8.
+- Layout: app shell and sidebar per §1 (Projects section, sync status in the footer, showing first-load progress from `SyncClient.loadProgress`; Inbox/Views rows hidden until their phases), page header per §2 without Filter/Display, a plain non-virtualized list with the §3 row anatomy, the issue page per §5 with title, description and the properties panel (Status, Assignee only), sign-in and create-workspace per §7. Starter visuals per §8.
 - Test: `apps/web/e2e/{sync.spec.ts,rollback.spec.ts}`, helper `apps/web/e2e/fixtures.ts` (signs two users in through a dev-only `POST /api/dev/session`, 404 in production)
 
 **Interfaces:**
@@ -535,7 +575,7 @@ Turn the sync slice into a tracker your own team can use every day, with every p
 
 **Gate 2:** your own team runs its daily work in it, and every page change appears within one frame.
 
-*Before starting: re-read against decisions 0001–0004 and amend.*
+*Before starting: decisions 0001–0004 are applied below (2026-12-12); re-read against any later decision records and amend.*
 
 ### Task 2.0: Product context and design system
 
@@ -552,8 +592,18 @@ Turn the sync slice into a tracker your own team can use every day, with every p
 **Files:** Modify `apps/worker/src/workspace/{schema.ts,apply.ts}`, `packages/sync/src/protocol.ts`, `packages/domain/src/entities.ts`, `apps/web/src/store/workspace-store.ts`. Test: `apps/worker/test/apply-v2.test.ts`.
 
 **Interfaces:**
-- Produces: schema v2 — `labels(id, name, color, archived_at)`, `issue_labels(issue_id, label_id, PK)`, `issues.priority INTEGER NOT NULL DEFAULT 0` (0 none, 1 urgent, 2 high, 3 medium, 4 low), `comments(id, issue_id, project_id, author_id, body, created_at, updated_at)`, `activity(id, issue_id, project_id, actor, field, from_value, to_value, created_at)` with index `activity(issue_id, created_at)`. New ops: `label.create`, `label.update`, `issue.addLabel`, `issue.removeLabel`, `comment.create`, `comment.update`; `IssuePatch` gains `priority`. `applyTransaction` writes one `activity` row per changed issue field.
-- [ ] Tests: `update writes one activity row per changed field`; `only the comment author can edit a comment`; `removing a label that is not on the issue is a no-op, not an error`; `rows written stay in budget` (budgets extended from decision 0003).
+- Produces: schema v2 (shapes from decisions 0003 and 0004):
+  - `labels(id, name, color, archived_at)` — workspace-wide (a mirrored table after a split).
+  - `issue_labels(issue_id, label_id, project_id TEXT NOT NULL, PRIMARY KEY (issue_id, label_id)) WITHOUT ROWID`.
+  - `issues.priority INTEGER NOT NULL DEFAULT 0` (0 none, 1 urgent, 2 high, 3 medium, 4 low).
+  - `comments(id TEXT PRIMARY KEY, issue_id, project_id, author_id, body, created_at, updated_at) WITHOUT ROWID`, plus index `comments(issue_id, created_at)` (the issue page and Task 4.1's "latest 20 comments" need it).
+  - `activity(id, issue_id, project_id, actor, field, from_value, to_value, created_at, PRIMARY KEY (issue_id, created_at, id)) WITHOUT ROWID` — the clustered key replaces a separate `activity(issue_id, created_at)` index, so one activity row costs 1 row written instead of 3.
+  - `TABLE_PLACEMENT`: `labels` → `"workspace"`; `issue_labels`, `comments`, `activity` → `"project"`.
+  - New ops: `label.create`, `label.update` (workspace scope), `issue.addLabel`, `issue.removeLabel`, `comment.create`, `comment.update` (project scope); `IssuePatch` gains `priority`. `applyTransaction` writes one `activity` row per changed issue field.
+  - Modelling (decision 0003; the budgets depend on it): `comment.create`, `issue.addLabel` and `issue.removeLabel` also set `issues.updated_at` and append a `sync_log` change for the issue (two changes per op); a label change writes one `activity` row with field `labels`, storing label **IDs**, never names (rule 7). `activity` is not a `sync_log` entity.
+  - `issue.addLabel` validates the label against the `labels` table (a mirror after a split). `label.create` and `label.update` write a mirrored table, so they call `onMirrorChanged` (rule 6).
+  - `budgets.ts` (Task 2.1 column of decision 0003): `issue.create` 9, `issue.update` (one field) 7, `ISSUE_UPDATE_ALL_FIELDS_BUDGET` 11, `comment.create` 7, `comment.update` 3, `issue.addLabel` 7, `issue.removeLabel` 7, `label.create` 4, `label.update` 3.
+- [ ] Tests: `update writes one activity row per changed field`; `only the comment author can edit a comment`; `removing a label that is not on the issue is a no-op, not an error`; `rows written stay in budget` (every op kind above, plus a one-field `priority` patch and the all-fields patch).
 - [ ] Implement → tests pass → commit `feat: labels, priorities, comments and activity`.
 
 ### Task 2.2: Members, roles and invite links
@@ -561,13 +611,15 @@ Turn the sync slice into a tracker your own team can use every day, with every p
 **Files:** Create `apps/worker/src/routes/invites.ts`; Modify D1 schema (`invites(id, workspace_id, token_hash, role, created_by, expires_at, used_count, max_uses)`), `apply.ts` (ops `member.setRole`, `member.remove`, `project.create`, `project.update`, `project.setMembers`). Test: `apps/worker/test/invites.test.ts`, `apps/web/e2e/invite.spec.ts`.
 
 **Interfaces:**
-- Produces: `POST /api/w/:id/invites` `{ role: Exclude<Role,"owner">; maxUses?: number }` → `{ url }` (token: 32 random bytes base64url, stored as SHA-256 hash; expires in 7 days). `POST /api/invites/:token/accept` (signed in) → adds `member` in the object **first**, then the D1 membership (retry-safe: both idempotent). `member.remove` calls `refreshVisibility` (1.7).
+- Produces: `POST /api/w/:id/invites` `{ role: Exclude<Role,"owner">; maxUses?: number }` → `{ url }` (token: 32 random bytes base64url, stored as SHA-256 hash; expires in 7 days). `POST /api/invites/:token/accept` (signed in) → adds `member` in the object **first**, then the D1 membership (retry-safe: both idempotent). `member.remove` deletes the D1 membership row **before** the object commits the removal — the reverse of an invite's order — so removal fails closed at the Worker for new connections (decision 0004).
+- `member.*` and `project.*` ops are workspace scope. Every op that writes `members`, `projects` or `project_members` calls `onMirrorChanged` (rule 6), which runs `refreshVisibility` (1.7): adding a member (invite accept), `member.remove`, `member.setRole` (upgrades as well as downgrades), `project.create` (which also inserts the project's `counters` row and `workflow_states`), `project.update` and `project.setMembers`, including visibility changes. After a split (4.3) the same hook pushes to the hosts before the `ack`.
+- The new-member gap (open question at Task 1.7) affects invite accept and `project.setMembers`; settle it before 1.7.
 - [ ] Tests: `accepting an invite adds the member with its role`; `expired or used-up invite → 410`; `member cannot create invites (403)`; `the last owner cannot be removed or downgraded`; `removed member's socket closes 4403`.
 - [ ] Implement → pass → commit `feat: members, roles and invite links`.
 
-### Task 2.3: Attachments and avatars on R2
+### Task 2.3: Attachments and avatars on R2 (optional)
 
-**Files:** Create `apps/worker/src/routes/attachments.ts`; schema v3 `attachments(id, issue_id, project_id, r2_key, name, content_type, size, uploader_id, created_at)`; op `attachment.add`, `attachment.remove`. Test: `apps/worker/test/attachments.test.ts`.
+**Files:** Create `apps/worker/src/routes/attachments.ts`; schema v3 `attachments(id, issue_id, project_id TEXT NOT NULL, r2_key, name, content_type, size, uploader_id, created_at)` (`TABLE_PLACEMENT` `"project"`: attachments live in the project's host; the R2 key prefix stays per workspace, `<workspaceId>/…`, so a split never copies R2 objects); ops `attachment.add`, `attachment.remove` (project scope). Test: `apps/worker/test/attachments.test.ts`.
 
 **Interfaces:**
 - Produces: `POST /api/w/:id/uploads` `{ issueId; name; contentType; size }` → `{ uploadUrl, r2Key, expiresAt }` — presigned R2 S3 `PUT` URL signed with `aws4fetch` using secrets `R2_ACCESS_KEY_ID`/`R2_SECRET_ACCESS_KEY`, valid 10 minutes, `size ≤ 25 MB` (decision recorded in `docs/decisions/0006-upload-limits.md`). Client then sends `attachment.add`. `GET /api/w/:id/files/:attachmentId` → presigned `GET` (5 min) after a visibility check. Avatars: same flow, key `avatars/<userId>`.
@@ -577,11 +629,12 @@ Turn the sync slice into a tracker your own team can use every day, with every p
 
 ### Task 2.4: In-app notifications through Queues
 
-**Files:** Create `apps/worker/src/jobs/notify-consumer.ts`; schema v4 `notifications(id, user_id, issue_id, kind, actor, created_at, read_at)`; Modify `apply.ts`. Test: `apps/worker/test/notifications.test.ts`.
+**Files:** Create `apps/worker/src/jobs/notify-consumer.ts`; schema v4 `notifications(id, user_id, project_id, issue_id, kind, actor, created_at, read_at, PRIMARY KEY (user_id, created_at, id)) WITHOUT ROWID` (clustered, 1 row written per recipient, decision 0003; `project_id` lets the inbox hide a project the user can no longer see, decision 0004; `TABLE_PLACEMENT` `"workspace"`); Modify `apply.ts`. Test: `apps/worker/test/notifications.test.ts`.
 
 **Interfaces:**
-- Produces: after a committed transaction, the object sends **one** Queue message per transaction: `{ workspaceId, items: { userId, issueId, kind: "assigned" | "commented" | "mentioned" | "state_changed" }[] }` (recipients: assignee, creator, earlier commenters, `@mentions`; never the actor). Consumer `queue(batch)` → `WORKSPACE.getByName(id).addNotifications(items)`, which stores and pushes `{ t: "notifications" }` to the recipient's sockets. Op `notification.markRead`.
+- Produces: after a committed transaction, the object that committed it (the project's host after a split) sends **one** Queue message per transaction: `{ workspaceId, items: { userId, projectId, issueId, kind: "assigned" | "commented" | "mentioned" | "state_changed" }[] }` (recipients: assignee, creator, earlier commenters, `@mentions`; never the actor). Consumer `queue(batch)` → `workspaceStub(env, id).addNotifications(items)`, which stores and pushes `{ t: "notifications" }` to the recipient's sockets. Op `notification.markRead` (workspace scope).
 - One message per transaction keeps Queue use to ~3 operations per transaction (write, read, delete) under the 10,000/day limit.
+- **Rows written (decision 0003):** notifications are written outside `applyTransaction`, on top of every notifying edit, and were not measured in Spike 0.8 (estimate: 2–3 rows per edit with one `markRead` per notification). In this task: measure the rows per notifying edit and add them to the budgets; set `NOTIFY_ROWS` in `spikes/write-cost/scripts/run.ts` to the measured value and rerun `pnpm measure`; update the edits-a-day range and the planning value in decision 0003 (Task 4.10 simulates the updated value).
 - [ ] Tests: `assigning B notifies B, not the actor`; `one queue message per transaction`; `markRead only affects the caller's notifications`.
 - [ ] Implement → pass → commit `feat: in-app notifications via Queues`.
 
@@ -593,7 +646,7 @@ Turn the sync slice into a tracker your own team can use every day, with every p
 - `type IssueDisplay = { layout: "list" | "board"; groupBy: "state" | "assignee" | "priority" | "label" | "none"; orderBy: "priority" | "updated" | "created" | "manual"; properties: ("key" | "priority" | "labels" | "assignee" | "created" | "updated")[] }`; `DEFAULT_DISPLAY`; `groupIssues(issues: IssueView[], d: IssueDisplay, ctx): { groupId: string; label: string; issues: IssueView[] }[]`. Display settings are saved per page in the local store's `meta`.
 - `VirtualIssueList({ groups, display, selection })`: TanStack Virtual, **40px rows** (§3), sticky group headers, overscan 10. Board (§4): 320px columns, each virtualized; `@dnd-kit/core` drag between columns → `issue.update { stateId }`, within a column → `sortOrder` (midpoint between neighbours).
 - Pickers (status, priority, assignee, labels) open in place on rows, cards and the issue page.
-- Selection + bulk bar (§3): changes to ≤ 50 selected issues are one transaction; above 50 the bar offers the bulk-edit job (enabled in Task 4.6).
+- Selection + bulk bar (§3): changes to ≤ 50 selected issues are one transaction per project (one scope per transaction, decision 0004; each is atomic within its project, together they are not); above 50 the bar offers the bulk-edit job (enabled in Task 4.6).
 - [ ] Tests (on the `large` seed): `10,000-row list renders fewer than 100 row elements`; `scrolling to the end shows the last issue`; `board column for Done is virtualized`; `dragging a card to In Progress changes its state in a second browser`; `group by assignee puts unassigned last`; `display settings survive a reload`; `bulk set priority on 3 selected issues sends one transaction`.
 - [ ] Implement → pass → commit `feat(web): list and board views with display menu, pickers and bulk bar`.
 
@@ -678,7 +731,7 @@ parseQuery(input: string): ParseResult
 
 ### Task 3.4: Server compiler and FTS5
 
-**Files:** Create `packages/query/src/compile-sql.ts`; schema v5 in the object: `issues_fts` (FTS5, `content='issues'`, `content_rowid='rowid'`, columns `title, description`, tokenizer `unicode61 remove_diacritics 2`) with insert/update/delete triggers, plus a one-time rebuild in the migration. Test: `compile-sql.test.ts`.
+**Files:** Create `packages/query/src/compile-sql.ts`; schema v5 in the object: `issues_fts` (FTS5, `content='issues'`, `content_rowid='rowid'`, columns `title, description`, tokenizer `unicode61 remove_diacritics 2`, default `detail=full` and `columnsize`) with insert and delete triggers and an update trigger **restricted to `AFTER UPDATE OF title, description`** (decision 0003: without the column list every state, assignee, priority, comment and label change rewrites the FTS document, +2 counted rows per edit and 3–4× as many merges), plus a one-time `'rebuild'` in the migration. Raise `budgets.ts` to the Task 3.4 column of decision 0003: `issue.create` 10, `ISSUE_UPDATE_ALL_FIELDS_BUDGET` 13 (one-field updates stay 7). *Decide in this task:* how rule 1's placement test treats `issues_fts`, which has no `project_id` column. Test: `compile-sql.test.ts`.
 
 **Interfaces:** `compileToSql(q: ResolvedQuery, opts: { limit: number; after?: { updatedAt: number; id: string } }): { sql: string; params: unknown[] }` — selects `i.*`, joins `issues_fts f ON f.rowid = i.rowid` only when there is free text, `ORDER BY f.rank` with free text else `i.updated_at DESC, i.id`, keyset pagination. Free-text terms become an FTS5 string of double-quoted phrases (`"` doubled); trailing `*` kept outside the quotes. `compileFacetSql(q, field: "state" | "assignee" | "priority" | "label"): { sql; params }` — `GROUP BY` over the same `WHERE`.
 - [ ] Tests: the spec's example compiles to the spec's SQL shape (same clauses, `LIMIT 50`) with params `[projectId, me, stateId1, stateId2, wontfixId, now-7d, '"login" "bug"']`; `user text never appears in sql` (fuzz 200 random strings, assert `sql` contains none); `FTS5 operators in free text are matched literally` (`NEAR`, `"`, `^`, `:` run without error against a real FTS5 table).
@@ -693,15 +746,15 @@ parseQuery(input: string): ParseResult
 
 ### Task 3.6: Search API and facets
 
-**Files:** Create `apps/worker/src/routes/search.ts`; Modify `object.ts` (`search(actor, q, cursor)`, `facets(actor, q, field)` RPCs). Test: `apps/worker/test/search.test.ts`.
+**Files:** Create `apps/worker/src/routes/search.ts`; Modify `object.ts` (`search(actor, q, projectIds, cursor)`, `facets(actor, q, projectIds, field)` RPCs: each covers the project IDs it is given), `cross-project.ts` (`searchAcrossProjects`, `facetsAcrossProjects`: one RPC per host through `forEachHost`, merged — search by merge sort of each host's top 50, facets by adding counts; with one host they pass through). Test: `apps/worker/test/search.test.ts`.
 
-**Interfaces:** `GET /api/w/:id/search?q=&cursor=` → `{ issues: Issue[]; nextCursor: string | null }` (50 per page; only visible projects; includes archived issues). `GET /api/w/:id/facets?q=&field=` → `{ counts: { id: string; count: number }[] }`. Parse errors → 400 `{ error: { message, offset } }`.
-- [ ] Tests: paging; visibility; 400 with offset; CPU budget — the Task 1.9 load script now also runs 20 search queries on the `large` seed.
+**Interfaces:** `GET /api/w/:id/search?q=&cursor=` → `{ issues: Issue[]; nextCursor: string | null }` (50 per page; only visible projects; includes archived issues). `GET /api/w/:id/facets?q=&field=` → `{ counts: { id: string; count: number }[] }`. Both routes go through `cross-project.ts`. Parse errors → 400 `{ error: { message, offset } }`.
+- [ ] Tests: paging; visibility; 400 with offset; `search and facets are split-equivalent` — results for projects {A, B} equal the merge of the results for {A} and for {B} (rule 2); CPU budget — the Task 1.9 load script now also runs 20 search queries on the `large` seed.
 - [ ] Implement → pass → commit `feat: search API with facets`.
 
 ### Task 3.7: Search bar, saved searches
 
-**Files:** Create `packages/query/src/lezer/query.grammar`, `apps/web/src/components/search-bar.tsx`; schema v6 `saved_searches(id, owner_id, name, query, shared, created_at)`, ops `savedSearch.create/update/delete`. Test: `packages/query/src/lezer/lezer.test.ts`, `apps/web/e2e/search.spec.ts`.
+**Files:** Create `packages/query/src/lezer/query.grammar`, `apps/web/src/components/search-bar.tsx`; schema v6 `saved_searches(id, owner_id, name, query, shared, created_at)` (`TABLE_PLACEMENT` `"workspace"`), ops `savedSearch.create/update/delete` (workspace scope). Test: `packages/query/src/lezer/lezer.test.ts`, `apps/web/e2e/search.spec.ts`.
 
 **Interfaces:** CodeMirror 6 editor; Lezer grammar mirrors the Peggy grammar for highlighting; autocomplete sources from the store (`assignee:` → members, `state:` → workflow states, `label:` → labels, `project:` → project keys). Results: client compiler over the store each keystroke; server search only for "Include archived".
 - [ ] Tests: `every parity-case query parses without Lezer error nodes`; e2e `typing a filter updates the list in the same frame` (≤ 16 ms from input event to list commit); `assignee: suggests members`; `saved search reloads its raw query string`.
@@ -711,7 +764,7 @@ parseQuery(input: string): ParseResult
 
 **Files:** schema v7 `issues.deleted_at INTEGER, issues.deleted_by TEXT`; ops `issue.delete`, `issue.restore`, `issue.archive`, `project.archive`, `label.archive`; `apps/web/src/routes/trash.tsx`. Test: `apps/worker/test/trash.test.ts`.
 
-**Interfaces:** deleted issues are excluded from snapshot, search and views; trash lists them; anyone with `issue.write` can restore. No op deletes more than one issue.
+**Interfaces:** deleted issues are excluded from snapshot, search and views; trash lists them; anyone with `issue.write` can restore. No op deletes more than one issue. `issue.*` ops are project scope; `project.archive` and `label.archive` are workspace scope and write mirrored tables, so they call `onMirrorChanged` (rule 6). `budgets.ts`: `issue.delete` (soft: sets `deleted_at`, `deleted_by`, `updated_at`, writes one `activity` row) 5 (decision 0003).
 - [ ] Tests: `deleted issue leaves views and search`; `restore brings it back with its key`; `a transaction with two issue.delete ops is invalid`.
 - [ ] Implement → pass → commit `feat: soft delete with trash and restore`.
 
@@ -735,8 +788,9 @@ parseQuery(input: string): ParseResult
 - Read: `search_issues({ query, cursor? })`, `get_issue({ key })` (with comments and activity), `list_projects`, `list_labels`, `list_members`, `list_workflow_states`.
 - Write: `create_issue`, `update_issue({ key, title?, description?, state?, assignee?, labels?, priority?, project? })`, `add_comment`, `create_project`, `update_project`, `create_label`, `update_label`.
 - Delete: `delete_issue({ key })`, `archive_issue`, `restore_issue`, `archive_project`, `archive_label`.
-- Each write/delete tool calls `WORKSPACE.getByName(props.workspaceId).submit({ userId: props.userId, via: props.clientName }, tx)`; the UI shows the actor as "<name> (via <clientName>)".
-- Rate limits, kept in the object per `(userId, clientName)`: 60 write and 10 delete tool calls per minute → `rate_limited` (decision recorded in `docs/decisions/0008-agent-rate-limits.md`).
+- Each write/delete tool calls `workspaceStub(env, props.workspaceId).submit({ userId: props.userId, via: props.clientName }, tx)` (rule 3); after a split (4.3) the workspace object forwards the transaction to the project's host. The UI shows the actor as "<name> (via <clientName>)".
+- **Moving an issue between projects** (decision 0004): `IssuePatch` never contains `projectId`. `update_issue({ project })` becomes a separate op `issue.move { issueId, toProjectId, stateId }`, alone in a workspace-scope transaction, applied through `moveIssue` in `cross-project.ts` (with one host, a single atomic RPC). In one object it updates the issue's `project_id`, takes a new `number` from the target's `counters` row, maps the state, and moves comments, label links and attachments by updating their `project_id`; `sync_log` gets an `insert` under the target `projectId` and a scoped `delete` under the source `projectId` for the issue and each logged child; `activity` rows just change `project_id`; the issue keeps its `id`. From this task on, 1.6's `replaying sync_log rebuilds issues` includes `issue.move`.
+- Rate limits, kept in the workspace object per `(userId, clientName)`: 60 write and 10 delete tool calls per minute → `rate_limited` (decision recorded in `docs/decisions/0008-agent-rate-limits.md`).
 - [ ] Tests: `read-only token cannot call update_issue`; `update_issue via MCP reaches an open socket with via = client name`; `delete_issue is soft`; `11th delete in a minute is rate limited`; `search_issues pages 50`.
 - [ ] Implement → pass → commit `feat: MCP server with scoped read, write and delete tools`.
 
@@ -758,7 +812,7 @@ parseQuery(input: string): ParseResult
 
 Make big workspaces fit the Free plan, and make the tracker something anyone can deploy and upgrade from a button.
 
-**Gate 4:** a fresh Free plan account deploys it, and a 1 GB test workspace stays inside the daily limits.
+**Gate 4:** a fresh Free plan account deploys it without R2, and a 1 GB test workspace stays inside the daily limits.
 
 *Before starting: re-read decision 0004.*
 
@@ -766,7 +820,7 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Modify `snapshot.ts`, `hub.ts`, `sync-client.ts`; create `GET /api/w/:id/issues/:key/history`. Test: `apps/worker/test/partial-sync.test.ts`, `apps/web/e2e/partial.spec.ts`.
 
-**Interfaces:** snapshot and fan-out send only **active** issues (not archived, not deleted, `updated_at` within 180 days or not in a `completed`/`canceled` state) of projects the user can see, plus their latest 20 comments; history endpoint pages older comments and activity (50 per page). Archived issues come from server search (3.6).
+**Interfaces:** snapshot and fan-out send only **active** issues (not archived, not deleted, `updated_at` within 180 days or not in a `completed`/`canceled` state) of projects the user can see, plus their latest 20 comments; history endpoint pages older comments and activity (50 per page). Archived issues come from server search (3.6). Fan-out decides what to remove from a client; it never logs a synthetic delete in `sync_log` (rule 9).
 - [ ] Tests: `snapshot omits archived issues`; `opening an old issue loads its history on demand`; `an issue becoming archived is removed from clients' stores`.
 - [ ] Implement → pass → commit `feat: partial sync with on-demand history`.
 
@@ -774,23 +828,38 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `apps/worker/src/jobs/housekeeping.ts`; `wrangler.jsonc` `triggers.crons: ["17 3 * * *"]`. Test: `apps/worker/test/housekeeping.test.ts`.
 
-**Interfaces:** `scheduled()` lists workspaces from D1 and calls each object's `housekeep({ now })` RPC: prune `sync_log` and `applied_tx` older than 30 days in batches that fit 10 ms each, set `meta.pruned_floor` to the smallest remaining `sync_id`; purge trash older than 30 days. **SLA checks** named in the spec need an SLA feature no phase defines; they are left out until one is specified.
-- [ ] Tests: `prune moves pruned_floor`; `a client below the floor gets resnapshot` (re-runs 1.7's case after a real prune); `prune of 100k rows spans several batches`.
+**Interfaces:** `scheduled()` lists workspaces from D1 and, for each, calls `housekeep({ now })` on every object through `forEachHost` (each object prunes its own log): prune `sync_log` and `applied_tx` older than 30 days in batches that fit 10 ms each, set `meta.pruned_floor` to the smallest remaining `sync_id`; purge trash older than 30 days; prune read notifications (they grow forever in the workspace object). **SLA checks** named in the spec need an SLA feature no phase defines; they are left out until one is specified.
+- **Never delete the newest `sync_log` row** (decision 0003), e.g. `… WHERE created_at < ? AND sync_id < (SELECT max(sync_id) FROM sync_log)`. `sync_log` has no `AUTOINCREMENT`, so emptying the log would restart `sync_id` at 1 and clients would sit "ahead" of the server and miss changes without any error.
+- **Prune `applied_tx` in `tx_id` order** (UUIDv7, so the oldest rows come first and each batch can stop early).
+- **Never prune the workspace `sync_log` below an active split's copy position** (Task 4.3).
+- **The trash purge is a hard delete that logs its deletes** (rule 9). Cost: 1 row per purged issue plus 1 for the FTS delete trigger, plus 1 per comment and `activity` row deleted with it, plus 1 `sync_log` row per purged issue.
+- **Prune load:** at steady state the prune deletes about as many rows as the edits of 30 days earlier wrote to `sync_log` and `applied_tx`, about 2.2 rows per edit, 1 row per deleted row (decision 0003 already charges this per edit).
+- [ ] Tests: `prune moves pruned_floor`; `a client below the floor gets resnapshot` (re-runs 1.7's case after a real prune); `prune of 100k rows spans several batches`; `sync_id keeps increasing after a prune that would empty the log`.
 - [ ] Implement → pass → commit `feat: daily housekeeping on one cron trigger`.
 
 ### Task 4.3: Split a large workspace by project
 
-**Files:** Create `apps/worker/src/project/object.ts` (`ProjectObject`), `apps/worker/src/workspace/cross-project.ts`, `apps/worker/src/jobs/split-workflow.ts`, `apps/worker/src/config/plan.ts`; `wrangler.jsonc` new class + migration tag + `vars.PLAN = "free"`. Test: `apps/worker/test/split.test.ts`, `apps/worker/test/plan.test.ts`.
+**Files:** Create `apps/worker/src/project/object.ts` (`ProjectObject`), `apps/worker/src/jobs/split-workflow.ts`, `apps/worker/src/config/plan.ts`; Modify `apps/worker/src/workspace/cross-project.ts` (created in 1.7: fill in `hostStub` and `forEachHost` from `projects.host`), `packages/sync/src/protocol.ts` (`RejectCode` `moved`, temporary; `ack` gains `pendingHosts?: ObjectName[]`), `apps/web/src/sync/` (a manager running one `SyncClient` per host); `wrangler.jsonc` new class + migration tag + `vars.PLAN = "free"`. Test: `apps/worker/test/split.test.ts`, `apps/worker/test/plan.test.ts`.
 
-**Interfaces:** `planLimits(plan: "free" | "paid"): { objectStorageBytes: number }` (Free 1 GB, Paid 10 GB; an unknown or missing `PLAN` means `"free"`). A split is offered to the owner when a workspace object passes 80% of `objectStorageBytes`. Follow decision 0004 for the table placement and subscription model. A Workflow `SplitWorkspace` moves one project at a time, in steps under 10 ms CPU, while the project is briefly read-only (`project.migrating = true` rejects writes with `conflict`). After the split, the workspace object keeps membership and permissions; the client keeps one `lastSyncId` per object.
-- [ ] Tests: `planLimits defaults to free`; `split is offered at 80% of the free limit and not yet on paid`; `issues are identical before and after the split`; `writes during migration are rejected and succeed after`; `edits in a split project still reach an open browser`; `a removed member loses access to split projects`.
+**Interfaces** (decision 0004 throughout):
+- `planLimits(plan: "free" | "paid"): { objectStorageBytes: number }` (Free 1 GB, Paid 10 GB; an unknown or missing `PLAN` means `"free"`).
+- **Model.** Granularity G2: the workspace object stays a project host; a split moves one project at a time, largest first, into a `ProjectObject` named `projectObjectName(workspaceId, projectId)` that hosts only that project. Placement as decision 0004's table: the workspace object owns `members`, `projects` (gains `host`), `project_members`, `labels`, `notifications`, `saved_searches`, `import_jobs`, the agent rate-limit state and `access_outbox`; a project object owns `workflow_states`, `issues` + `issues_fts`, `issue_labels`, `comments`, `activity`, `attachments`, `counters`; each object has its own `sync_log`, `applied_tx`, `meta`. Subscription S1: one socket per host object.
+- **Objects.** `ProjectObject` runs the same `WORKSPACE_MIGRATIONS` with `meta.role = "project"`, so mirror tables need no new code and Task 4.8's `user_version` check covers both roles. A project object that has not been initialized runs no migration and answers 404 until the workspace object calls `init` (otherwise any member could create empty objects, which cost rows written, by naming arbitrary project IDs). The Worker builds object names only from the authenticated `workspaceId` and a project ID; an object that does not host the project answers `moved`. MCP, imports and bulk jobs submit through the workspace object, which forwards to the host.
+- **When to split — no "offer at 80 %".** On the Free plan moving data costs about 10,000 rows written per MB (estimate: copy plus delete), so relieving a full 1 GB workspace by 300 MB would take about 30 days of the account's whole allowance. Instead: (1) once the workspace passes a size threshold, **new projects are created in their own object** (copies nothing; `project.create` initializes the new object first, then commits the `projects` row); (2) a split of an existing project runs as an **online copy** under a daily rows budget `SPLIT_ROWS_PER_DAY`, with progress shown to the owner. Measure the rows-per-MB cost on a seeded project locally first, then fix the threshold from it (via `planLimits`).
+- **The copy** (Workflow `SplitWorkspace`, steps under 10 ms CPU, idempotent): the project stays writable. (1) Copy the project's rows. (2) Replay the workspace `sync_log` for that project from where the copy started, keyed on (`entityId`, `projectId`) with rule 10's semantics; `activity` and `applied_tx` are copied by `created_at` watermark; at cutover copy all `activity` of issues moved **in** during the copy (whatever their `created_at`) and delete the `activity` of issues moved **out**. (3) A short freeze replays the last tail; writes during the freeze get the temporary reject `moved` (not `conflict`, which Task 1.11 rolls back). (4) Cutover: one workspace transaction sets `projects.host`, logged at workspace sync ID *S*; the new object records `meta.origin = { object, syncId: S }` and `meta.last_cutover_sync_id`, and its own sync IDs start at 1. (5) The workspace object deletes the project's rows in batches, unlogged (the rows still exist, in the new object). Task 4.2 never prunes the workspace `sync_log` below an active copy's position.
+- **Clients after a cutover.** A client learns of the split from the `projects.host` change at *S* on its workspace socket; it sets `lastSyncIds[newObject] = 0` and sends `hello { object, lastSyncId: 0 }` to the new object (the normal floor rule sends `resnapshot` if that object has pruned). A fresh snapshot already sees `host` and snapshots the new object. Transactions in flight to the old object get `moved`; the client keeps them pending and resends them to the new host after its `caught-up` (the copied `applied_tx` rows make a resend a replay). A snapshot whose cursor `syncId` is below `meta.last_cutover_sync_id` gets 409 (restart). Changes from different objects have no defined order, so the client store tolerates references to entities it does not have yet (a placeholder until they arrive).
+- **`issue.move` across two objects** (`moveIssue`): a Workflow whose steps are idempotent and keyed by the transaction's ID — (1) lock the issue in the source (writes to it get a temporary reject); (2) insert it into the target in batches with its comments, activity, labels and attachments (the target assigns the new number); (3) delete it in the source; both objects log their changes. Not atomic: a client that sees both projects may get the target `insert` first, and rule 10 shows the issue once, in the target. The `ack` arrives before the move finishes, so the client keeps the op pending until it sees the target's `insert`.
+- **Mirrors (P2).** Project objects keep read-only mirrors of `members`, their own `projects` row, their own `project_members` rows and `labels`. After a split, `onMirrorChanged` writes one `access_outbox` row per affected host in the committing transaction, with a gap-free per-host `seq` (counter per host). The workspace object then calls each host's `syncAccess(rows, latestSeq)` in parallel and waits before sending the `ack`; it retries a failed push (about 3 attempts within 5 s), then sends the `ack` with `pendingHosts` and leaves the row to the alarm. A host applies mirror rows strictly in `seq` order, keeping `mirror_seq` and the lease time in `meta.mirror_state`: a push starting at `mirror_seq + 1` is applied; a push with a gap is applied only after `mirrorDelta(mirror_seq)` fills it; an old resend is ignored. The host's reply carries `mirror_seq`, and the workspace object deletes that host's outbox rows up to it. After applying, the host runs `refreshVisibility`. Pull on a miss (`mirrorRows(ids)`) is only an asynchronous pre-apply fallback for IDs absent from the mirror (`applyTransaction` is synchronous).
+- **Lease: `MIRROR_LEASE = 300 s`** (user ruling 2026-12-12). The mirror counts as current only for `MIRROR_LEASE` after its last **gap-free** confirmation (a push or `mirrorDelta` reply after which `mirror_seq` equals the sent `latestSeq`). The lease time is persisted in `mirror_state`, so it survives hibernation. After it expires the host confirms with one `mirrorDelta` before it admits a connection, applies a transaction or fans out a change; if the workspace object cannot be reached it **fails closed** (temporary reject, refuses connections, holds fan-out). Cost: at most 288 confirmations a day per host (1 workspace-object request + 1 row written each), 360–864 a day for *k* = 3 hosts. This is Review Focus #3's bound: with a failed push, a host fails closed at most 5 minutes after its last gap-free confirmation.
+- **Keep-alives.** Using the Task 1.9 measurement: if auto-responded messages count as requests, ping project sockets only at the edge's idle limit, or close them in hidden tabs, before choosing between S1 and S2 for good.
+- [ ] Tests: `planLimits defaults to free`; `new projects get their own object above the size threshold`; `issues are identical before and after the split`; `edits in a split project still reach an open browser`; `a removed member loses access to split projects`; `client says hello from 0 to the new object after cutover and misses nothing`; `snapshot across a cutover restarts`; `a resent outbox transaction after cutover is replayed, not applied twice`; `writes during the cutover freeze get moved and succeed after resend`; `issue.move across objects shows the issue once`; `a role upgrade reaches the host and the next edit is accepted`; `project.update of the key changes the key in the host's next ack`; `with a failed push, the host fails closed after the lease`; `a later push does not renew the lease while an earlier seq is missing`; `out-of-order pushes are applied in seq order`; `a project object woken inside its lease makes no confirmation RPC`; `an issue moved into a project during the copy keeps its older activity`.
 - [ ] Implement → pass → commit `feat: split large workspaces into project objects`.
 
 ### Task 4.4: Cross-project views
 
 **Files:** Modify `cross-project.ts`; routes for "my issues". Test: `apps/worker/test/cross-project.test.ts`.
 
-**Interfaces:** `queryAcrossProjects(workspaceId, actor, q: ResolvedQuery, cursor): Promise<{ issues; nextCursor }>` — asks each visible project object in parallel for its first page and merges by `updated_at DESC, id`; the cursor carries one position per project.
+**Interfaces:** `queryAcrossProjects(workspaceId, actor, q: ResolvedQuery, cursor): Promise<{ issues; nextCursor }>` (Task 3.6's `searchAcrossProjects`, extended) — asks each host object that holds a visible project, in parallel, for its first page and merges by `updated_at DESC, id`; the cursor carries one position per host, not per project. Free-text results merged across hosts are ordered only approximately, because FTS5 `rank` (bm25) is relative to each object's index; the UI and API docs say so.
 - [ ] Tests: `"my issues" merges issues from three project objects in order`; `paging across objects returns each issue once`.
 - [ ] Implement → pass → commit `feat: cross-project views over split workspaces`.
 
@@ -798,7 +867,7 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `apps/worker/src/jobs/import/{workflow.ts,jira-csv.ts,youtrack-json.ts}`, `apps/web/src/routes/settings.import.tsx`. Test: `apps/worker/test/import.test.ts` with fixture exports.
 
-**Interfaces:** the user uploads an export file (Jira CSV export, YouTrack JSON export) to R2 through the 2.3 flow; no calls to Jira or YouTrack APIs (Cloudflare-only rule). `ImportWorkflow` parses in chunks of 200 rows per step (each under 10 ms CPU), maps users by email, states by name (unknown → Backlog), and submits transactions with `via: "import"`. Progress is shown via a `import_jobs` row.
+**Interfaces:** the user uploads an export file (Jira CSV export, YouTrack JSON export) to R2 through the 2.3 flow; no calls to Jira or YouTrack APIs (Cloudflare-only rule). `ImportWorkflow` parses in chunks of 200 rows per step (each under 10 ms CPU), maps users by email, states by name (unknown → Backlog), and submits transactions with `via: "import"`, one transaction per scope, routed through `cross-project.ts`. Progress is shown via an `import_jobs` row (workspace object).
 - **Without R2** (Global Constraints) the import must still work: design the path in this task, e.g. the browser parses the export file and posts it in 200-row chunks that the same Workflow consumes. Test: `import works without the FILES binding`.
 - [ ] Tests: `fixture of 1,000 Jira issues imports with keys, states, assignees and comments`; `re-running an import is idempotent` (deterministic tx IDs from source IDs); `a malformed row is reported, not fatal`.
 - [ ] Implement → pass → commit `feat: Jira and YouTrack import on Workflows`.
@@ -807,7 +876,7 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `apps/worker/src/jobs/{bulk-edit.ts,export.ts}`. Test: `apps/worker/test/bulk.test.ts`.
 
-**Interfaces:** `POST /api/w/:id/bulk` `{ query: string; patch: IssuePatch }` → Workflow applying the patch in transactions of 50 issues. `POST /api/w/:id/export` → Workflow writing JSON Lines of all visible issues, comments and activity to R2; returns a download link when done. Bulk **delete** is not offered.
+**Interfaces:** `POST /api/w/:id/bulk` `{ query: string; patch: IssuePatch }` → Workflow applying the patch in transactions of 50 issues, one scope (project) per transaction, routed through `cross-project.ts`. `POST /api/w/:id/export` → Workflow writing JSON Lines of all visible issues, comments and activity to R2; returns a download link when done. Bulk **delete** is not offered.
 - **Without R2** the export must still work: e.g. the browser builds the JSON Lines file from its local store plus paged server reads for data it has not synced, and downloads it directly. Test: `export works without the FILES binding`.
 - [ ] Tests: `bulk state change over 500 issues lands in 10 transactions`; `export round-trips through the importer` (export → import into a fresh workspace → same issues).
 - [ ] Implement → pass → commit `feat: bulk edits and exports on Workflows`.
@@ -816,7 +885,7 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `README.md` (button + quick start), `docs/self-hosting.md`; Modify `wrangler.jsonc` (no account-specific IDs; resources auto-provisioned).
 
-- [ ] `docs/self-hosting.md` covers: the Deploy to Cloudflare button; Google OAuth client with basic scopes only, set to **In production** (no Google verification needed; the consent screen shows the deployment's domain); GitHub OAuth App with the deployment's callback URL and `user:email` scope; **enable Analytics Engine** once before the first deploy (Cloudflare dashboard → *Workers & Pages* → *Analytics Engine*, i.e. `https://dash.cloudflare.com/<account-id>/workers/analytics-engine`; opening the page switches it on; free, no card; do not create a dataset by hand, the Worker creates its own; without this the first deploy fails with error 10089 "You need to enable Analytics Engine"); `wrangler secret put` for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`; **optional R2 for attachments** (needs a payment method on file, no hard spending cap, free tier 10 GB and 1M/10M operations a month; steps: subscribe in the dashboard, `wrangler r2 bucket create`, add the `r2_buckets` binding, `wrangler secret put R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`, redeploy; without it everything except attachments and uploaded avatars works); upgrading = deploying a newer release; **running on the Paid plan** (set `PLAN = "paid"` in `wrangler.jsonc` vars; what changes: larger workspaces before a split, higher daily limits; nothing else to configure; not tested by this project on a Paid account).
+- [ ] `docs/self-hosting.md` covers: the Deploy to Cloudflare button; Google OAuth client with basic scopes only (`openid email profile`, so publishing needs no Google verification); the consent screen can be published **In production** only with an app home page and a privacy-policy URL on an authorized domain (Branding page), otherwise it stays in **Testing** mode with the allowed users listed as test users (at most 100) — the guide covers both; GitHub OAuth App with the deployment's callback URL and `user:email` scope; **enable Analytics Engine** once before the first deploy (Cloudflare dashboard → *Workers & Pages* → *Analytics Engine*, i.e. `https://dash.cloudflare.com/<account-id>/workers/analytics-engine`; opening the page switches it on; free, no card; do not create a dataset by hand, the Worker creates its own; without this the first deploy fails with error 10089 "You need to enable Analytics Engine"); `wrangler secret put` for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`; **optional R2 for attachments** (needs a payment method on file, no hard spending cap, free tier 10 GB and 1M/10M operations a month; steps: subscribe in the dashboard, `wrangler r2 bucket create`, add the `r2_buckets` binding, `wrangler secret put R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`, redeploy; without it everything except attachments and uploaded avatars works); upgrading = deploying a newer release; **running on the Paid plan** (set `PLAN = "paid"` in `wrangler.jsonc` vars; what changes: larger workspaces before a split, higher daily limits; nothing else to configure; not tested by this project on a Paid account).
 - [ ] Verify on a **fresh Free plan account without R2 and without a payment method**: button deploy succeeds (after the Analytics Engine step), sign-in works with each provider, a workspace can be created. Record the run in `docs/decisions/0010-fresh-account-deploy.md`.
 - [ ] Commit `docs: deploy button and self-hosting guide`.
 
@@ -838,7 +907,11 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 **Files:** `tools/seed` preset `gigabyte`; `scripts/day-simulation.ts`.
 
 - [ ] **Size check, locally** (`wrangler dev` / the Vitest workers pool run the same SQLite engine, and local runs cost no daily quota): seed a workspace to ~1 GB of object storage after pruning and assert `ctx.storage.sql.databaseSize` < 1 GB. Not on the Free account: ~1 GB is millions of rows written, weeks of the 100,000-a-day limit.
-- [ ] **Daily-limit check, on the staging account** against the persistent `loadtest` workspace (Task 1.9); daily usage depends on activity, not on workspace size. Simulate a working day (10 users, the edits/day figure from decision 0003, 200 searches, 2 agents) and read the account's daily usage from the Cloudflare GraphQL Analytics API: requests, rows written, DO active time, KV writes, Queue operations — each under its Free plan limit in Global Constraints.
+- [ ] **Daily-limit check, on the staging account** against the persistent `loadtest` workspace (Task 1.9); daily usage depends on activity, not on workspace size. Simulate a working day: 10 users, 200 searches, 2 agents, and **the planning value that is current in decision 0003 after Task 2.4's rerun** (today 5,000 edits), not a hard-coded figure, run in decision 0003's mix and spread over the 10 users and 2 agents, with notifications on. Keep tabs open with keep-alives running. Read the account's daily usage from the Cloudflare GraphQL Analytics API: requests, rows written, DO active time, KV writes, Queue operations — each under its Free plan limit in Global Constraints.
+  - **Prune load:** a single day does not include it (it comes from edits made 30 days earlier). Either run `housekeep` on the same day over an aged `sync_log` of the same size, or assert that daily rows written ≤ 100,000 − 2.2 × edits.
+  - **What production bills:** compare the account's GraphQL `rowsWritten` with the sum of `ApplyResult.rowsWritten` and of the notification writes. This settles decision 0003's "Not settled locally" (are removed index entries and FTS5 shadow rows billed?). **Then raise the planning value** in decision 0003 to the bound the measured billing supports.
+  - **Object requests:** report the share that keep-alives account for, and whether incoming WebSocket messages count 1:1 or 20:1 toward the 100,000 a day (decision 0004).
+  - **A split workspace,** when simulated: count 1 + *k* socket opens per connect, the mirror pushes, and the lease confirmations (each 1 workspace-object request and 1 row written; at `MIRROR_LEASE = 300 s` about 360–864 a day for *k* = 3, 3.6–8.6 % of decision 0003's 10,000-row reserve), and check the reserve against them.
 - [ ] Record results in `docs/decisions/0011-gate-4.md`. **Gate 4 check.**
 
 ---
@@ -850,8 +923,9 @@ These limits are checked from Phase 1 on. Once a check exists, it blocks a merge
 | Budget | Limit | How it is checked | From phase | Task |
 |---|---|---|---|---|
 | Click to new page | 16 ms (one frame) | Playwright on the seeded workspace | 2 | 2.8 |
-| CPU time per request | 10 ms | CPU time from the Tail Worker on the staging deploy, worst snapshot page and search query | 1 | 1.9, 3.6 |
-| Rows written per issue edit | Set by the Phase 0 spike | Worker test counts rows written per transaction type | 1 | 1.6, 2.1 |
+| CPU time per request | 10 ms (gate at 7 ms) | Over-budget points (`cpuTime > 7`) from the Tail Worker on the staging deploy, after one warm-up request per route; worst snapshot page and search query | 1 | 1.9, 3.6 |
+| Rows written per transaction | `ROWS_WRITTEN_BUDGET` and `ISSUE_UPDATE_ALL_FIELDS_BUDGET` (decision 0003; e.g. ≤ 7 per one-field issue edit from 2.1) | Worker test counts rows written per transaction type | 1 | 1.6, 2.1, 3.4, 3.8 |
+| Rows written per day | 100,000; planning value 5,000 edits a day | Staging day simulation reads the account's GraphQL usage | 4 | 4.10 |
 | Storage per workspace | 1 GB | Size of the seeded workspace's Durable Object after pruning | 4 | 4.10 |
 | KV writes | 1,000 a day | KV used only for settings and OAuth tokens; test counts writes per agent session | 3 | 3.9 |
 | Sync correctness | No lost or duplicated changes | Two-client, reconnect and resend tests | 1 | 1.6, 1.7, 1.12 |
@@ -860,9 +934,11 @@ These limits are checked from Phase 1 on. Once a check exists, it blocks a merge
 
 | Decision | Options | Settle before | Record |
 |---|---|---|---|
-| Sync engine | LiveStore, or a custom Linear-style engine (plan default) | Phase 1 | 0001 |
-| Local store | LiveStore SQLite in the browser, or a MobX object graph in IndexedDB (plan default; follows the sync engine) | Phase 1 | 0001 |
-| Project split boundary | Which tables live in the workspace object and which in project objects | Phase 1 | 0004 |
+| Sync engine | **Decided: custom Linear-style engine** (2026-12-09; confirmed by the user 2026-12-12). Replicache is the reference design for the client side and the push/pull shape, ideas only | Phase 1 | 0001 |
+| Local store | **Decided: in-memory MobX object graph persisted to IndexedDB** (follows the sync engine) | Phase 1 | 0001 |
+| Snapshot paging | **Decided:** `SNAPSHOT_PAGE_SIZE = 250`, `CATCHUP_BATCH = 250`, `CATCHUP_MAX = 5_500` | Phase 1 | 0002 |
+| Write cost | **Decided:** schema merges, restricted FTS5 update trigger, `ROWS_WRITTEN_BUDGET`; planning value 5,000 edits a day | Phase 1 | 0003 |
+| Project split boundary | **Decided:** placement, G2, socket per host (S1), mirrors with `MIRROR_LEASE = 300 s` (user ruling 2026-12-12), Phase 1 rules (Global Constraints) | Phase 1 | 0004 |
 | Query parser | Peggy (plan default) or Chevrotain | Phase 3 | 0007 |
 
 **Licence: MIT** (decided 2026-12-09; `LICENSE` is the repo's first commit, copyright Habib Yahya). Consequence: no Gateweave Track code, CSS, copy or images may be copied, because Track is AGPL-3.0. Its layout is reproduced from our own spec only.
@@ -875,3 +951,9 @@ Open questions carried over from the doc:
 - [ ] Is real-time co-editing of descriptions (Yjs) needed, and in which phase?
 - [ ] Does offline editing stay out of scope for the first release? (Plan assumes yes; Task 1.12 still makes brief disconnects safe.)
 - [ ] The spec lists **SLA checks** (cron) and **Email Service owner alerts**, but no phase builds an SLA or alert feature. Specify them or drop them.
+
+Open questions from the Phase 0 decisions:
+
+- [ ] **New-member gap (settle before Task 1.7 is dispatched).** No task sends a project's existing rows to a user who newly gains visibility of that project (added as a member, or granted access to a private project). `refreshVisibility` (1.7) only widens what later fan-out reaches. Not designed yet.
+- [ ] **Do messages answered by `setWebSocketAutoResponse` count toward the 100,000 daily Durable Object requests, and do incoming WebSocket messages count 1:1 or 20:1 there?** Measure on staging in Phase 1 (Task 1.9 Step 4); Task 4.10 reads the real count again. The answer sets the keep-alive interval (1.11) and the S1/S2 comparison (decision 0004).
+- [ ] **Split rows cost** (about 10,000 rows written per MB, an estimate) and the size threshold for new per-project objects: measure locally in Task 4.3 before fixing the threshold.

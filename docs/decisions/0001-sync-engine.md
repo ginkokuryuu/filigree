@@ -1,6 +1,6 @@
 # 0001: Sync engine — LiveStore or custom
 
-Status: decided, 2026-12-09 (Spike 0.6). Evidence and full command output: `spikes/livestore/` (commit `97a0ccc`) and the task 0.6 report.
+Status: decided 2026-12-09 (Spike 0.6); confirmed by the user 2026-12-12; plan edits applied 2026-12-12 after user review. Evidence and full command output: `spikes/livestore/` (commit `97a0ccc`) and the task 0.6 report.
 
 ## Question
 
@@ -34,11 +34,32 @@ The spike used LiveStore **0.5.1** (published 2026-11-23), with `effect` 4.1.4 f
 
 ## Decision
 
-**Custom engine.** The rule requires (a)–(e) all yes. (b), (c) and (d) are no on their own, and (a) is no without restructuring into one store per project. Phase 1 proceeds as planned.
+**Custom engine.** The rule requires (a)–(e) all yes. (b), (c) and (d) are no on their own, and (a) is no without restructuring into one store per project. Phase 1 proceeds as planned. The local store follows: an in-memory MobX object graph persisted to IndexedDB (the plan default). The user confirmed this decision on 2026-12-12.
+
+### Reference design: Replicache
+
+User ruling, 2026-12-12. Replicache (replicache.dev; archived upstream 2026-06-10) is the **reference design** for Filigree's client side (Task 1.10) and for the push/pull shape (Task 1.7):
+
+- a pending-mutation queue, persisted immediately;
+- on each server update, rewind to the last server state and replay the pending mutations;
+- the server's result always wins, which covers both rejects and server-assigned keys;
+- a contentless "poke" that tells the client to pull.
+
+**Ideas only. No Replicache code is copied**, because its licence was not verified. This is the same rule as for Gateweave Track.
+
+Deliberate differences:
+
+- **Pull reads our `sync_log` cursor**, not Replicache's row-version (CVR) diff, which may exceed 10 ms of CPU on large workspaces.
+- **The first load is a paged snapshot** (decision 0002), not a single pull.
+- **Visibility is per project.**
+
+As the plan stands, Task 1.7's fan-out sends the changes themselves rather than a poke; the plan text was not changed on this point.
 
 ## Consequences for this plan
 
-- **Tasks 1.2, 1.5, 1.6, 1.7, 1.8, 1.10 and 1.11 stay as written.** Their interfaces need no change. Task 1.9 (CPU budget) is unaffected. Decisions 0002 and 0003 are still needed, because LiveStore would have fixed neither page sizes nor row budgets.
+Applied to the plan 2026-12-12.
+
+- **Tasks 1.2, 1.5, 1.6, 1.7, 1.8, 1.10 and 1.11 keep their design.** This decision changes none of their interfaces (decisions 0002–0004 amend some of them). Task 1.9 (CPU budget) is unaffected. Decisions 0002 and 0003 are still needed, because LiveStore would have fixed neither page sizes nor row budgets.
 - **Worth borrowing from LiveStore** (refinements, not scope changes):
   - **1.7:** answer pings with `ctx.setWebSocketAutoResponse`, so keep-alives don't wake a hibernated object (`do/durable-object.ts:162`).
   - **1.7:** split outgoing `changes` by bytes as well as count. LiveStore caps frames at 900,000 bytes because "frames just below 1MB can fail on hibernated DO WebSockets" (`common/constants.ts:8–9`).
