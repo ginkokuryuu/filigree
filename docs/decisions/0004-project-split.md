@@ -358,7 +358,7 @@ The boundary holds whether or not they are adopted.
    - Pull on a miss is only an asynchronous pre-apply fallback for IDs that are absent.
 5. **Phase 1 rules.** Rules 1, 2 and 4 are the brief's fixed rule (rule 2 with the clarification above). Each rule says how it is checked.
    1. **Every per-project row carries `project_id`.** `schema.ts` exports `TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">`.
-      - Check: a test asserts that every table in `sqlite_master` (except `sqlite_*` tables and FTS5 shadow tables) is classified, and that every `"project"` table has `project_id TEXT NOT NULL`. Each schema task extends the map.
+      - Check: a test asserts that every table in `sqlite_master` (except `sqlite_*` tables and FTS5 shadow tables) is classified, and that every `"project"` table has `project_id TEXT NOT NULL`. FTS5 virtual tables are exempt from the `project_id` column check; they are placed by their content table (ruling 2026-12-12). Each schema task extends the map.
    2. **The brief's rule:** no SQL query joins two projects except through a function in `cross-project.ts`. **With the amendment (approved 2026-12-12):**
       - no statement matches or correlates rows of one project against rows of another, whether by `JOIN`, by correlated subquery or by `IN` subquery;
       - a statement that reads several projects, through an explicit `project_id` list or an object-local table (`sync_log`, `applied_tx`, `meta`), must be split-decomposable: its result for a set of projects equals the merge of the per-project results;
