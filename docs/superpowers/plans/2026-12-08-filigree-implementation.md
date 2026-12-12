@@ -199,7 +199,7 @@ Set up the repo and settle the choices that are expensive to change later. Each 
 - [ ] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Commit `feat(seed): deterministic large-workspace generator`.
 
-The loader that writes seed data into a Durable Object arrives with Task 1.8 (`POST /api/dev/seed`, staging/dev only). Spikes 0.7 and 0.8 use a throwaway loader in `spikes/`.
+The loader that writes seed data into a Durable Object arrives with Task 1.8 (`POST /api/dev/seed`, off unless the dev-endpoint guard is enabled; see 1.8). Spikes 0.7 and 0.8 use a throwaway loader in `spikes/`.
 
 ### Task 0.6: Spike — sync engine: LiveStore or custom
 
@@ -531,8 +531,8 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 ### Task 1.8: Workspace creation, snapshot and dev seed endpoints
 
 **Files:**
-- Create: `apps/worker/src/routes/{workspaces.ts,snapshot.ts,dev.ts}`, `apps/worker/src/workspace/snapshot.ts`
-- Test: `apps/worker/test/{workspaces.test.ts,snapshot.test.ts}`
+- Create: `apps/worker/src/routes/{workspaces.ts,snapshot.ts,dev.ts}`, `apps/worker/src/workspace/snapshot.ts`; Modify: `apps/worker/src/env.ts`
+- Test: `apps/worker/test/{workspaces.test.ts,snapshot.test.ts,dev.test.ts}`
 
 **Interfaces:**
 - Consumes: `WorkspaceObject.init` (1.6), `SNAPSHOT_PAGE_SIZE` (1.2), `workspaceStub` (1.7), `generateWorkspace` (0.5).
@@ -542,10 +542,15 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
   - **Pages are bounded by rows scanned, not rows returned** (decision 0002): scan `id > cursor ORDER BY id LIMIT SNAPSHOT_PAGE_SIZE`, filter to visible projects, and set `nextCursor` to the last **scanned** id. Pages may be short or empty; the client keeps paging until `nextCursor` is `null`.
   - **The issue page stays on the primary key:** `… WHERE id > ? AND +project_id IN (…) ORDER BY id LIMIT ?` (the `+` stops SQLite choosing `issues(project_id, state_id, assignee_id)` and sorting in a temp B-tree, which cost p99 27 ms at 500 rows and grows with project size).
   - **The Worker passes the object's `Response` through:** the object serialises the page and the route returns `stub.fetch(…)`'s `Response` (not RPC plus `JSON.stringify` in the Worker, which roughly doubles the work), so most of the Worker's 10 ms stays free for `requireSession` and routing.
-  - `POST /api/dev/seed` `{ preset: "large" }` — only when `env.ENVIRONMENT !== "production"`; loads seed data into a workspace in batches of 100 issues (measured at most 5 ms object CPU and 600 rows written per batch, decision 0002).
+  - **Dev-endpoint guard**, a Hono middleware on `/api/dev/*` in `routes/dev.ts`. Every `/api/dev/*` route sits behind it (this task's seed, Task 1.9's session, and any later one). Dev routes write data or mint sessions, so they are **off unless explicitly enabled**:
+    - enabled only when the secret `DEV_ENDPOINTS_KEY` is set and non-empty, **and** `ENVIRONMENT !== "production"`. `ENVIRONMENT` alone is not enough: the default `wrangler.jsonc` sets it to `"development"`, which is what a self-hosted deploy gets;
+    - every request must carry `x-filigree-dev-key` equal to `DEV_ENDPOINTS_KEY` (constant-time compare);
+    - otherwise → 404, the same as an unknown route, whichever check failed;
+    - `DEV_ENDPOINTS_KEY` is never in `wrangler.jsonc`. Staging gets it with `wrangler secret put DEV_ENDPOINTS_KEY --env staging`, and CI reads it from the repo secret `DEV_ENDPOINTS_KEY` for its seed call and load script (1.9). Local `wrangler dev` and the e2e run (1.12) set it in `apps/worker/.dev.vars` (git-ignored). The setup guide (4.7) never mentions it. `Env` gets `DEV_ENDPOINTS_KEY?: string`.
+  - `POST /api/dev/seed` `{ preset: "large" }`, behind the dev-endpoint guard; loads seed data into a workspace in batches of 100 issues (measured at most 5 ms object CPU and 600 rows written per batch, decision 0002).
   - Helper `createWorkspace(owner)` in `test/helpers.ts`.
 
-- [ ] **Step 1: Write the failing tests:** create workspace → 201, `GET /api/me` lists it, owner is `owner` in the object; duplicate slug → 409; invalid project key → 400; snapshot of 2.5 × `SNAPSHOT_PAGE_SIZE` issues returns every issue exactly once across pages and `object` and `syncId` only on page 1; a private project's issues are absent for a non-member; `/api/dev/seed` → 404 when `ENVIRONMENT = "production"`; `issue page query stays on the primary key` — `EXPLAIN QUERY PLAN` of the issue page is a `SEARCH … (id>?)` with no `USE TEMP B-TREE FOR ORDER BY`; `a page scans at most SNAPSHOT_PAGE_SIZE issue rows` — for a member who sees 1 project in 8, each issue page's `rowsRead <= SNAPSHOT_PAGE_SIZE + 1` and pages may be short; `snapshot is split-equivalent` — the snapshot for projects {A, B} equals the merge of the snapshots for {A} and for {B} (rule 2).
+- [ ] **Step 1: Write the failing tests:** create workspace → 201, `GET /api/me` lists it, owner is `owner` in the object; duplicate slug → 409; invalid project key → 400; snapshot of 2.5 × `SNAPSHOT_PAGE_SIZE` issues returns every issue exactly once across pages and `object` and `syncId` only on page 1; a private project's issues are absent for a non-member; `dev seed is 404 unless enabled` (in `dev.test.ts`) — 404 and nothing seeded with `DEV_ENDPOINTS_KEY` unset, with it empty, with the `x-filigree-dev-key` header missing or wrong, and with `ENVIRONMENT = "production"` even when the key and header match; `issue page query stays on the primary key` — `EXPLAIN QUERY PLAN` of the issue page is a `SEARCH … (id>?)` with no `USE TEMP B-TREE FOR ORDER BY`; `a page scans at most SNAPSHOT_PAGE_SIZE issue rows` — for a member who sees 1 project in 8, each issue page's `rowsRead <= SNAPSHOT_PAGE_SIZE + 1` and pages may be short; `snapshot is split-equivalent` — the snapshot for projects {A, B} equals the merge of the snapshots for {A} and for {B} (rule 2).
 - [ ] **Step 2:** Run → FAIL.
 - [ ] **Step 3:** Implement. Snapshot cursor = base64 JSON `{ syncId, entityIndex, afterId }` (it carries page 1's `syncId`; Task 4.3 restarts a snapshot that runs across a split's cutover).
 - [ ] **Step 4:** Run → PASS.
@@ -554,18 +559,14 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 ### Task 1.9: CPU budget check (Tail Worker)
 
 **Files:**
-- Create: `apps/worker/src/tail/index.ts`, `apps/worker/wrangler.tail.jsonc`, `scripts/check-cpu-budget.ts`; Modify: `.github/workflows/ci.yml`, `wrangler.jsonc` (`tail_consumers`), `apps/worker/src/routes/dev.ts` (1.8), `apps/worker/src/env.ts`
-- Test: `apps/worker/test/dev-session.test.ts`
+- Create: `apps/worker/src/tail/index.ts`, `apps/worker/wrangler.tail.jsonc`, `scripts/check-cpu-budget.ts`; Modify: `.github/workflows/ci.yml`, `wrangler.jsonc` (`tail_consumers`), `apps/worker/src/routes/dev.ts` (1.8)
+- Test: `apps/worker/test/dev.test.ts` (1.8)
 
 **Interfaces:**
 - Produces: Tail Worker writing one Analytics Engine point per invocation: `blobs: [route, outcome, txId ?? ""]`, `doubles: [cpuTime, wallTime]`, `indexes: [scriptName]`. A Tail Worker works on the Free plan (decision 0002). **Analytics Engine samples points** (it kept 130 of 282 in the spike), so a max over the per-invocation points can miss the worst invocation. The Tail Worker therefore **also writes every over-budget invocation (`cpuTime > 10`, the Free plan limit) as a separate point under its own index** (`indexes: ["over-budget"]`), which stays rare enough not to be sampled away. `scripts/check-cpu-budget.ts --since <iso>` queries the Analytics Engine SQL API and exits 1 if there is any over-budget point, **or** if any route's p99, computed from the sampled per-invocation points weighted by `_sample_interval`, is above 7 ms (the design line, 30 % under the limit). A gate on *every* invocation at 7 ms would flake: page sizes were chosen for p99 ≤ 7, which leaves up to 1 % of invocations above 7 by design (ruling 2026-12-12). Live `wrangler tail` is not a substitute (it lost about 35 % of object trace items).
-- Produces: `POST /api/dev/session` `{ userId: string }` → `{ cookie: string }`: inserts a verified user if missing and a session row, like the test helper `signIn`. It mints a session for any user, so it is **off unless explicitly enabled**:
-  - enabled only when the secret `DEV_SESSION_KEY` is set and non-empty, **and** `ENVIRONMENT !== "production"`. `ENVIRONMENT` alone is not enough: the default `wrangler.jsonc` sets it to `"development"`, which is what a self-hosted deploy gets;
-  - every request must carry `x-filigree-dev-key` equal to `DEV_SESSION_KEY` (constant-time compare);
-  - otherwise → 404, the same as an unknown route, whichever check failed;
-  - `DEV_SESSION_KEY` is never in `wrangler.jsonc`. Staging gets it with `wrangler secret put DEV_SESSION_KEY --env staging`, and CI's load script reads it from a repo secret. Local `wrangler dev` and the e2e run (1.12) set it in `apps/worker/.dev.vars` (git-ignored). The setup guide (4.7) never mentions it. `Env` gets `DEV_SESSION_KEY?: string`.
+- Produces: `POST /api/dev/session` `{ userId: string }` → `{ cookie: string }`: inserts a verified user if missing and a session row, like the test helper `signIn`. It mints a session for any user, so it sits **behind Task 1.8's dev-endpoint guard** (off unless `DEV_ENDPOINTS_KEY` is set and non-empty and `ENVIRONMENT !== "production"`, and only with a matching `x-filigree-dev-key` header; 404 otherwise). CI's seed call and `load-staging.ts` send the header from the repo secret `DEV_ENDPOINTS_KEY`.
 
-- [ ] **Step 1:** Implement the Tail Worker; `route` is the matched Hono route pattern, set by the Worker in a log line the tail reads. Then `POST /api/dev/session`, test first: `dev session is 404 unless enabled` — 404 with `DEV_SESSION_KEY` unset, with it empty, and with `ENVIRONMENT = "production"` even when the key and header match; `dev session is 404 without the right key header` — header missing or wrong → 404 and no `session` row; `dev session mints a working session when enabled` — the cookie gets 200 from `GET /api/me`. Run `pnpm test --project worker -t "dev session"` → FAIL; implement; run → PASS.
+- [ ] **Step 1:** Implement the Tail Worker; `route` is the matched Hono route pattern, set by the Worker in a log line the tail reads. Then `POST /api/dev/session`, test first: `dev session is 404 unless enabled` — 404 with `DEV_ENDPOINTS_KEY` unset, with it empty, and with `ENVIRONMENT = "production"` even when the key and header match; `dev session is 404 without the right key header` — header missing or wrong → 404 and no `session` row; `dev session mints a working session when enabled` — the cookie gets 200 from `GET /api/me`. Run `pnpm test --project worker -t "dev session"` → FAIL; implement; run → PASS.
 - [ ] **Step 2:** CI `deploy-staging`, after deploy: make sure the persistent staging load-test workspace exists (slug `loadtest`, seed preset `loadtest` = 1 project × 5,000 issues + 40 members, added to `PRESETS`; ≈ 20,000 rows written **once**, on a quiet day: it does not fit in decision 0003's 10,000-row reserve). The seed call is idempotent and skips when the workspace already exists. **Never seed per push:** the whole `large` preset is ≈ 160,000 rows written, over the Free plan's 100,000 a day. Snapshot page CPU depends on page size and row width, not on total workspace size (decision 0002) — this holds only with Task 1.8's primary-key page query and rows-scanned bound — so 5,000 issues is enough. **Warm up first:** the first request after a deploy can exceed 10 ms (13 ms once in 5 deploys, decision 0002), so send one warm-up request per route before the measured load, then take a timestamp, so the check excludes the warm-ups. Then run `scripts/load-staging.ts` (walk the full snapshot; 50 edits ≈ 360 rows written per push, 465 once their prune is counted, inside decision 0003's 10,000-row reserve), then `check-cpu-budget.ts --since <the timestamp taken after the warm-ups>`.
 
   **Sign-in routes** (decision 0005): `load-staging.ts` also sends 50 `GET /api/me` on one session, which measures `requireSession`, and 50 `POST /api/auth/sign-out`, each on its own session. Sessions come from `POST /api/dev/session` (above; also the snapshot walk's session). Their inserts and deletes count against D1's 100,000 rows a day, not the object's. Both routes get a warm-up request like the others.
@@ -628,7 +629,7 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 **Files:**
 - Create: `apps/web/src/routes/{sign-in.tsx,workspaces.tsx,issues.tsx,issue.$key.tsx}`, `apps/web/src/components/issues/{issue-row.tsx,create-issue-dialog.tsx}`, `apps/web/src/components/shell/{app-shell.tsx,sidebar.tsx,page-header.tsx,sync-status.tsx}`, `apps/web/src/components/ui/*` (added with the shadcn CLI: button, dialog, dropdown-menu, popover, input, textarea, avatar, sonner)
 - Layout: app shell and sidebar per §1 (Projects section, sync status in the footer, showing first-load progress from `SyncClient.loadProgress`; Inbox/Views rows hidden until their phases), page header per §2 without Filter/Display, a plain non-virtualized list with the §3 row anatomy, the issue page per §5 with title, description and the properties panel (Status, Assignee only), sign-in and create-workspace per §7. Starter visuals per §8.
-- Test: `apps/web/e2e/{sync.spec.ts,rollback.spec.ts}`, helper `apps/web/e2e/fixtures.ts` (signs two users in through `POST /api/dev/session` from Task 1.9, which is 404 unless `DEV_SESSION_KEY` is set and sent in `x-filigree-dev-key`)
+- Test: `apps/web/e2e/{sync.spec.ts,rollback.spec.ts}`, helper `apps/web/e2e/fixtures.ts` (signs two users in through `POST /api/dev/session` from Task 1.9, behind Task 1.8's dev-endpoint guard: 404 unless `DEV_ENDPOINTS_KEY` is set and sent in `x-filigree-dev-key`)
 
 **Interfaces:**
 - Consumes: `SyncClient`, `WorkspaceStore`, `/api/auth/providers`, `/api/me`, `POST /api/workspaces`.
@@ -637,7 +638,7 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 - [ ] **Step 1: Write the failing e2e tests:**
   - `two browsers see each other's edits` — contexts A and B on the same workspace; A creates "Fix login", B sees it within 1 s; B edits the title, A sees it within 1 s.
   - `dropped connection catches up` — `contextB.setOffline(true)`; A makes 3 edits; `setOffline(false)` → B shows all 3 within 3 s.
-  - `edit made offline is sent once on reconnect` — B offline edits a title, reconnects; server `sync_log` (via dev endpoint) has exactly one change for that tx.
+  - `edit made offline is sent once on reconnect` — B offline edits a title, reconnects; server `sync_log` (read through a `/api/dev/*` endpoint, behind Task 1.8's dev-endpoint guard) has exactly one change for that tx.
   - `rejected transaction rolls back the local change` — viewer edits a title → title reverts and a toast shows "You don't have permission".
 - [ ] **Step 2:** Run `pnpm e2e` → FAIL.
 - [ ] **Step 3:** Implement the screens (sign-in shows a button per provider from `/api/auth/providers`).
@@ -981,7 +982,7 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `.github/workflows/upgrade.yml`, `scripts/upgrade-test.ts`.
 
-- [ ] Job: deploy the previous release tag to a scratch environment, create a workspace and run the seed (`medium` preset) plus 100 edits, deploy the current commit, then for every workspace call `GET /api/w/:id/health` (returns the object's `user_version`) and assert all equal the latest migration and issue counts are unchanged.
+- [ ] Job: deploy the previous release tag to a scratch environment (with the `DEV_ENDPOINTS_KEY` secret set there, so the seed call passes Task 1.8's dev-endpoint guard), create a workspace and run the seed (`medium` preset) plus 100 edits, deploy the current commit, then for every workspace call `GET /api/w/:id/health` (returns the object's `user_version`) and assert all equal the latest migration and issue counts are unchanged.
 - [ ] Verify: job green on `main`; a deliberately broken migration on a branch turns it red.
 - [ ] Commit `ci: upgrade test from previous release`.
 
