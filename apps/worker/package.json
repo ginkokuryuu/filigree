@@ -6,13 +6,16 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "cf-typegen": "wrangler types",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:generate": "drizzle-kit generate --name init"
   },
   "dependencies": {
+    "drizzle-orm": "0.45.4",
     "hono": "^5.0.0"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.4",
+    "drizzle-kit": "0.31.11",
     "wrangler": "4.171.1"
   }
 }
