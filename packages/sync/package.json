@@ -7,5 +7,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@filigree/domain": "workspace:*",
+    "zod": "^4.6.7"
   }
 }
