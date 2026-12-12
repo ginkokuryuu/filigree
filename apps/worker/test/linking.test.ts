@@ -52,6 +52,36 @@ describe("linking", () => {
     expect(await providersOf(users[0]!.id)).toEqual(["github", "google"]);
   });
 
+  it("Kelvin sign does not link to an ASCII address", async () => {
+    // U+212A KELVIN SIGN: full Unicode lowercasing turns it into ASCII "k".
+    const kelvin = "Kate@example.com";
+    expect(kelvin.toLowerCase()).toBe("kate@example.com");
+    const g = await oauthSignIn(app, "google", { sub: "g-kate", email: "kate@example.com", email_verified: true });
+    expect(g.error).toBeNull();
+    const [kate] = await usersByEmail("kate@example.com");
+
+    const gh = await oauthSignIn(app, "github", { id: 1030, login: "kelvin", email: kelvin, verified: true });
+    expect(gh.error).toBeNull(); // a separate, new user
+    expect((await me(app, gh.cookie))?.id).not.toBe(kate!.id);
+    expect(await providersOf(kate!.id)).toEqual(["google"]);
+    expect(await usersByEmail(kelvin)).toHaveLength(1);
+
+    const listed = worker({ ALLOWED_EMAILS: "kate@kelvin.example" });
+    const r = await oauthSignIn(listed, "google", { sub: "g-kelvin2", email: "Kate@kelvin.example", email_verified: true });
+    expect(r.error).toBe("signup_not_allowed");
+  });
+
+  it("IDN email is stored in punycode form", async () => {
+    const g = await oauthSignIn(app, "google", { sub: "g-di", email: "di@bücher.example", email_verified: true });
+    expect(g.error).toBeNull();
+    const gh = await oauthSignIn(app, "github", { id: 1031, login: "di", email: "di@xn--bcher-kva.example", verified: true });
+    expect(gh.error).toBeNull();
+    const users = await usersByEmail("di@xn--bcher-kva.example");
+    expect(users).toHaveLength(1);
+    expect(await usersByEmail("di@bücher.example")).toHaveLength(0);
+    expect(await providersOf(users[0]!.id)).toEqual(["github", "google"]);
+  });
+
   it("unverified GitHub email does not link to an existing Google user", async () => {
     const email = "carol@example.com";
     expect((await oauthSignIn(app, "google", { sub: "g-carol", email, email_verified: true })).error).toBeNull();
@@ -198,11 +228,14 @@ describe("allowlist", () => {
 
   it("IDN domain matches its punycode form", async () => {
     const unicodeList = worker({ ALLOWED_EMAIL_DOMAINS: "bücher.example" });
-    const a = await oauthSignIn(unicodeList, "google", { sub: "g-di1", email: "di@xn--bcher-kva.example", email_verified: true });
+    // Two different addresses, so each sign-in is a sign-up and goes through the allowlist.
+    const a = await oauthSignIn(unicodeList, "google", { sub: "g-ida", email: "ida@xn--bcher-kva.example", email_verified: true });
     expect(a.error).toBeNull();
     const asciiList = worker({ ALLOWED_EMAIL_DOMAINS: "xn--bcher-kva.example" });
-    const b = await oauthSignIn(asciiList, "google", { sub: "g-di2", email: "di@bücher.example", email_verified: true });
+    const b = await oauthSignIn(asciiList, "google", { sub: "g-idb", email: "idb@bücher.example", email_verified: true });
     expect(b.error).toBeNull();
+    expect(await usersByEmail("ida@xn--bcher-kva.example")).toHaveLength(1);
+    expect(await usersByEmail("idb@xn--bcher-kva.example")).toHaveLength(1);
   });
 
   it("GitHub primary outside the allowlist fails closed", async () => {

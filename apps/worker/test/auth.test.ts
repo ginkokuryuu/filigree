@@ -12,6 +12,7 @@ import {
   resetOutbound,
   setPendingProfile,
   startSignIn,
+  usersByEmail,
   worker,
   type Handler,
 } from "./oauth-mock";
@@ -44,6 +45,7 @@ describe("auth", () => {
     const { cookie } = await signIn("u-me");
     const res = await fetchWorker(new Request(`${BASE}/api/me`, { headers: { cookie } }));
     expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(await res.json()).toEqual({
       user: { id: "u-me", name: "u-me", email: "u-me@dev.invalid", image: null },
       workspaces: [],
@@ -160,6 +162,7 @@ describe("auth", () => {
       ["no state in the query", "google", "", google.cookie],
       ["a GitHub cookie on the Google callback", "google", `state=${github.state}`, github.cookie],
       ["a Google cookie on the GitHub callback", "github", `state=${google.state}`, google.cookie],
+      ["empty states on both sides", "google", "state=", "__Host-filigree_oauth=google..some-verifier"],
     ];
     for (const [name, provider, query, cookie] of cases) {
       const res = await handler(
@@ -225,6 +228,72 @@ describe("auth", () => {
     expect(r.error).toBe("oauth_failed");
     expect(r.stateCleared).toBe(true);
     expect(await count("session")).toBe(sessions);
+  });
+
+  it("a wrong PKCE verifier shows oauth_failed", async () => {
+    const handler = worker();
+    const sessions = await count("session");
+    setPendingProfile({ provider: "google", profile: { sub: "g-pkce", email: "pkce@example.com", email_verified: true } });
+    const { state, cookie } = await startSignIn(handler, "google");
+    // Same provider and state, another verifier: the token endpoint's S256 check fails.
+    const tampered = cookie.replace(/\.[^.;]+$/, ".a-different-verifier-than-the-one-in-the-url");
+    expect(tampered).not.toBe(cookie);
+    const res = await handler(
+      new Request(`${BASE}/api/auth/callback/google?code=test-code&state=${state}`, { headers: { cookie: tampered } }),
+    );
+    const r = await readResult(res, tampered);
+    expect(r.error).toBe("oauth_failed");
+    expect(r.stateCleared).toBe(true);
+    expect(await count("session")).toBe(sessions);
+  });
+
+  it("Google id_token missing, malformed or without sub or email is refused", async () => {
+    const handler = worker();
+    const sessions = await count("session");
+    const profile = { sub: "g-idt2", email: "idt2@example.com", email_verified: true };
+    const variants: [string, Partial<{ idToken: string | null; claims: Record<string, unknown> }>][] = [
+      ["no id_token", { idToken: null }],
+      ["not a JWT", { idToken: "not-a-jwt" }],
+      ["payload not JSON", { idToken: "eyJhbGciOiJSUzI1NiJ9.bm90IGpzb24.c2ln" }],
+      ["no sub", { claims: { sub: undefined } }],
+      ["no email", { claims: { email: undefined } }],
+    ];
+    for (const [name, variant] of variants) {
+      const r = await oauthSignIn(handler, "google", { ...profile, ...variant });
+      expect(r.error, name).toBe("invalid_id_token");
+      expect(r.stateCleared, name).toBe(true);
+    }
+    expect(await count("session")).toBe(sessions);
+  });
+
+  it("GitHub token error, or /user or /user/emails failing, shows oauth_failed", async () => {
+    const handler = worker();
+    const sessions = await count("session");
+    const profile = { id: 7100, login: "ghfail", email: "ghfail@example.com", verified: true };
+    for (const variant of [{ tokenError: true }, { fail: "user" as const }, { fail: "emails" as const }]) {
+      const r = await oauthSignIn(handler, "github", { ...profile, ...variant });
+      expect(r.error, JSON.stringify(variant)).toBe("oauth_failed");
+      expect(r.stateCleared).toBe(true);
+    }
+    expect(await count("session")).toBe(sessions);
+    expect(await usersByEmail("ghfail@example.com")).toHaveLength(0);
+  });
+
+  it("a successful sign-in sets the session cookie and clears the state cookie", async () => {
+    for (const r of [
+      await oauthSignIn(worker(), "google", { sub: "g-ok", email: "ok@example.com", email_verified: true }),
+      await oauthSignIn(worker(), "github", { id: 7200, login: "ok2", email: "ok2@example.com", verified: true }),
+    ]) {
+      expect(r.status).toBe(302);
+      expect(r.location).toBe("/");
+      expect(r.stateCleared).toBe(true);
+      const session = r.setCookies.filter((c) => c.startsWith("__Host-filigree_session="));
+      expect(session).toHaveLength(1);
+      expect(session[0]).toMatch(/^__Host-filigree_session=[A-Za-z0-9_-]{43};/);
+      for (const attr of [/;\s*HttpOnly/i, /;\s*Secure/i, /;\s*SameSite=Lax/i, /;\s*Path=\/(;|$)/i, /;\s*Max-Age=604800/i]) {
+        expect(session[0]).toMatch(attr);
+      }
+    }
   });
 
   describe("callback does one D1 read and one batched write", () => {

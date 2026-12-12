@@ -12,5 +12,6 @@ meRoutes.get("/", requireSession, async (c) => {
   )
     .bind(user.id)
     .all<{ id: string; name: string; slug: string }>();
+  c.header("cache-control", "private, no-store");
   return c.json({ user, workspaces: results });
 });
