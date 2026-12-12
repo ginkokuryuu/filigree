@@ -17,3 +17,6 @@
 {"run":"m3:raw-callback-google-new:request","bucket":"raw-callback-google-new","variant":"request","n":30,"start":"2026-12-12T08:24:12.460Z","end":"2026-12-12T08:24:23.758Z"}
 {"run":"m3:raw-callback-github-new:request","bucket":"raw-callback-github-new","variant":"request","n":30,"start":"2026-12-12T08:24:23.894Z","end":"2026-12-12T08:24:35.177Z"}
 {"run":"m3:callback-google:isolate","bucket":"callback-google","variant":"isolate","n":50,"start":"2026-12-12T08:24:35.314Z","end":"2026-12-12T08:24:56.858Z"}
+{"run":"r1:fetch-probe-none:request","bucket":"fetch-probe-none","variant":"request","n":50,"start":"2026-12-12T08:39:28.623Z","end":"2026-12-12T08:39:44.276Z"}
+{"run":"r1:fetch-probe-google:request","bucket":"fetch-probe-google","variant":"request","n":50,"start":"2026-12-12T08:39:44.421Z","end":"2026-12-12T08:40:01.401Z"}
+{"run":"r1:fetch-probe-github:request","bucket":"fetch-probe-github","variant":"request","n":50,"start":"2026-12-12T08:40:01.516Z","end":"2026-12-12T08:40:41.334Z"}

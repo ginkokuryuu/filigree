@@ -1,11 +1,14 @@
 // The plan's Step 4 fallback, prototyped only far enough to measure its CPU: Arctic (OAuth 2.0 clients for Google
 // and GitHub, PKCE for Google) plus our own session rows in the same D1 tables Better Auth uses. Spike-only routes:
 //   POST /api/spike/raw-start/:provider     -> { url }, state + PKCE verifier in an HttpOnly cookie
-//   GET  /api/spike/raw-callback/:provider  -> 302 /, session cookie (random token; D1 stores its SHA-256)
+//   GET  /api/auth/callback/:provider       -> 302 /, session cookie (random token; D1 stores its SHA-256)
+//        (the redirect URI the OAuth apps already have; also mounted at /api/spike/raw-callback/:provider for
+//        the synthetic runs, whose provider answers are faked and do not check the redirect URI)
+//   GET  /api/spike/raw-me, POST /api/spike/raw-sign-out: session read and sign-out for the page
 // Linking rule as Task 1.4 wants it: an existing (provider, account id) signs in; otherwise a user with the same
 // email gets the account only when the provider and the local row both say the email is verified; otherwise a
 // new user is created only when the provider says the email is verified. Not production code: no error pages,
-// no expiry sliding, no sign-out.
+// no expiry sliding.
 import { decodeIdToken, generateCodeVerifier, generateState, GitHub, Google } from "arctic";
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
@@ -20,8 +23,8 @@ const sha256 = async (s: string) => b64url(new Uint8Array(await crypto.subtle.di
 
 function clients(env: AuthEnv) {
   return {
-    google: new Google(env.GOOGLE_CLIENT_ID ?? "", env.GOOGLE_CLIENT_SECRET ?? "", `${env.BETTER_AUTH_URL}/api/spike/raw-callback/google`),
-    github: new GitHub(env.GITHUB_CLIENT_ID ?? "", env.GITHUB_CLIENT_SECRET ?? "", `${env.BETTER_AUTH_URL}/api/spike/raw-callback/github`),
+    google: new Google(env.GOOGLE_CLIENT_ID ?? "", env.GOOGLE_CLIENT_SECRET ?? "", `${env.BETTER_AUTH_URL}/api/auth/callback/google`),
+    github: new GitHub(env.GITHUB_CLIENT_ID ?? "", env.GITHUB_CLIENT_SECRET ?? "", `${env.BETTER_AUTH_URL}/api/auth/callback/github`),
   };
 }
 
@@ -53,7 +56,7 @@ async function identity(env: AuthEnv, provider: "google" | "github", code: strin
 
 export async function rawCallback(c: C, provider: "google" | "github"): Promise<Response> {
   const [p, state, verifier] = (getCookie(c, "raw_oauth") ?? "").split(".");
-  if (p !== provider || !state || state !== c.req.query("state")) return c.redirect("/?error=state_mismatch");
+  if (p !== provider || !state || state !== c.req.query("state")) return c.redirect("/?fallback=1&error=state_mismatch");
   const id = await identity(c.env as AuthEnv, provider, c.req.query("code") ?? "", verifier ?? "");
   const db = (c.env as AuthEnv).DB;
   const now = Date.now();
@@ -67,11 +70,11 @@ export async function rawCallback(c: C, provider: "google" | "github"): Promise<
   let userId: string;
   if (found?.aid) userId = found.uid;
   else if (found) {
-    if (!id.emailVerified || !found.uv) return c.redirect("/?error=account_not_linked");
+    if (!id.emailVerified || !found.uv) return c.redirect("/?fallback=1&error=account_not_linked");
     userId = found.uid;
     writes.push(db.prepare("INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), id.accountId, provider, userId, now, now));
   } else {
-    if (!id.emailVerified) return c.redirect("/?error=email_not_verified");
+    if (!id.emailVerified) return c.redirect("/?fallback=1&error=email_not_verified");
     userId = crypto.randomUUID();
     writes.push(db.prepare("INSERT INTO user (id, name, email, email_verified, image, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?)").bind(userId, id.name, id.email, id.image, now, now));
     writes.push(db.prepare("INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), id.accountId, provider, userId, now, now));
@@ -81,5 +84,24 @@ export async function rawCallback(c: C, provider: "google" | "github"): Promise<
   await db.batch(writes);
   setCookie(c, "raw_session", token, { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 7 * 86400 });
   setCookie(c, "raw_oauth", "", { path: "/", maxAge: 0 });
-  return c.redirect("/");
+  return c.redirect("/?fallback=1");
+}
+
+/** The fallback's session read: cookie -> SHA-256 -> one D1 query joining session and user. */
+export async function rawMe(c: C): Promise<Response> {
+  const token = getCookie(c, "raw_session");
+  if (!token) return c.json(null);
+  const row = await (c.env as AuthEnv).DB.prepare(
+    "SELECT u.id, u.name, u.email, u.email_verified AS ev, s.expires_at AS exp, (SELECT group_concat(provider_id) FROM account WHERE user_id = u.id) AS providers FROM session s JOIN user u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?",
+  )
+    .bind(await sha256(token), Date.now())
+    .first<{ id: string; name: string; email: string; ev: number; exp: number; providers: string }>();
+  return c.json(row ? { userId: row.id, name: row.name, email: row.email, emailVerified: !!row.ev, accounts: row.providers.split(","), sessionExpires: new Date(row.exp).toISOString() } : null);
+}
+
+export async function rawSignOut(c: C): Promise<Response> {
+  const token = getCookie(c, "raw_session");
+  if (token) await (c.env as AuthEnv).DB.prepare("DELETE FROM session WHERE token = ?").bind(await sha256(token)).run();
+  setCookie(c, "raw_session", "", { path: "/", maxAge: 0 });
+  return c.json({ success: true });
 }

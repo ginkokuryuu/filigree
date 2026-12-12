@@ -2,6 +2,7 @@
 //   node scripts/load.ts <bucket> <variant> <n> <label>
 // buckets: get-session | raw-session | sign-out | callback-google | callback-github | callback-google-new | callback-github-new
 //          | raw-callback-google | raw-callback-github (| -new): the Step 4 fallback prototype, src/raw-auth.ts
+//          | fetch-probe-google | fetch-probe-github | fetch-probe-none: real outbound provider requests (fix round 1)
 // variant: request | isolate
 // Requests go one at a time, about 250 ms apart. Each carries `x-spike-run: <label>` (the Tail Worker stores it)
 // and `x-spike-variant`. The run's time window is appended to results/windows.jsonl for scripts/graphql.ts.
@@ -12,7 +13,8 @@ import { appendFileSync, readFileSync } from "node:fs";
 const BASE = "https://filigree-staging.nmh-habib-y.workers.dev";
 const [bucket = "", variant = "request", nArg = "50", label = "run"] = process.argv.slice(2);
 const n = Number(nArg);
-const key = readFileSync(process.env.SPIKE_KEY_FILE ?? "", "utf8").trim();
+// Only the mint and synthetic-callback buckets need the key; fetch-probe buckets run without it.
+const key = process.env.SPIKE_KEY_FILE ? readFileSync(process.env.SPIKE_KEY_FILE, "utf8").trim() : "";
 const run = `${label}:${bucket}:${variant}`;
 const base = { "x-spike-run": run, "x-spike-variant": variant };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -91,6 +93,15 @@ if (bucket === "get-session" || bucket === "raw-session") {
   const fresh = bucket.endsWith("-new");
   for (let i = 0; i < n; i++) {
     count(await callback(provider, fresh, bucket.startsWith("raw-")));
+    await sleep(250);
+  }
+} else if (bucket.startsWith("fetch-probe-")) {
+  // Fix round 1: the fallback's outbound provider requests against the real hosts, with a bogus code.
+  const target = bucket.slice("fetch-probe-".length);
+  for (let i = 0; i < n; i++) {
+    const res = await fetch(`${BASE}/api/spike/fetch-probe/${target}`, { headers: base });
+    const body = (await res.json()) as { statuses: unknown[] };
+    count(`${res.status} ${body.statuses.join(",")}`);
     await sleep(250);
   }
 } else {

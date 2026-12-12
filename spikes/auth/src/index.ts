@@ -24,7 +24,8 @@ import { getCookie } from "hono/cookie";
 import { createAuth, type AuthEnv } from "./auth";
 import { mockProviderResponse, urlOf, type MockProfile } from "./mock-idp";
 import { PAGE } from "./page";
-import { rawCallback, rawStart } from "./raw-auth";
+import { rawCallback, rawMe, rawSignOut, rawStart } from "./raw-auth";
+import { generateCodeVerifier, GitHub, Google } from "arctic";
 
 export interface SpikeEnv extends AuthEnv {
   WORKSPACE: DurableObjectNamespace;
@@ -59,6 +60,36 @@ app.use("*", async (c, next) => {
 
 app.get("/", (c) => c.html(PAGE));
 app.get("/api/health", (c) => c.json({ ok: true, spike: "auth" }));
+
+/** Fix round 1: the fallback's callback on the redirect URI the OAuth apps already have. A browser that started
+ *  the fallback flow carries the `raw_oauth` cookie; any other callback falls through to Better Auth. */
+app.get("/api/auth/callback/:provider{google|github}", async (c, next) => {
+  if (!getCookie(c, "raw_oauth")) return next();
+  return rawCallback(c, c.req.param("provider") as "google" | "github");
+});
+app.get("/api/spike/raw-me", (c) => rawMe(c));
+app.post("/api/spike/raw-sign-out", (c) => rawSignOut(c));
+
+/** Fix round 1: what do the real provider round trips cost in CPU, without a user? Sends the fallback's own
+ *  outbound requests to the real hosts with a bogus code and client id (`spike-invalid`), so each gets a real
+ *  TLS response that is parsed: Google = Arctic's token request; GitHub = Arctic's token request, then
+ *  /user and /user/emails in parallel with a bogus token. `none` sends nothing. Ungated: fixed targets, no
+ *  secrets, no data; it exists only while the spike is deployed. */
+app.get("/api/spike/fetch-probe/:target{google|github|none}", async (c) => {
+  const target = c.req.param("target");
+  const statuses: (string | number)[] = [];
+  const redirect = `${c.env.BETTER_AUTH_URL}/api/auth/callback/${target}`;
+  if (target === "google") {
+    await new Google("spike-invalid", "x", redirect).validateAuthorizationCode("invalid", generateCodeVerifier()).catch((e: Error) => statuses.push(e.constructor.name));
+  } else if (target === "github") {
+    await new GitHub("spike-invalid", "x", redirect).validateAuthorizationCode("invalid").catch((e: Error) => statuses.push(e.constructor.name));
+    const headers = { authorization: "Bearer invalid", "user-agent": "filigree" };
+    const [u, e] = await Promise.all([fetch("https://api.github.com/user", { headers }), fetch("https://api.github.com/user/emails", { headers })]);
+    await Promise.all([u.json(), e.json()]);
+    statuses.push(u.status, e.status);
+  }
+  return c.json({ target, statuses });
+});
 
 app.on(["GET", "POST"], "/api/auth/*", async (c) => {
   const auth = c.get("variant") === "isolate" ? (isolateAuth ??= createAuth(c.env)) : createAuth(c.env);

@@ -23,6 +23,13 @@ export const PAGE = `<!doctype html>
   <label><input type="radio" name="variant" value="request"> A: new instance per request (plan)</label><br>
   <label><input type="radio" name="variant" value="isolate"> B: one instance per isolate</label>
 </fieldset>
+<fieldset>
+  <legend>Fallback (Arctic + own sessions)</legend>
+  <button id="rgoogle">Fallback: sign in with Google</button>
+  <button id="rgithub">Fallback: sign in with GitHub</button><br>
+  <button id="rwhoami">Fallback: who am I</button>
+  <button id="rsignout">Fallback: sign out</button>
+</fieldset>
 <p>
   <button id="google">Sign in with Google</button>
   <button id="github">Sign in with GitHub</button>
@@ -79,11 +86,29 @@ export const PAGE = `<!doctype html>
     await whoami();
   }
 
+  async function rawSignIn(provider) {
+    const res = await fetch("/api/spike/raw-start/" + provider, { method: "POST" });
+    const body = await res.json();
+    if (body.url) location.href = body.url;
+    else out.textContent = "fallback sign-in failed: " + res.status;
+  }
+  async function rawWhoami() {
+    const s = await (await fetch("/api/spike/raw-me")).json();
+    out.textContent = s ? "Fallback session:\\n" + JSON.stringify(s, null, 2) : "Fallback: signed out.";
+  }
+  async function rawSignOut() {
+    await fetch("/api/spike/raw-sign-out", { method: "POST" });
+    await rawWhoami();
+  }
+  document.getElementById("rgoogle").onclick = () => rawSignIn("google");
+  document.getElementById("rgithub").onclick = () => rawSignIn("github");
+  document.getElementById("rwhoami").onclick = rawWhoami;
+  document.getElementById("rsignout").onclick = rawSignOut;
   document.getElementById("google").onclick = () => signIn("google");
   document.getElementById("github").onclick = () => signIn("github");
   document.getElementById("whoami").onclick = whoami;
   document.getElementById("signout").onclick = signOut;
-  whoami();
+  if (location.search.includes("fallback")) rawWhoami(); else whoami();
 </script>
 </body>
 </html>`;
