@@ -1,0 +1,36 @@
+// Throwaway Worker for Spike 0.10 (Better Auth on Workers). It is deployed AS the staging script
+// `filigree-staging` (controller ruling), so it inherits that script's OAuth secrets and its workers.dev
+// host, which is where the Google and GitHub OAuth apps send their callbacks. It temporarily replaces the
+// empty staging app; `wrangler deploy --env staging` from apps/worker restores it afterwards.
+//
+// - D1: the spike's own database `filigree-spike-auth`, never the staging D1 (its schema belongs to Task 1.3).
+// - WORKSPACE + migration tag v1: the staging script already has SQLite-backed WorkspaceObject instances
+//   (migration v1). A version that dropped the class would be refused, so the spike exports an empty stub
+//   under the same name and the same tag (no new migration is applied).
+// - tail_consumers: every trace item goes to `filigree-spike-auth-tail` (wrangler.tail.jsonc), which stores
+//   cpuTime per invocation in the spike D1. Restoring staging drops the consumer again.
+// - Secrets (not in this file): GOOGLE_*/GITHUB_* (already on filigree-staging), BETTER_AUTH_SECRET, SPIKE_KEY.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "filigree-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vars": { "BETTER_AUTH_URL": "https://filigree-staging.nmh-habib-y.workers.dev" },
+  "durable_objects": {
+    "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "filigree-spike-auth",
+      "database_id": "94865355-4dbe-4907-aa5e-2ae955f4082f",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "tail_consumers": [{ "service": "filigree-spike-auth-tail" }]
+}

@@ -1,0 +1,24 @@
+ RUN  v4.1.12 C:/PersonalProject/Filigree/spikes/auth
+[vpw:warn] Tail consumer "filigree-spike-auth-tail" was not found in `miniflare.workers`. Make sure you add it if you'd like to simulate receiving tail events locally.
+ ✓ test/linking.test.ts > config > matches Task 1.4: no email+password, linking on, no trusted providers 5ms
+ ✓ test/linking.test.ts > Step 3: linking on verified email > Google then GitHub, both verified, same email -> one user, two accounts 139ms
+stderr | test/linking.test.ts > Step 3: linking on verified email > GitHub primary email UNVERIFIED does not link to the existing Google user: error account_not_linked, no new user
+2026-12-11T22:36:54.217Z ERROR [Better Auth]: account_not_linked
+ ✓ test/linking.test.ts > Step 3: linking on verified email > GitHub then Google, both verified, same email -> one user, two accounts 69ms
+ ✓ test/linking.test.ts > Step 3: linking on verified email > GitHub primary email UNVERIFIED does not link to the existing Google user: error account_not_linked, no new user 61ms
+stderr | test/linking.test.ts > CVE-2026-53516: no auto-link onto a local user whose email is unverified > advisory setup (email+password on, test-only): attacker pre-registers the victim's email; victim's Google sign-in is refused, not linked
+2026-12-11T22:36:54.391Z ERROR [Better Auth]: account_not_linked
+ ✓ test/linking.test.ts > Step 3: linking on verified email > GitHub UNVERIFIED with a fresh email signs up a new user with emailVerified = false 34ms
+ ✓ test/linking.test.ts > CVE-2026-53516: no auto-link onto a local user whose email is unverified > advisory setup (email+password on, test-only): attacker pre-registers the victim's email; victim's Google sign-in is refused, not linked 137ms
+stderr | test/linking.test.ts > CVE-2026-53516: no auto-link onto a local user whose email is unverified > Task 1.4 config: attacker squats the victim's email via an unverified GitHub email; victim's verified Google sign-in is refused, not linked
+2026-12-11T22:36:54.457Z ERROR [Better Auth]: account_not_linked
+ ✓ test/linking.test.ts > CVE-2026-53516: no auto-link onto a local user whose email is unverified > Task 1.4 config: attacker squats the victim's email via an unverified GitHub email; victim's verified Google sign-in is refused, not linked 68ms
+ ✓ test/linking.test.ts > CVE-2026-53516: no auto-link onto a local user whose email is unverified > control: with the pre-1.6.11 behaviour (requireLocalEmailVerified: false) the same flow DOES link - the test detects the bug 68ms
+ ✓ test/linking.test.ts > CVE-2026-53516: no auto-link onto a local user whose email is unverified > control: advisory setup with the pre-1.6.11 behaviour DOES link the victim's Google identity to the attacker's password user 129ms
+stderr | test/linking.test.ts > proposal for Task 1.4: refuse sign-up when the provider's email is unverified > an unverified GitHub email creates no user, so it cannot squat; the owner then signs in with Google normally
+2026-12-11T22:36:54.680Z ERROR [Better Auth]: unable_to_create_user
+ ✓ test/linking.test.ts > proposal for Task 1.4: refuse sign-up when the provider's email is unverified > an unverified GitHub email creates no user, so it cannot squat; the owner then signs in with Google normally 66ms
+ Test Files  1 passed (1)
+      Tests  10 passed (10)
+   Start at  05:36:43
+   Duration  11.30s (transform 5.66s, setup 9.16s, import 101ms, tests 782ms, environment 0ms)

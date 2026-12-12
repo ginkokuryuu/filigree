@@ -1,0 +1,6 @@
+# Standalone root for the throwaway Better Auth spike (0.10). Not part of the Filigree workspace.
+packages: []
+minimumReleaseAge: 1440
+allowBuilds:
+  esbuild: true
+  workerd: true

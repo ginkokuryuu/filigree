@@ -1,0 +1,16 @@
+// Throwaway Tail Worker for Spike 0.10: receives the trace items of `filigree-staging` while the spike is
+// deployed there and writes them to the spike D1. Deleted afterwards.
+{
+  "name": "filigree-spike-auth-tail",
+  "main": "tail/index.ts",
+  "compatibility_date": "2026-12-09",
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "filigree-spike-auth",
+      "database_id": "94865355-4dbe-4907-aa5e-2ae955f4082f"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "name": "filigree-spike-auth",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "types": "wrangler types src/worker-configuration.d.ts",
+    "auth:generate": "auth generate --config src/auth.cli.ts --output src/schema.ts -y",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "arctic": "3.7.0",
+    "better-auth": "1.7.30",
+    "drizzle-orm": "0.45.4",
+    "hono": "5.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.4",
+    "auth": "1.7.30",
+    "drizzle-kit": "0.31.11",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.171.1"
+  }
+}
