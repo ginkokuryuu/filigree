@@ -3,9 +3,11 @@ import { transaction, type Actor, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { CountingSql, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
-import { Hub } from "./hub";
+import { upsertDevMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
+import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
 import { WORKSPACE_MIGRATIONS } from "./schema";
+import { snapshotResponse } from "./snapshot";
 
 export type InitOptions = {
   workspaceId: string;
@@ -24,8 +26,17 @@ export class WorkspaceObject extends DurableObject<Env> {
     this.hub = new Hub(ctx);
   }
 
-  /** The sync WebSocket upgrade, forwarded by `GET /api/w/:workspaceId/sync` with the actor header set. */
+  /**
+   * Requests the Worker forwards with the actor header set: `GET /api/w/:workspaceId/snapshot`
+   * (one snapshot page) and the sync WebSocket upgrade (everything else).
+   */
   override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname.endsWith("/snapshot")) {
+      const actor = parseActorHeader(request.headers.get(ACTOR_HEADER));
+      if (!actor) return Response.json({ error: "bad_actor" }, { status: 400 });
+      return snapshotResponse(this.ctx.storage.sql, actor.userId, url);
+    }
     return this.hub.accept(request);
   }
 
@@ -62,16 +73,20 @@ export class WorkspaceObject extends DurableObject<Env> {
 
   /**
    * Creates the workspace: meta, the owner, the first project with its counter and default states.
-   * Idempotent. The member, project and state inserts are logged in `sync_log` (decision 0004 rule 9).
+   * Idempotent: on an object that already holds this workspace it writes nothing. Returns the id of
+   * the project keyed `firstProject.key`. The member, project and state inserts are logged in
+   * `sync_log` (decision 0004 rule 9).
    */
-  async init(opts: InitOptions): Promise<void> {
+  async init(opts: InitOptions): Promise<{ projectId: string }> {
     const storage = this.ctx.storage;
-    storage.transactionSync(() => {
+    return storage.transactionSync(() => {
       const db = new CountingSql(storage.sql);
       const existing = db.first<{ value: string }>("SELECT value FROM meta WHERE key = 'workspace_id'");
       if (existing) {
         if (existing.value !== opts.workspaceId) throw new Error(`object already holds workspace ${existing.value}`);
-        return;
+        const project = db.first<{ id: string }>("SELECT id FROM projects WHERE key = ?", opts.firstProject.key);
+        if (!project) throw new Error(`workspace ${opts.workspaceId} has no project ${opts.firstProject.key}`);
+        return { projectId: project.id };
       }
       if (!isValidProjectKey(opts.firstProject.key)) throw new Error(`invalid project key ${opts.firstProject.key}`);
 
@@ -105,6 +120,33 @@ export class WorkspaceObject extends DurableObject<Env> {
         insertEntity(db, "workflow_state", state);
         logInsert(db, txId, actor, "workflow_state", state, now);
       });
+      return { projectId: project.id };
     });
+  }
+
+  /** Dev seed (behind the dev-endpoint guard): upserts validated seed rows. No `sync_log`, no `onMirrorChanged`. */
+  async devSeedRows<T extends SeedTable>(table: T, rows: SeedRow<T>[]): Promise<void> {
+    this.requireInitialized();
+    upsertSeedRows(this.ctx.storage, table, rows);
+  }
+
+  /**
+   * Dev member (behind the dev-endpoint guard): upserts the member and their project memberships,
+   * then refreshes their open sockets' visibility. Logs and broadcasts nothing. False when a project
+   * does not exist (nothing is written).
+   */
+  async devAddMember(member: DevMember): Promise<boolean> {
+    this.requireInitialized();
+    if (!upsertDevMember(this.ctx.storage, member)) return false;
+    this.onMirrorChanged([
+      { table: "members", userId: member.userId },
+      ...member.projectIds.map((projectId): MirrorRow => ({ table: "project_members", userId: member.userId, projectId })),
+    ]);
+    return true;
+  }
+
+  private requireInitialized(): void {
+    const row = this.ctx.storage.sql.exec("SELECT 1 FROM meta WHERE key = 'workspace_id'").toArray();
+    if (row.length === 0) throw new Error("workspace not initialized");
   }
 }

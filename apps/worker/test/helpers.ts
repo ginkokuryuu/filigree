@@ -1,6 +1,7 @@
 // Shared worker-test helpers. A plain module of exported helpers; later tasks add theirs here.
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import type { Role } from "@filigree/domain";
 import { parseServerMessage, type Actor, type ClientMessage, type ServerMessage, type Transaction } from "@filigree/sync";
 import { createDevSession } from "../src/auth/session";
 import type { ApplyResult } from "../src/workspace/apply";
@@ -58,6 +59,84 @@ export async function createWorkspace(owner: string): Promise<{ workspaceId: str
       state.storage.sql.exec<{ id: string }>("SELECT id FROM projects WHERE key = ?", projectKey).one().id,
   );
   return { workspaceId, projectId, projectKey };
+}
+
+/**
+ * A workspace member written straight into the D1 directory and the object's `members` table (no
+ * sync_log, no visibility refresh). Returns their session cookie.
+ */
+export async function addMember(workspaceId: string, userId: string, role: Role = "member"): Promise<string> {
+  await ensureUser(userId);
+  await env.DB.prepare("INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?)")
+    .bind(workspaceId, userId)
+    .run();
+  await runInDurableObject(workspaceStub(env, workspaceId), (_instance, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO members (user_id, role, name, image, joined_at) VALUES (?, ?, ?, NULL, 0)",
+      userId,
+      role,
+      userId,
+    );
+  });
+  return (await signIn(userId)).cookie;
+}
+
+/** A project with its counter, one unstarted state and the given project members (no sync_log). Returns its id. */
+export async function addProject(
+  workspaceId: string,
+  key: string,
+  visibility: "workspace" | "private",
+  memberIds: readonly string[] = [],
+): Promise<string> {
+  const projectId = crypto.randomUUID();
+  await runInDurableObject(workspaceStub(env, workspaceId), (_instance, state) => {
+    const sql = state.storage.sql;
+    sql.exec(
+      "INSERT INTO projects (id, key, name, visibility, created_at, archived_at) VALUES (?, ?, ?, ?, 0, NULL)",
+      projectId,
+      key,
+      key,
+      visibility,
+    );
+    sql.exec("INSERT INTO counters (project_id, issue_counter) VALUES (?, 0)", projectId);
+    sql.exec(
+      "INSERT INTO workflow_states (id, project_id, name, category, position) VALUES (?, ?, 'Todo', 'unstarted', 0)",
+      crypto.randomUUID(),
+      projectId,
+    );
+    for (const userId of memberIds) {
+      sql.exec("INSERT INTO project_members (project_id, user_id) VALUES (?, ?)", projectId, userId);
+    }
+  });
+  return projectId;
+}
+
+/** `n` issues in `projectId` with random ids, written straight into `issues` (no sync_log). Returns their ids. */
+export async function addIssues(
+  workspaceId: string,
+  projectId: string,
+  n: number,
+  description: (i: number) => string = () => "",
+): Promise<string[]> {
+  return runInDurableObject(workspaceStub(env, workspaceId), (_instance, state) => {
+    const sql = state.storage.sql;
+    const start = sql.exec<{ n: number }>("SELECT COALESCE(MAX(number), 0) AS n FROM issues WHERE project_id = ?", projectId).one().n;
+    const ids: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const id = crypto.randomUUID();
+      sql.exec(
+        `INSERT INTO issues (id, project_id, number, title, description, state_id, assignee_id, creator_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'state', NULL, 'creator', 0, 0)`,
+        id,
+        projectId,
+        start + i + 1,
+        `Issue ${start + i + 1}`,
+        description(i),
+      );
+      ids.push(id);
+    }
+    return ids;
+  });
 }
 
 // Workers' RPC types drop the ok branch (`Change.data` holds `unknown`, which they treat as not

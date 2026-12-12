@@ -11,6 +11,7 @@
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
     "seed": "pnpm --filter @filigree/seed seed",
+    "seed:load": "pnpm --filter @filigree/seed seed:load",
     "e2e": "pnpm --filter @filigree/web e2e"
   },
   "devDependencies": {

@@ -1,0 +1,265 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { workspaceObjectName } from "@filigree/sync";
+import { describe, expect, it } from "vitest";
+import { app } from "../src/app";
+import type { Env } from "../src/env";
+import { workspaceStub } from "../src/workspace/cross-project";
+import { ORIGIN, addMember, addProject, createWorkspace, openSocket, signIn } from "./helpers";
+
+const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+
+// A random key per run; never a real one.
+const KEY = `test-dev-key-${crypto.randomUUID()}`;
+
+type Config = { DEV_ENDPOINTS_KEY?: string | undefined; ENVIRONMENT?: string };
+
+/** The Worker's bindings with the dev-endpoint settings under test (default: enabled, development). */
+function devEnv(config: Config = {}): Env {
+  const e: Record<string, unknown> = { ...env, ENVIRONMENT: "development", DEV_ENDPOINTS_KEY: KEY, ...config };
+  if (e.DEV_ENDPOINTS_KEY === undefined) delete e.DEV_ENDPOINTS_KEY;
+  return e as unknown as Env;
+}
+
+type CallOptions = { config?: Config; key?: string | null };
+
+/** `POST /api/dev/<path>` with `Origin` and (unless `key: null`) the dev key header. */
+function dev(path: string, body: unknown, { config = {}, key = KEY }: CallOptions = {}): Promise<Response> {
+  return Promise.resolve(
+    app.fetch(
+      new Request(`${ORIGIN}/api/dev/${path}`, {
+        method: "POST",
+        headers: {
+          origin: ORIGIN,
+          "content-type": "application/json",
+          ...(key === null ? {} : { "x-filigree-dev-key": key }),
+        },
+        body: JSON.stringify(body),
+      }),
+      devEnv(config),
+    ),
+  );
+}
+
+/** Every way the guard must refuse. */
+const DISABLED: { name: string; opts: CallOptions }[] = [
+  { name: "DEV_ENDPOINTS_KEY unset", opts: { config: { DEV_ENDPOINTS_KEY: undefined } } },
+  { name: "DEV_ENDPOINTS_KEY empty", opts: { config: { DEV_ENDPOINTS_KEY: "" }, key: "" } },
+  { name: "header missing", opts: { key: null } },
+  { name: "header wrong", opts: { key: `${KEY}x` } },
+  { name: "header wrong, same length", opts: { key: KEY.replace(/.$/, (c) => (c === "a" ? "b" : "a")) } },
+  { name: "production, key and header match", opts: { config: { ENVIRONMENT: "production" } } },
+];
+
+const seedMember = (userId: string, role: string) => ({
+  user_id: userId,
+  role,
+  name: `Name ${userId}`,
+  image: `https://avatars.example.com/${userId}.png`,
+  joined_at: 1_700_000_000_000,
+});
+
+type SeedWorkspace = { workspaceId: string; ownerUserId: string; projectId: string; created: boolean };
+
+const objectRows = (workspaceId: string, query: string, ...bindings: unknown[]) =>
+  runInDurableObject(workspaceStub(env, workspaceId), (_instance, state) => state.storage.sql.exec(query, ...bindings).toArray());
+
+describe("dev endpoints", () => {
+  it("dev seed is 404 unless enabled", async () => {
+    const members = [seedMember(uid("owner"), "owner")];
+    const ws = await createWorkspace(uid("owner"));
+    const issue = {
+      id: crypto.randomUUID(),
+      project_id: ws.projectId,
+      number: 1,
+      title: "t",
+      description: "",
+      state_id: "s",
+      assignee_id: null,
+      creator_id: "c",
+      created_at: 0,
+      updated_at: 0,
+    };
+    for (const { name, opts } of DISABLED) {
+      const slug = uid("off");
+      const a = await dev("seed/workspace", { slug, members, firstProject: { key: "WEB", name: "Web" } }, opts);
+      expect(a.status, name).toBe(404);
+      expect(await env.DB.prepare("SELECT 1 FROM workspaces WHERE slug = ?").bind(slug).first(), name).toBeNull();
+
+      const b = await dev("seed/rows", { workspaceId: ws.workspaceId, table: "issues", rows: [issue] }, opts);
+      expect(b.status, name).toBe(404);
+      expect(await objectRows(ws.workspaceId, "SELECT id FROM issues"), name).toEqual([]);
+    }
+  });
+
+  it("dev member is 404 unless enabled", async () => {
+    const ws = await createWorkspace(uid("owner"));
+    const user = uid("u");
+    await signIn(user);
+    for (const { name, opts } of DISABLED) {
+      const res = await dev("member", { workspaceId: ws.workspaceId, userId: user, role: "member" }, opts);
+      expect(res.status, name).toBe(404);
+    }
+    const d1 = await env.DB.prepare("SELECT 1 FROM workspace_memberships WHERE user_id = ?").bind(user).first();
+    expect(d1).toBeNull();
+    expect(await objectRows(ws.workspaceId, "SELECT 1 FROM members WHERE user_id = ?", user)).toEqual([]);
+  });
+
+  it("an unknown /api/dev route is 404 even when enabled", async () => {
+    expect((await dev("nope", {})).status).toBe(404);
+  });
+
+  it("dev seed creates a workspace and loads rows", async () => {
+    const [owner, m1, m2] = [uid("owner"), uid("m1"), uid("m2")];
+    // m1 already has a user row; seeding keeps it.
+    await signIn(m1);
+    const members = [seedMember(owner, "owner"), seedMember(m1, "member"), seedMember(m2, "viewer")];
+    const firstProject = { key: "WEB", name: "Web" };
+    const slug = uid("seed");
+
+    const res = await dev("seed/workspace", { slug, members, firstProject });
+    expect(res.status).toBe(201);
+    const first = await res.json<SeedWorkspace>();
+    expect(first).toMatchObject({ ownerUserId: owner, created: true });
+
+    const again = await dev("seed/workspace", { slug, members, firstProject });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ ...first, created: false });
+
+    const other = await (await dev("seed/workspace", { slug: uid("seed2"), members, firstProject })).json<SeedWorkspace>();
+    expect(other.created).toBe(true);
+    expect(other.workspaceId).not.toBe(first.workspaceId);
+
+    const { results: memberships } = await env.DB.prepare(
+      "SELECT user_id FROM workspace_memberships WHERE workspace_id = ? ORDER BY user_id",
+    )
+      .bind(first.workspaceId)
+      .all<{ user_id: string }>();
+    expect(memberships.map((r) => r.user_id)).toEqual([owner, m1, m2].sort());
+    const users = await env.DB.prepare("SELECT id, name, email, email_verified FROM user WHERE id IN (?, ?)")
+      .bind(m1, m2)
+      .all<{ id: string; name: string; email: string; email_verified: number }>();
+    expect(Object.fromEntries(users.results.map((u) => [u.id, u]))).toEqual({
+      [m1]: { id: m1, name: m1, email: `${m1}@dev.invalid`, email_verified: 1 },
+      [m2]: { id: m2, name: `Name ${m2}`, email: `${m2}@dev.invalid`, email_verified: 1 },
+    });
+
+    const { workspaceId, projectId } = first;
+    const stateId = crypto.randomUUID();
+    const upload = (table: string, rows: unknown[]) => dev("seed/rows", { workspaceId, table, rows });
+
+    expect((await upload("members", members)).status).toBe(200);
+    const project = {
+      id: projectId,
+      key: "WEB",
+      name: "Web (seeded)",
+      visibility: "workspace",
+      issue_counter: 42,
+      created_at: 1,
+      archived_at: null,
+    };
+    expect((await upload("projects", [project])).status).toBe(200);
+    const state = { id: stateId, project_id: projectId, name: "Todo", category: "unstarted", position: 1 };
+    expect((await upload("workflow_states", [state])).status).toBe(200);
+    const issues = [1, 2, 3].map((n) => ({
+      id: crypto.randomUUID(),
+      project_id: projectId,
+      number: n,
+      title: `Issue ${n}`,
+      description: "d",
+      state_id: stateId,
+      assignee_id: n === 1 ? null : m1,
+      creator_id: owner,
+      created_at: 10,
+      updated_at: 20,
+      priority: 3, // not a 1.5 column: ignored
+    }));
+    expect((await upload("issues", issues)).status).toBe(200);
+    // Upserts: a second post of the same rows changes nothing.
+    expect((await upload("issues", issues)).status).toBe(200);
+
+    const got = await runInDurableObject(workspaceStub(env, workspaceId), (_instance, s) => {
+      const sql = s.storage.sql;
+      return {
+        issues: sql.exec("SELECT id, number, assignee_id FROM issues ORDER BY number").toArray(),
+        counter: sql.exec("SELECT issue_counter FROM counters WHERE project_id = ?", projectId).one().issue_counter,
+        project: sql.exec("SELECT name FROM projects WHERE id = ?", projectId).one().name,
+        members: sql.exec("SELECT user_id, role, name FROM members ORDER BY user_id").toArray(),
+        state: sql.exec("SELECT name FROM workflow_states WHERE id = ?", stateId).toArray(),
+        syncLog: sql.exec("SELECT COUNT(*) AS n FROM sync_log").one().n,
+      };
+    });
+    expect(got.issues).toEqual(issues.map((i) => ({ id: i.id, number: i.number, assignee_id: i.assignee_id })));
+    expect(got.counter).toBe(42);
+    expect(got.project).toBe("Web (seeded)");
+    expect(got.members).toEqual(
+      [owner, m1, m2].sort().map((id) => ({ user_id: id, role: members.find((m) => m.user_id === id)!.role, name: `Name ${id}` })),
+    );
+    expect(got.state).toEqual([{ name: "Todo" }]);
+    // init's 7 inserts only: seeded rows write no sync_log.
+    expect(got.syncLog).toBe(7);
+
+    const unknown = await upload("sync_log", [{ sync_id: 1 }]);
+    expect(unknown.status).toBe(400);
+    const tooMany = await upload("issues", Array.from({ length: 101 }, () => issues[0]));
+    expect(tooMany.status).toBe(400);
+    const badRow = await upload("issues", [{ ...issues[0], number: "one" }]);
+    expect(badRow.status).toBe(400);
+    const noWorkspace = await dev("seed/rows", { workspaceId: crypto.randomUUID(), table: "issues", rows: [] });
+    expect(noWorkspace.status).toBe(404);
+  });
+
+  it("dev member adds a member", async () => {
+    const ws = await createWorkspace(uid("owner"));
+    const priv = await addProject(ws.workspaceId, "PRIV", "private");
+    const user = uid("u");
+    await signIn(user);
+
+    const res = await dev("member", { workspaceId: ws.workspaceId, userId: user, role: "viewer", projectIds: [priv] });
+    expect(res.status).toBe(200);
+    const d1 = await env.DB.prepare("SELECT 1 AS x FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?")
+      .bind(ws.workspaceId, user)
+      .first();
+    expect(d1).toEqual({ x: 1 });
+    expect(await objectRows(ws.workspaceId, "SELECT role, name, image FROM members WHERE user_id = ?", user)).toEqual([
+      { role: "viewer", name: user, image: null },
+    ]);
+    expect(await objectRows(ws.workspaceId, "SELECT project_id FROM project_members WHERE user_id = ?", user)).toEqual([
+      { project_id: priv },
+    ]);
+    // Nothing logged.
+    expect(await objectRows(ws.workspaceId, "SELECT 1 FROM sync_log WHERE entity_id = ?", user)).toEqual([]);
+
+    const noUser = await dev("member", { workspaceId: ws.workspaceId, userId: uid("ghost"), role: "member" });
+    expect(noUser.status).toBe(404);
+    const noProject = await dev("member", {
+      workspaceId: ws.workspaceId,
+      userId: user,
+      role: "member",
+      projectIds: [crypto.randomUUID()],
+    });
+    expect(noProject.status).toBe(400);
+    const badRole = await dev("member", { workspaceId: ws.workspaceId, userId: user, role: "king" });
+    expect(badRole.status).toBe(400);
+  });
+
+  it("dev member on an existing member sends visibility to their open socket", async () => {
+    const ws = await createWorkspace(uid("owner"));
+    const priv = await addProject(ws.workspaceId, "PRIV", "private");
+    const member = uid("m");
+    const cookie = await addMember(ws.workspaceId, member);
+
+    const sock = await openSocket(ws.workspaceId, cookie);
+    sock.send({ t: "hello", object: workspaceObjectName(ws.workspaceId), lastSyncId: 0 });
+    expect(await sock.next((m) => m.t === "visibility")).toEqual({ t: "visibility", projectIds: [ws.projectId] });
+    await sock.next((m) => m.t === "caught-up");
+
+    const res = await dev("member", { workspaceId: ws.workspaceId, userId: member, role: "member", projectIds: [priv] });
+    expect(res.status).toBe(200);
+    expect(await sock.next((m) => m.t === "visibility")).toEqual({
+      t: "visibility",
+      projectIds: [ws.projectId, priv].sort(),
+    });
+    sock.close();
+  });
+});

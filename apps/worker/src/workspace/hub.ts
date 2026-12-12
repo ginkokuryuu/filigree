@@ -330,7 +330,8 @@ export class Hub {
   }
 }
 
-function parseActorHeader(value: string | null): ActorHeader | null {
+/** The actor header the Worker set, or null when it is missing or malformed. */
+export function parseActorHeader(value: string | null): ActorHeader | null {
   if (value === null) return null;
   try {
     const v = JSON.parse(value) as Partial<ActorHeader>;

@@ -20,4 +20,8 @@ export interface Env {
   // Sign-up allowlist (vars), each comma-separated. Both unset or empty: sign-up is open.
   ALLOWED_EMAIL_DOMAINS?: string;
   ALLOWED_EMAILS?: string;
+  // "development" (the default wrangler.jsonc var, which a self-hosted deploy gets), "staging" or "production".
+  ENVIRONMENT: string;
+  // Secret that switches /api/dev/* on (never in wrangler.jsonc); see routes/dev.ts.
+  DEV_ENDPOINTS_KEY?: string;
 }
