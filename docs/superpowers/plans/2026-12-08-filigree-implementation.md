@@ -6,7 +6,7 @@
 
 **Architecture:** React SPA reading and writing a local store (MobX, persisted to IndexedDB); Hono on Workers; one Durable Object per workspace that orders every transaction, stores it in its own SQLite, appends it to a sync log and fans it out over hibernating WebSockets. One small central D1 database holds users, sessions and the workspace directory. Search is one query grammar with two compilers (SQL + FTS5 on the server, a predicate over the local store on the client). Coding agents connect over MCP at `/mcp` with OAuth.
 
-**Tech Stack:** TypeScript, pnpm workspaces, React + Vite, TanStack Router + TanStack Virtual, MobX + `idb`, Tailwind v4 + shadcn/ui (Radix) + `cmdk` + `sonner` + `lucide-react` + `@dnd-kit/core`, Hono, Zod, Drizzle, Arctic (OAuth 2.0 clients; users, accounts and sessions are our own D1 rows, decision 0005), Cloudflare Workers / Durable Objects (SQLite) / D1 / R2 / Queues / Workflows / KV / Analytics Engine, Peggy, CodeMirror 6 + Lezer, `agents` (`createMcpHandler`), `@cloudflare/workers-oauth-provider`, Vitest 4 + `@cloudflare/vitest-plugin` (formerly `@cloudflare/vitest-pool-workers`), Playwright.
+**Tech Stack:** TypeScript, pnpm workspaces, React + Vite, TanStack Router + TanStack Virtual, MobX + `idb`, Tailwind v4 + shadcn/ui (Radix) + `cmdk` + `sonner` + `lucide-react` + `@dnd-kit/core`, Hono, Zod, Drizzle, our own OAuth 2.0 code for Google and GitHub (WebCrypto and `fetch`, no library; users, accounts and sessions are our own D1 rows, decision 0005), Cloudflare Workers / Durable Objects (SQLite) / D1 / R2 / Queues / Workflows / KV / Analytics Engine, Peggy, CodeMirror 6 + Lezer, `agents` (`createMcpHandler`), `@cloudflare/workers-oauth-provider`, Vitest 4 + `@cloudflare/vitest-plugin` (formerly `@cloudflare/vitest-pool-workers`), Playwright.
 
 **Spec:** [`docs/superpowers/specs/2026-12-08-filigree-architecture.md`](../specs/2026-12-08-filigree-architecture.md) (local copy of tab 1 of the Claude Docs doc *Issue Tracker Architecture Recommendation (Cloudflare)*, https://claude.ai/artifact/VDvEcqubJJvtwZBjQ3ghVa). The doc's **Build plan** tab is the backbone of this plan: its five phases, gates, budgets and open decisions are carried over verbatim where they set a value.
 
@@ -86,7 +86,7 @@ filigree/
       wrangler.jsonc           Worker, WorkspaceObject class, D1, Queue, KV, AE, static assets (R2 only when the deployer enables it)
       src/index.ts             entry: fetch / queue / scheduled; OAuthProvider wrapper from Phase 3
       src/app.ts               Hono app (routes mounted here)
-      src/auth/                Arctic OAuth clients, sign-in and linking (oauth.ts); D1 sessions, requireSession (session.ts)
+      src/auth/                Google and GitHub OAuth flows (providers.ts); sign-in, linking, allowlist (oauth.ts); D1 sessions, requireSession (session.ts)
       src/db/                  Drizzle schema + migrations for central D1
       src/routes/              HTTP routes (workspaces, snapshot, sync upgrade, attachments, search, client-errors)
       src/workspace/           WorkspaceObject (thin shell), SQLite schema + migrations, apply, hub, snapshot, cross-project.ts (the only holder of DO stubs)
@@ -245,7 +245,7 @@ The loader that writes seed data into a Durable Object arrives with Task 1.8 (`t
 - [ ] **Step 1:** On staging, sign in with Google and with GitHub through Better Auth (Drizzle adapter on D1, `emailAndPassword` disabled).
 - [ ] **Step 2:** Measure CPU per request for: callback, `get-session`, sign-out. Pass = every p99 < 10 ms.
 - [ ] **Step 3:** Verify account linking: same verified email on both providers links to one user; an unverified GitHub primary email does **not** link.
-- [ ] **Step 4:** Record. If CPU fails, the record lists the heavy step and a Cloudflare-only fallback (e.g. a smaller OAuth library with our own D1 session table) for the user to approve before Phase 1. (Outcome: Better Auth failed the CPU check; the user approved the fallback, Arctic plus our own D1 sessions, on 2026-12-12, and Tasks 1.3, 1.4, 1.9 and 4.7 were amended. See decision 0005.)
+- [ ] **Step 4:** Record. If CPU fails, the record lists the heavy step and a Cloudflare-only fallback (e.g. a smaller OAuth library with our own D1 session table) for the user to approve before Phase 1. (Outcome: Better Auth failed the CPU check; the user approved the fallback, Arctic plus our own D1 sessions, on 2026-12-12 (Arctic was later replaced by our own OAuth code, as it was deprecated upstream; see Task 1.4), and Tasks 1.3, 1.4, 1.9 and 4.7 were amended. See decision 0005.)
 - [ ] **Step 5:** Commit `docs: decision 0005 auth on workers`. **Gate 0 check.**
 
 ---
@@ -360,10 +360,10 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 
 ### Task 1.4: Sign-in and session middleware
 
-**Decision 0005:** Better Auth failed the 10 ms CPU rule. The user approved the fallback on 2026-12-12: Arctic for the OAuth clients, our own code for users, accounts, sessions and linking. `spikes/auth/src/raw-auth.ts` is the measured shape (warm real-provider callbacks 4 to 8 ms, session read p50 1 ms, sign-out 1 ms); keep to it.
+**Decision 0005:** Better Auth failed the 10 ms CPU rule. The user approved the fallback on 2026-12-12: our own code for users, accounts, sessions and linking. The spike used Arctic for the OAuth clients; Arctic and `@oslojs/*` (except `encoding`) were deprecated upstream on 2026-07-29, so the user ruled on 2026-12-12 to write the two authorization-code flows ourselves with WebCrypto and `fetch`, making the same requests. `spikes/auth/src/raw-auth.ts` is the measured shape (warm real-provider callbacks 4 to 8 ms, session read p50 1 ms, sign-out 1 ms); keep to it.
 
 **Files:**
-- Create: `apps/worker/src/auth/{oauth.ts,session.ts,origin.ts}`, `apps/worker/src/routes/me.ts`; Modify: `apps/worker/src/env.ts`, `apps/worker/src/app.ts` (mount the routes and the origin middleware), `apps/worker/package.json` (add `arctic` `3.7.0`)
+- Create: `apps/worker/src/auth/{providers.ts,oauth.ts,session.ts,origin.ts}`, `apps/worker/src/routes/me.ts`; Modify: `apps/worker/src/env.ts`, `apps/worker/src/app.ts` (mount the routes and the origin middleware). No new dependency.
 - Test: `apps/worker/test/{auth.test.ts,linking.test.ts,oauth-mock.ts,helpers.ts}` (`oauth-mock.ts` ported from `spikes/auth/test/oauth-mock.ts` and `spikes/auth/src/mock-idp.ts`). Worker tests send requests with `exports.default.fetch` from `cloudflare:workers`, as `apps/worker/test/health.test.ts` does, not `SELF`.
 
 **Dispatch:** an implementer runs Steps 1–5 only. Steps 6–8 are a **controller checkpoint run after Task 1.9 lands**; it blocks Gate 1, not Tasks 1.5–1.12.
@@ -372,15 +372,16 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 - Consumes: the 1.3 tables. The callback and `validateSession` use `env.DB` prepared statements directly, as measured; Drizzle is not on these paths.
 - Produces:
   - `Env` gets `GOOGLE_CLIENT_ID?`, `GOOGLE_CLIENT_SECRET?`, `GITHUB_CLIENT_ID?`, `GITHUB_CLIENT_SECRET?`, `ALLOWED_EMAIL_DOMAINS?` and `ALLOWED_EMAILS?`, all `string`.
-  - `auth/oauth.ts`: Arctic clients built from env, one per provider whose secrets are set. Pin `arctic` `3.7.0`, the newest release older than the repo's `minimumReleaseAge: 1440` (checked 2026-12-12). Redirect URI `<request origin>/api/auth/callback/<provider>`. Google: scopes `openid email profile`, with PKCE. GitHub: scope `user:email`.
+  - `auth/providers.ts`: the two authorization-code flows, WebCrypto and `fetch` only (no OAuth library: Arctic was deprecated upstream on 2026-07-29). `randomToken()` (32 random bytes, base64url, for the state and the PKCE verifier), `s256(verifier)`, `googleAuthorizationUrl`, `githubAuthorizationUrl`, `decodeJwtPayload`, `googleIdentity` and `githubIdentity`. Token requests are form POSTs with the client credentials in HTTP Basic auth, `Accept: application/json`, `code` and `redirect_uri` (plus `code_verifier` for Google); a non-200 answer, a body that is not a JSON object, or one carrying `error` (GitHub answers a bad code with 200 and `error`) is a failed exchange. GitHub API calls send `User-Agent` and `Accept: application/vnd.github+json`.
+  - `auth/oauth.ts`: a provider is configured when both its client ID and secret are set. Redirect URI `<request origin>/api/auth/callback/<provider>`. Google: scopes `openid email profile`, with PKCE S256. GitHub: scope `user:email`.
   - **`prompt=select_account` on both providers' authorization URLs.** Without it, someone who signs out of Filigree on a shared machine and clicks "Sign in with GitHub" is signed straight back in to the previous GitHub account.
   - **Provider routes are constrained** to `:provider{google|github}`, so `/api/auth/providers` and `/api/auth/sign-out` never match them, whatever the registration order. A known but unconfigured provider → 404.
   - `GET /api/auth/:provider{google|github}` (start): a new state, plus a PKCE verifier for Google, in the cookie `__Host-filigree_oauth` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, 10 minutes) holding the provider, the state and the verifier; then 302 to the provider.
   - `GET /api/auth/callback/:provider{google|github}`, in this order:
     1. **state check**: the cookie and the query's `state` must both be present and non-empty, the states must be equal, and the cookie's provider must equal `:provider`; otherwise `state_mismatch`;
-    2. Arctic's code exchange. A provider `error` in the query, a missing `code`, or a failed exchange (Arctic throws, or GitHub's `/user` or `/user/emails` fails) → `oauth_failed`;
+    2. the code exchange (`googleIdentity` / `githubIdentity`). A provider `error` in the query, a missing `code`, or a failed exchange (the token request fails, a wrong PKCE verifier, or GitHub's `/user` or `/user/emails` fails) → `oauth_failed`;
     3. the identity:
-       - **Google**: the id_token from the token response, read with Arctic's `decodeIdToken`. It came straight from Google's token endpoint over TLS, so **no JWKS fetch** and no signature check (OIDC Core 3.1.3.7, step 6). Still check, with no network call, that `iss` is `https://accounts.google.com` or `accounts.google.com`, `aud` equals `GOOGLE_CLIENT_ID`, and `exp` is in the future; otherwise `invalid_id_token`.
+       - **Google**: the id_token from the token response, its payload decoded as base64url JSON by `decodeJwtPayload`. It came straight from Google's token endpoint over TLS, so **no JWKS fetch** and no signature check (OIDC Core 3.1.3.7, step 6). Still check, with no network call, that `iss` is `https://accounts.google.com` or `accounts.google.com`, `aud` equals `GOOGLE_CLIENT_ID`, and `exp` is in the future; otherwise `invalid_id_token`. A missing or malformed id_token, or one without a `sub` or `email` claim, is also `invalid_id_token`.
        - **GitHub**: `/user` and `/user/emails` fetched in parallel. Use the **primary** email and its `verified` flag only, with no fallback to another address. With no primary, or an unverified one, the identity's email counts as unverified, so rule 3 gives `email_not_verified` (rule 1 still signs an existing account in). The allowlist also sees only the primary: a primary outside the list fails closed, even if another verified address is on it.
     4. **one D1 read**: one statement that finds the account by `(provider_id, account_id)` or the user by email. When the state cookie carries an invite token (Task 2.2), the invite lookup joins it as a second SELECT in one `DB.batch`, so it is still one read;
     5. the linking rule (below);
@@ -388,12 +389,12 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
     7. set the session cookie and 302 to `/` (Task 2.2: to the invite page).
 
     **The state cookie is cleared on every outcome**, success and every error.
-  - **Email normalisation.** Emails are trimmed and lowercased before the lookup, before they are stored and before the allowlist check. The domain is the part after `lastIndexOf("@")`. For the allowlist, domains on both sides (the email's and each `ALLOWED_EMAIL_DOMAINS` entry, and the domain part of each `ALLOWED_EMAILS` entry) are normalised to their ASCII form with `new URL("http://" + domain).hostname`, so an IDN matches its punycode form.
+  - **Email normalisation** (controller ruling 2026-12-12, fix round 1). One normaliser, `normaliseEmail` in `auth/oauth.ts`, is used before the lookup, before storing and for the allowlist (the email and each `ALLOWED_EMAILS` entry), so one address is one user. The email is trimmed; the domain is the part after `lastIndexOf("@")`, normalised to its ASCII (punycode) form with `new URL("http://" + domain).hostname`, so an IDN matches and is stored as its punycode form; each `ALLOWED_EMAIL_DOMAINS` entry gets the same domain normalisation. The local part is **ASCII-only lowercased** (`A`–`Z` → `a`–`z`) and not otherwise folded. Never full Unicode `toLowerCase()`: it maps U+212A KELVIN SIGN to ASCII `k`, so `Kate@example.com` would link onto `kate@example.com`. A domain containing whitespace or any of `/ \ ? # @ : % [ ]` does not normalise (the email counts as unverified; an allowlist entry never matches).
   - **The linking rule:**
     1. an existing `(provider, account_id)` signs in;
     2. a user with the same email gets the new account only when **both** the provider and the local row say the email is verified; otherwise `account_not_linked`;
     3. a new user is created **only** when the provider says the email is verified; otherwise `email_not_verified`. This stops an unverified GitHub email from claiming an address first and locking its owner out. When a sign-up allowlist is set (below), the verified email must also be on it; otherwise `signup_not_allowed`.
-  - **Sign-up allowlist** (user ruling 2026-12-12). Two optional Worker vars, `ALLOWED_EMAIL_DOMAINS` and `ALLOWED_EMAILS`, each comma-separated; entries are trimmed and compared case-insensitively, and empty entries are ignored.
+  - **Sign-up allowlist** (user ruling 2026-12-12). Two optional Worker vars, `ALLOWED_EMAIL_DOMAINS` and `ALLOWED_EMAILS`, each comma-separated; entries are trimmed, normalised as above (so compared ASCII-case-insensitively), and empty entries are ignored.
     - Both unset or empty → sign-up is open.
     - Otherwise a new user is admitted when the provider-verified email is in `ALLOWED_EMAILS`, or its domain equals an entry of `ALLOWED_EMAIL_DOMAINS` exactly (a subdomain matches only if it is listed itself).
     - Checked **only at rule 3**, when a new user would be created. Rules 1 and 2 (signing in as an existing user, linking a new provider to one) are never blocked.
@@ -410,10 +411,10 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
   - **CSRF:** our own small middleware on `/api/*` (`auth/origin.ts`), not `hono/csrf`, which checks only form-type or bodyless requests and so misses a JSON POST. Any request other than `GET` and `HEAD` whose `Origin` is missing, or differs from the request's own origin, → 403 JSON `{ error: "forbidden_origin" }`. It runs before every `/api/*` route, including Task 1.8's dev-endpoint guard, so a non-GET `/api/dev/*` call without `Origin` gets 403, not the guard's 404. Scripts and test helpers that send non-GET requests (`tools/seed/src/load.ts`, `load-staging.ts`, `fixtures.ts`, worker tests) send `Origin` set to the target's origin.
   - `POST /api/auth/sign-out` → deletes the caller's session row, clears the cookie, 200 `{ ok: true }`.
   - `GET /api/auth/providers` → `{ providers: ("google" | "github")[] }` (the sign-in page shows whichever are set up).
-  - `GET /api/me` → `{ user: { id, name, email, image }, workspaces: { id, name, slug }[] }`.
+  - `GET /api/me` → `{ user: { id, name, email, image }, workspaces: { id, name, slug }[] }`, with `Cache-Control: private, no-store`.
   - Test helper `signIn(userId)` in `test/helpers.ts`: calls `createDevSession` and returns `{ cookie }`, the `Cookie` header value `__Host-filigree_session=<token>` (unlike Task 1.9's `POST /api/dev/session`, which returns the token only).
 
-- [ ] **Step 1: Write the failing tests.** Google and GitHub are mocked by replacing `globalThis.fetch` in the test isolate (`oauth-mock.ts`), so Arctic's code exchange and GitHub's `/user` and `/user/emails` calls run unchanged; only the network answers are fake. `oauth-mock.ts` is adapted to our routes: `oauthSignIn` starts at `GET /api/auth/:provider`, and reads a refusal's code from the error page's `data-error` attribute (the spike read it from a redirect).
+- [ ] **Step 1: Write the failing tests.** Google and GitHub are mocked by replacing `globalThis.fetch` in the test isolate (`oauth-mock.ts`), so our code exchange and GitHub's `/user` and `/user/emails` calls run unchanged; only the network answers are fake. `oauth-mock.ts` is adapted to our routes: `oauthSignIn` starts at `GET /api/auth/:provider`, and reads a refusal's code from the error page's `data-error` attribute (the spike read it from a redirect). The mock token endpoints check what a real one checks: both check the client ID and secret and the `redirect_uri`; Google's recomputes S256 of the posted `code_verifier` and compares it with the `code_challenge` from the authorization URL; GitHub's answers form-encoded without `Accept: application/json`, and its API refuses a request without `User-Agent`.
   - In `auth.test.ts`, `describe("auth")`:
     - `GET /api/me` without cookie → 401; with `signIn()` cookie → 200 and `workspaces: []`; expired session row → 401;
     - `/api/auth/providers` lists only providers whose secrets exist in the test env;
@@ -422,14 +423,20 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
     - `JSON POST with foreign Origin → 403` — a `content-type: application/json` POST to an `/api/*` route with a foreign `Origin`, and one with no `Origin`, each → 403; the same request with the own origin passes the check;
     - `session stores only the token's hash` — no `session` column holds the cookie value;
     - `authorization URL asks for the account picker` — `GET /api/auth/google` and `GET /api/auth/github` each → 302 whose `Location` has `prompt=select_account`, plus the HttpOnly `__Host-filigree_oauth` cookie;
-    - `callback with a mismatched state is refused` — four cases: states differ, no state cookie, no `state` in the query, and a cookie made for the other provider. Each → `state_mismatch`, no session row, and the state cookie is cleared;
+    - `callback with a mismatched state is refused` — states differ, no state cookie, no `state` in the query, a cookie made for the other provider (both directions), and an empty state on both sides. Each → `state_mismatch`, no session row, and the state cookie is cleared;
     - `Google id_token with a wrong iss, aud or exp is refused` — `invalid_id_token`, no session row;
+    - `Google id_token missing, malformed or without sub or email is refused` — `invalid_id_token`, no session row;
     - `provider error or failed code exchange shows oauth_failed` — `?error=access_denied`, no `code`, and a token endpoint answering 400: each → `oauth_failed`, no session row, and the state cookie is cleared;
+    - `a wrong PKCE verifier shows oauth_failed` — the state cookie's verifier replaced; the mock token endpoint's S256 check refuses it;
+    - `GitHub token error, or /user or /user/emails failing, shows oauth_failed` — no session row, no `user` row;
+    - `a successful sign-in sets the session cookie and clears the state cookie` — Google and GitHub: the session `Set-Cookie` has `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, `Max-Age=604800`;
     - `callback does one D1 read and one batched write` — with a `DB` wrapper that counts calls, a returning user, a new user and a new link each make 1 read (one `first`/`all`, or one `batch` of SELECTs only) and 1 write `batch`. Task 2.2 adds the invite case.
   - In `linking.test.ts`, ported from `spikes/auth/test/linking.test.ts`, `describe("linking")`:
     - `Google then GitHub with the same verified email link to one user` — one user, accounts `github, google`; both sessions resolve to that user;
     - `GitHub then Google with the same verified email link to one user`;
     - `email case does not split a user` — Google with `Ann@Example.COM`, then GitHub with ` ann@example.com ` → one user, stored as `ann@example.com`;
+    - `Kelvin sign does not link to an ASCII address` — a verified `Kate@example.com` (U+212A) neither links to `kate@example.com` (it gets a separate user) nor passes an `ALLOWED_EMAILS` entry for `kate@…`;
+    - `IDN email is stored in punycode form` — `di@bücher.example` then `di@xn--bcher-kva.example` → one user, stored as `di@xn--bcher-kva.example`;
     - `unverified GitHub email does not link to an existing Google user` — `account_not_linked`, no session, no new user, and the user keeps only `google`;
     - `unverified GitHub email with a new address creates no user` — `email_not_verified`, the friendly page, no `user` row;
     - `GitHub uses only the primary email` — no primary, or an unverified primary next to a verified secondary → `email_not_verified`, no `user` row.
@@ -443,12 +450,12 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
     - `allowlist admits a listed domain and a listed email` — `ALLOWED_EMAIL_DOMAINS=" Example.com ,"` admits `ann@example.com`; `ALLOWED_EMAILS` admits `bo@other.org`;
     - `allowlist never blocks an existing user or linking` — a user created before the allowlist was set signs in again, and links a new provider with the same verified email, while their email is outside the list;
     - `subdomain does not match unless listed` — `example.com` refuses `cy@eu.example.com`; listing `eu.example.com` admits it;
-    - `IDN domain matches its punycode form` — `bücher.example` admits `di@xn--bcher-kva.example`, and `xn--bcher-kva.example` admits `di@bücher.example`;
+    - `IDN domain matches its punycode form` — `bücher.example` admits `ida@xn--bcher-kva.example`, and `xn--bcher-kva.example` admits `idb@bücher.example` (two addresses, so each is a sign-up);
     - `GitHub primary outside the allowlist fails closed` — a verified secondary on the list does not admit a primary that is not.
 - [ ] **Step 2:** Run `pnpm test --project worker -t "auth|linking|allowlist"` → FAIL.
 - [ ] **Step 3:** Implement. **Keep the callback to the measured shape** (decision 0005 condition): one D1 read and one batched write, and no per-sign-in JWKS fetch or other extra round trip. The only outbound requests are the provider's own: Google's token request; GitHub's token request, then `/user` and `/user/emails`.
 - [ ] **Step 4:** Run → PASS.
-- [ ] **Step 5:** Commit `feat(worker): Google and GitHub sign-in with Arctic and D1 sessions`.
+- [ ] **Step 5:** Commit `feat(worker): Google and GitHub sign-in with Arctic and D1 sessions` (the first version; fix round 1, `fix(worker): own OAuth code instead of Arctic; ASCII email normalisation`, replaced Arctic with `auth/providers.ts`).
 - [ ] **Step 6 (controller checkpoint, after Task 1.9 lands):** Delete the unused secret from staging: `wrangler secret delete BETTER_AUTH_SECRET --env staging`. Session tokens are hashed, not signed, so nothing needs it.
 - [ ] **Step 7: Real-provider check (controller checkpoint with the user, on staging, after Task 1.9 lands; decision 0005 condition).** The user signs in with Google ×3 and GitHub ×3, signing out in between. Read each callback's `cpuTime` from Task 1.9's Tail Worker, plus a **temporary** log line per request with an isolate id and its request number in that isolate, deployed by hand from a branch (`wrangler deploy --env staging`; CI deploys only `main`, so this never goes to `main`). Redeploy `main` after the check. Pass = every **warm** callback (not one of its isolate's first 3 requests) < 10 ms.
 - [ ] **Step 8 (controller checkpoint):** If any warm callback is ≥ 10 ms, **stop** and return to the user with decision 0005's levers: move the token exchange's user creation off the callback; accept rare cold overruns explicitly; or the Paid plan. The checkpoint, and so Gate 1, is not passed until the user rules; Tasks 1.5–1.12 go on meanwhile.
@@ -1112,7 +1119,7 @@ These limits are checked from Phase 1 on. Once a check exists, it blocks a merge
 | Snapshot paging | **Decided:** `SNAPSHOT_PAGE_SIZE = 250`, `CATCHUP_BATCH = 250`, `CATCHUP_MAX = 5_500` | Phase 1 | 0002 |
 | Write cost | **Decided:** schema merges, restricted FTS5 update trigger, `ROWS_WRITTEN_BUDGET`; planning value 5,000 edits a day | Phase 1 | 0003 |
 | Project split boundary | **Decided:** placement, G2, socket per host (S1), mirrors with `MIRROR_LEASE = 300 s` (user ruling 2026-12-12), Phase 1 rules (Global Constraints) | Phase 1 | 0004 |
-| Sign-in | **Decided: Arctic `3.7.0` for the OAuth clients, plus our own D1 users, accounts and sessions** (user ruling 2026-12-12; Better Auth failed the 10 ms CPU rule). Holds only if Task 1.4's real-provider check passes (every warm callback < 10 ms) | Phase 1 | 0005 |
+| Sign-in | **Decided: our own OAuth code for Google and GitHub (WebCrypto and `fetch`, no library), plus our own D1 users, accounts and sessions** (user rulings 2026-12-12: Better Auth failed the 10 ms CPU rule; Arctic, used by the spike, was deprecated upstream on 2026-07-29, so we make the same requests ourselves). Holds only if Task 1.4's real-provider check passes (every warm callback < 10 ms) | Phase 1 | 0005 |
 | Query parser | Peggy (plan default) or Chevrotain | Phase 3 | 0007 |
 
 **Licence: MIT** (decided 2026-12-09; `LICENSE` is the repo's first commit, copyright Habib Yahya). Consequence: no Gateweave Track code, CSS, copy or images may be copied, because Track is AGPL-3.0. Its layout is reproduced from our own spec only.
