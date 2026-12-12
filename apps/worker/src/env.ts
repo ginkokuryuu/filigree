@@ -12,4 +12,12 @@ export interface Env {
   OAUTH_KV: KVNamespace;
   METRICS: AnalyticsEngineDataset;
   ASSETS: Fetcher;
+  // OAuth apps (secrets). A provider is offered only when both its client ID and secret are set.
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  // Sign-up allowlist (vars), each comma-separated. Both unset or empty: sign-up is open.
+  ALLOWED_EMAIL_DOMAINS?: string;
+  ALLOWED_EMAILS?: string;
 }

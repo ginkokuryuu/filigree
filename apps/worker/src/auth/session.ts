@@ -1,0 +1,102 @@
+// D1 sessions (decision 0005). The cookie holds a random token; D1 stores only its SHA-256. A session lasts
+// 7 days from sign-in with no sliding renewal, so reading one never writes. Expired rows are deleted by the
+// daily cron (Task 4.2). No IP address or user agent is stored.
+import type { Context, MiddlewareHandler } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
+import type { Env } from "../env";
+
+export type SessionUser = { id: string; name: string | null; email: string; image: string | null };
+export type SessionVariables = { user: SessionUser; sessionExpiresAt: number };
+
+export const SESSION_COOKIE = "__Host-filigree_session";
+const SESSION_TTL_S = 7 * 24 * 60 * 60;
+// 32 random bytes, base64url without padding.
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+
+export const base64url = (bytes: Uint8Array): string =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/=+$/, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+
+const sha256 = async (s: string): Promise<string> =>
+  base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
+
+/** A new session for `userId`. The insert is returned unexecuted so the caller can batch it. */
+export async function createSession(
+  db: D1Database,
+  userId: string,
+  now: number,
+): Promise<{ statement: D1PreparedStatement; token: string; expiresAt: number }> {
+  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const expiresAt = now + SESSION_TTL_S * 1000;
+  const statement = db
+    .prepare("INSERT INTO session (id, token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(crypto.randomUUID(), await sha256(token), userId, expiresAt, now);
+  return { statement, token, expiresAt };
+}
+
+/** A verified user `userId` (email `<userId>@dev.invalid`, created if missing) with a new session. Used by the
+ *  test helper `signIn` and the dev-only session endpoint (Task 1.9); never reachable from sign-in. */
+export async function createDevSession(db: D1Database, userId: string): Promise<{ token: string }> {
+  const now = Date.now();
+  const { statement, token } = await createSession(db, userId, now);
+  await db.batch([
+    db
+      .prepare(
+        "INSERT INTO user (id, name, email, email_verified, image, created_at, updated_at) VALUES (?, ?, ?, 1, NULL, ?, ?) ON CONFLICT (id) DO NOTHING",
+      )
+      .bind(userId, userId, `${userId}@dev.invalid`, now, now),
+    statement,
+  ]);
+  return { token };
+}
+
+/** The session's user, from one query joining `session` and `user`; null when unknown or expired. */
+export async function validateSession(
+  db: D1Database,
+  token: string,
+): Promise<{ user: SessionUser; expiresAt: number } | null> {
+  if (!TOKEN_SHAPE.test(token)) return null;
+  const row = await db
+    .prepare(
+      "SELECT u.id, u.name, u.email, u.image, s.expires_at AS expiresAt FROM session s JOIN user u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
+    )
+    .bind(await sha256(token), Date.now())
+    .first<SessionUser & { expiresAt: number }>();
+  if (!row) return null;
+  return { user: { id: row.id, name: row.name, email: row.email, image: row.image }, expiresAt: row.expiresAt };
+}
+
+/** Deletes the session the token names, if any. */
+export async function deleteSession(db: D1Database, token: string): Promise<void> {
+  if (!TOKEN_SHAPE.test(token)) return;
+  await db.prepare("DELETE FROM session WHERE token_hash = ?").bind(await sha256(token)).run();
+}
+
+export function setSessionCookie(c: Context, token: string): void {
+  setCookie(c, SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: "Lax",
+    path: "/",
+    maxAge: SESSION_TTL_S,
+  });
+}
+
+export function clearSessionCookie(c: Context): void {
+  setCookie(c, SESSION_COOKIE, "", { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 0 });
+}
+
+export const sessionToken = (c: Context): string | undefined => getCookie(c, SESSION_COOKIE);
+
+/** 401 `{ error: "unauthenticated" }` unless the request carries a valid session; sets `user` and
+ *  `sessionExpiresAt` otherwise. */
+export const requireSession: MiddlewareHandler<{ Bindings: Env; Variables: SessionVariables }> = async (c, next) => {
+  const token = sessionToken(c);
+  const session = token ? await validateSession(c.env.DB, token) : null;
+  if (!session) return c.json({ error: "unauthenticated" }, 401);
+  c.set("user", session.user);
+  c.set("sessionExpiresAt", session.expiresAt);
+  await next();
+};

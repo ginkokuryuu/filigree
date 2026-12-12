@@ -16,7 +16,17 @@ export default defineConfig({
       const migrations = await readD1Migrations(path.join(root, "migrations"));
       return {
         wrangler: { configPath: path.join(root, "wrangler.jsonc") },
-        miniflare: { bindings: { TEST_MIGRATIONS: migrations } },
+        miniflare: {
+          bindings: {
+            TEST_MIGRATIONS: migrations,
+            // Fake OAuth app credentials: the providers are mocked (test/oauth-mock.ts), so these only need
+            // to be present. Never put real secrets here.
+            GOOGLE_CLIENT_ID: "test-google-client-id",
+            GOOGLE_CLIENT_SECRET: "test-google-client-secret",
+            GITHUB_CLIENT_ID: "test-github-client-id",
+            GITHUB_CLIENT_SECRET: "test-github-client-secret",
+          },
+        },
       };
     }),
   ],
