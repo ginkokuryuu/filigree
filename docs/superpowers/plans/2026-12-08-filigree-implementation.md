@@ -359,53 +359,65 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 **Interfaces:**
 - Consumes: the 1.3 tables. The callback and `validateSession` use `env.DB` prepared statements directly, as measured; Drizzle is not on these paths.
 - Produces:
-  - `auth/oauth.ts`: Arctic clients built from env, one per provider whose secrets are set (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`). Pin `arctic` `3.7.0`, the newest release older than the repo's `minimumReleaseAge: 1440` (checked 2026-12-12). Redirect URI `<request origin>/api/auth/callback/<provider>`. Google: scopes `openid email profile`, with PKCE. GitHub: scope `user:email`.
+  - `Env` gets `GOOGLE_CLIENT_ID?`, `GOOGLE_CLIENT_SECRET?`, `GITHUB_CLIENT_ID?`, `GITHUB_CLIENT_SECRET?`, `ALLOWED_EMAIL_DOMAINS?` and `ALLOWED_EMAILS?`, all `string`.
+  - `auth/oauth.ts`: Arctic clients built from env, one per provider whose secrets are set. Pin `arctic` `3.7.0`, the newest release older than the repo's `minimumReleaseAge: 1440` (checked 2026-12-12). Redirect URI `<request origin>/api/auth/callback/<provider>`. Google: scopes `openid email profile`, with PKCE. GitHub: scope `user:email`.
   - **`prompt=select_account` on both providers' authorization URLs.** Without it, someone who signs out of Filigree on a shared machine and clicks "Sign in with GitHub" is signed straight back in to the previous GitHub account.
-  - `GET /api/auth/:provider` (start): a new state, plus a PKCE verifier for Google, in a short-lived HttpOnly cookie (`Secure`, `SameSite=Lax`, 10 minutes), then 302 to the provider. Unknown or unconfigured provider → 404. Register `/api/auth/providers` before this route.
-  - `GET /api/auth/callback/:provider`, in this order:
-    1. the cookie's state must equal the query's `state`, else `state_mismatch`;
+  - **Provider routes are constrained** to `:provider{google|github}`, so `/api/auth/providers` and `/api/auth/sign-out` never match them, whatever the registration order. A known but unconfigured provider → 404.
+  - `GET /api/auth/:provider{google|github}` (start): a new state, plus a PKCE verifier for Google, in the cookie `__Host-filigree_oauth` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, 10 minutes) holding the provider, the state and the verifier; then 302 to the provider.
+  - `GET /api/auth/callback/:provider{google|github}`, in this order:
+    1. **state check**: the cookie and the query's `state` must both be present and non-empty, the states must be equal, and the cookie's provider must equal `:provider`; otherwise `state_mismatch`;
     2. Arctic's code exchange;
-    3. the identity. Google: the id_token from the token response, read with Arctic's `decodeIdToken`. It came straight from Google's token endpoint over TLS, so **no JWKS fetch**. GitHub: `/user` and `/user/emails` fetched in parallel; use the primary email and its `verified` flag;
+    3. the identity:
+       - **Google**: the id_token from the token response, read with Arctic's `decodeIdToken`. It came straight from Google's token endpoint over TLS, so **no JWKS fetch** and no signature check (OIDC Core 3.1.3.7, step 6). Still check, with no network call, that `iss` is `https://accounts.google.com` or `accounts.google.com`, `aud` equals `GOOGLE_CLIENT_ID`, and `exp` is in the future; otherwise `invalid_id_token`.
+       - **GitHub**: `/user` and `/user/emails` fetched in parallel. Use the **primary** email and its `verified` flag only, with no fallback to another address. With no primary, or an unverified one, the identity's email counts as unverified, so rule 3 gives `email_not_verified` (rule 1 still signs an existing account in). The allowlist also sees only the primary: a primary outside the list fails closed, even if another verified address is on it.
     4. **one D1 read**: one statement that finds the account by `(provider_id, account_id)` or the user by email. When the state cookie carries an invite token (Task 2.2), the invite lookup joins it as a second SELECT in one `DB.batch`, so it is still one read;
     5. the linking rule (below);
-    6. **one `DB.batch` write**: the account and the user when new, plus the session;
-    7. clear the state cookie, set the session cookie, 302 to `/`.
+    6. **one `DB.batch` write**: the account and the user when new, plus the session (Task 2.2 adds the invite's sign-up count);
+    7. set the session cookie and 302 to `/` (Task 2.2: to the invite page).
+
+    **The state cookie is cleared on every outcome**, success and every error.
+  - **Email normalisation.** Emails are trimmed and lowercased before the lookup, before they are stored and before the allowlist check. The domain is the part after `lastIndexOf("@")`. For the allowlist, domains on both sides (the email's and each `ALLOWED_EMAIL_DOMAINS` entry, and the domain part of each `ALLOWED_EMAILS` entry) are normalised to their ASCII form with `new URL("http://" + domain).hostname`, so an IDN matches its punycode form.
   - **The linking rule:**
     1. an existing `(provider, account_id)` signs in;
     2. a user with the same email gets the new account only when **both** the provider and the local row say the email is verified; otherwise `account_not_linked`;
     3. a new user is created **only** when the provider says the email is verified; otherwise `email_not_verified`. This stops an unverified GitHub email from claiming an address first and locking its owner out. When a sign-up allowlist is set (below), the verified email must also be on it; otherwise `signup_not_allowed`.
-  - **Sign-up allowlist** (user ruling 2026-12-12). Two optional Worker vars, `ALLOWED_EMAIL_DOMAINS` and `ALLOWED_EMAILS`, each comma-separated; entries are trimmed and compared case-insensitively, and empty entries are ignored. `Env` gets `ALLOWED_EMAIL_DOMAINS?: string` and `ALLOWED_EMAILS?: string`.
+  - **Sign-up allowlist** (user ruling 2026-12-12). Two optional Worker vars, `ALLOWED_EMAIL_DOMAINS` and `ALLOWED_EMAILS`, each comma-separated; entries are trimmed and compared case-insensitively, and empty entries are ignored.
     - Both unset or empty → sign-up is open.
-    - Otherwise a new user is admitted when the provider-verified email is in `ALLOWED_EMAILS`, or the part after its "@" equals an entry of `ALLOWED_EMAIL_DOMAINS` exactly (a subdomain matches only if it is listed itself).
+    - Otherwise a new user is admitted when the provider-verified email is in `ALLOWED_EMAILS`, or its domain equals an entry of `ALLOWED_EMAIL_DOMAINS` exactly (a subdomain matches only if it is listed itself).
     - Checked **only at rule 3**, when a new user would be created. Rules 1 and 2 (signing in as an existing user, linking a new provider to one) are never blocked.
     - `signUpAllowed(env, email): boolean` in `auth/oauth.ts`. Task 2.2 adds a valid invite as a bypass.
-  - **Errors** (`state_mismatch`, `account_not_linked`, `email_not_verified`, `signup_not_allowed`) get a small friendly HTML page, not a bare code: status 400, the code, and a link back to sign-in.
+  - **Errors** (`state_mismatch`, `invalid_id_token`, `account_not_linked`, `email_not_verified`, `signup_not_allowed`) get a small friendly HTML page, not a bare code: status 400, a link back to sign-in, and the code in a `data-error` attribute on the page's root element (tests read it from there).
     - For `account_not_linked` and `email_not_verified` the page says "Verify your primary email on GitHub, or sign in with Google." (Under rule 3 every local row is verified, so both codes come from an unverified provider email.)
     - For `signup_not_allowed` it says "Sign-up on this Filigree is limited. Ask a workspace admin for an invite link." It never shows the allowlist.
   - `auth/session.ts`:
-    - `createSession(db: D1Database, userId: string, now: number): Promise<{ statement: D1PreparedStatement; token: string; expiresAt: number }>`. The token is 32 random bytes, base64url. The statement inserts only its SHA-256, as `token_hash`, and goes into the callback's batch. A session expires 7 days after sign-in, with no sliding renewal, so reading a session never writes.
+    - `createSession(db: D1Database, userId: string, now: number): Promise<{ statement: D1PreparedStatement; token: string; expiresAt: number }>`. The token is 32 random bytes, base64url. The statement inserts only its SHA-256, as `token_hash`, and goes into the callback's batch. A session expires 7 days after sign-in, with no sliding renewal, so reading a session never writes. Expired rows are deleted by Task 4.2's daily cron.
     - `validateSession(db: D1Database, token: string): Promise<{ user: SessionUser; expiresAt: number } | null>`: one query joining `session` and `user` on `token_hash`, unexpired rows only.
     - Hono middleware `requireSession: MiddlewareHandler<{ Bindings: Env; Variables: { user: SessionUser; sessionExpiresAt: number } }>` → 401 JSON `{ error: "unauthenticated" }` without a valid session.
-    - The session cookie is `HttpOnly`, `Secure`, `SameSite=Lax`. **No IP address or user agent is stored** on sessions.
+    - The session cookie is `__Host-filigree_session`: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, `Max-Age` 7 days. **No IP address or user agent is stored** on sessions.
+  - **CSRF:** `hono/csrf` (default options: the request's own origin only) on `/api/*`, so a non-GET request from a foreign `Origin` → 403.
   - `POST /api/auth/sign-out` → deletes the caller's session row, clears the cookie, 200 `{ ok: true }`.
   - `GET /api/auth/providers` → `{ providers: ("google" | "github")[] }` (the sign-in page shows whichever are set up).
   - `GET /api/me` → `{ user: { id, name, email, image }, workspaces: { id, name, slug }[] }`.
   - Test helper `signIn(userId)` in `test/helpers.ts`: inserts a verified user (`email_verified = 1`) and a session row (hashed token) and returns the cookie.
 
-- [ ] **Step 1: Write the failing tests.** Google and GitHub are mocked by replacing `globalThis.fetch` in the test isolate (`oauth-mock.ts`), so Arctic's code exchange and GitHub's `/user` and `/user/emails` calls run unchanged; only the network answers are fake.
+- [ ] **Step 1: Write the failing tests.** Google and GitHub are mocked by replacing `globalThis.fetch` in the test isolate (`oauth-mock.ts`), so Arctic's code exchange and GitHub's `/user` and `/user/emails` calls run unchanged; only the network answers are fake. `oauth-mock.ts` is adapted to our routes: `oauthSignIn` starts at `GET /api/auth/:provider`, and reads a refusal's code from the error page's `data-error` attribute (the spike read it from a redirect).
   - In `auth.test.ts`, `describe("auth")`:
     - `GET /api/me` without cookie → 401; with `signIn()` cookie → 200 and `workspaces: []`; expired session row → 401;
     - `/api/auth/providers` lists only providers whose secrets exist in the test env;
     - `sign-out deletes the session row` — then `GET /api/me` with the same cookie → 401;
+    - `sign-out with foreign Origin → 403` — and the session row stays;
     - `session stores only the token's hash` — no `session` column holds the cookie value;
-    - `authorization URL asks for the account picker` — `GET /api/auth/google` and `GET /api/auth/github` each → 302 whose `Location` has `prompt=select_account`, plus an HttpOnly state cookie;
-    - `callback with a mismatched state is refused` — `state_mismatch`, no session row;
+    - `authorization URL asks for the account picker` — `GET /api/auth/google` and `GET /api/auth/github` each → 302 whose `Location` has `prompt=select_account`, plus the HttpOnly `__Host-filigree_oauth` cookie;
+    - `callback with a mismatched state is refused` — four cases: states differ, no state cookie, no `state` in the query, and a cookie made for the other provider. Each → `state_mismatch`, no session row, and the state cookie is cleared;
+    - `Google id_token with a wrong iss, aud or exp is refused` — `invalid_id_token`, no session row;
     - `callback does one D1 read and one batched write` — with a `DB` wrapper that counts calls, a returning user, a new user and a new link each make 1 read (one `first`/`all`, or one `batch` of SELECTs only) and 1 write `batch`. Task 2.2 adds the invite case.
   - In `linking.test.ts`, ported from `spikes/auth/test/linking.test.ts`, `describe("linking")`:
     - `Google then GitHub with the same verified email link to one user` — one user, accounts `github, google`; both sessions resolve to that user;
     - `GitHub then Google with the same verified email link to one user`;
+    - `email case does not split a user` — Google with `Ann@Example.COM`, then GitHub with ` ann@example.com ` → one user, stored as `ann@example.com`;
     - `unverified GitHub email does not link to an existing Google user` — `account_not_linked`, no session, no new user, and the user keeps only `google`;
-    - `unverified GitHub email with a new address creates no user` — `email_not_verified`, the friendly page, no `user` row.
+    - `unverified GitHub email with a new address creates no user` — `email_not_verified`, the friendly page, no `user` row;
+    - `GitHub uses only the primary email` — no primary, or an unverified primary next to a verified secondary → `email_not_verified`, no `user` row.
   - CVE-2026-53516 (GHSA-g38m-r43w-p2q7), in the same file:
     - `verified Google sign-in does not link onto an unverified local user` — the advisory's setup. Insert a `user` row with `email_verified = 0` directly (our code never creates one). Then the victim's verified Google sign-in → `account_not_linked`; no `google` account on that row, and `email_verified` stays 0;
     - `an unverified GitHub email cannot claim an address; the owner then signs in with Google` — the attacker's GitHub sign-in gets `email_not_verified` and no row; the owner's Google sign-in creates the user; a later verified GitHub sign-in links to it.
@@ -415,7 +427,9 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
     - `allowlist refuses a new user outside the list` — `signup_not_allowed`, the friendly page, no `user` row, and the page does not contain the listed domains or emails;
     - `allowlist admits a listed domain and a listed email` — `ALLOWED_EMAIL_DOMAINS=" Example.com ,"` admits `ann@example.com`; `ALLOWED_EMAILS` admits `bo@other.org`;
     - `allowlist never blocks an existing user or linking` — a user created before the allowlist was set signs in again, and links a new provider with the same verified email, while their email is outside the list;
-    - `subdomain does not match unless listed` — `example.com` refuses `cy@eu.example.com`; listing `eu.example.com` admits it.
+    - `subdomain does not match unless listed` — `example.com` refuses `cy@eu.example.com`; listing `eu.example.com` admits it;
+    - `IDN domain matches its punycode form` — `bücher.example` admits `di@xn--bcher-kva.example`, and `xn--bcher-kva.example` admits `di@bücher.example`;
+    - `GitHub primary outside the allowlist fails closed` — a verified secondary on the list does not admit a primary that is not.
 - [ ] **Step 2:** Run `pnpm test --project worker -t "auth|linking|allowlist"` → FAIL.
 - [ ] **Step 3:** Implement. **Keep the callback to the measured shape** (decision 0005 condition): one D1 read and one batched write, and no per-sign-in JWKS fetch or other extra round trip. The only outbound requests are the provider's own: Google's token request; GitHub's token request, then `/user` and `/user/emails`.
 - [ ] **Step 4:** Run → PASS.
@@ -544,9 +558,10 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
   - **The Worker passes the object's `Response` through:** the object serialises the page and the route returns `stub.fetch(…)`'s `Response` (not RPC plus `JSON.stringify` in the Worker, which roughly doubles the work), so most of the Worker's 10 ms stays free for `requireSession` and routing.
   - **Dev-endpoint guard**, a Hono middleware on `/api/dev/*` in `routes/dev.ts`. Every `/api/dev/*` route sits behind it (this task's seed, Task 1.9's session, and any later one). Dev routes write data or mint sessions, so they are **off unless explicitly enabled**:
     - enabled only when the secret `DEV_ENDPOINTS_KEY` is set and non-empty, **and** `ENVIRONMENT !== "production"`. `ENVIRONMENT` alone is not enough: the default `wrangler.jsonc` sets it to `"development"`, which is what a self-hosted deploy gets;
-    - every request must carry `x-filigree-dev-key` equal to `DEV_ENDPOINTS_KEY` (constant-time compare);
+    - every request must carry `x-filigree-dev-key` equal to `DEV_ENDPOINTS_KEY`. Compare in constant time: hash both values with SHA-256, then `crypto.subtle.timingSafeEqual` on the digests (it needs equal lengths, and the raw header may differ in length);
     - otherwise → 404, the same as an unknown route, whichever check failed;
-    - `DEV_ENDPOINTS_KEY` is never in `wrangler.jsonc`. Staging gets it with `wrangler secret put DEV_ENDPOINTS_KEY --env staging`, and CI reads it from the repo secret `DEV_ENDPOINTS_KEY` for its seed call and load script (1.9). Local `wrangler dev` and the e2e run (1.12) set it in `apps/worker/.dev.vars` (git-ignored). The setup guide (4.7) never mentions it. `Env` gets `DEV_ENDPOINTS_KEY?: string`.
+    - `DEV_ENDPOINTS_KEY` is never in `wrangler.jsonc`. Staging gets it with `wrangler secret put DEV_ENDPOINTS_KEY --env staging`, and CI's `deploy-staging` job reads it from the repo secret `DEV_ENDPOINTS_KEY` for its seed call and load script (1.9). Local `wrangler dev` sets it in `apps/worker/.dev.vars` (git-ignored). The e2e run, locally and in CI's `check` job, needs no secret: Playwright passes a random key per run (1.12). The setup guide (4.7) never mentions it.
+  - `Env` gets `ENVIRONMENT: string` and `DEV_ENDPOINTS_KEY?: string`.
   - `POST /api/dev/seed` `{ preset: "large" }`, behind the dev-endpoint guard; loads seed data into a workspace in batches of 100 issues (measured at most 5 ms object CPU and 600 rows written per batch, decision 0002).
   - Helper `createWorkspace(owner)` in `test/helpers.ts`.
 
@@ -629,18 +644,24 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 **Files:**
 - Create: `apps/web/src/routes/{sign-in.tsx,workspaces.tsx,issues.tsx,issue.$key.tsx}`, `apps/web/src/components/issues/{issue-row.tsx,create-issue-dialog.tsx}`, `apps/web/src/components/shell/{app-shell.tsx,sidebar.tsx,page-header.tsx,sync-status.tsx}`, `apps/web/src/components/ui/*` (added with the shadcn CLI: button, dialog, dropdown-menu, popover, input, textarea, avatar, sonner)
 - Layout: app shell and sidebar per §1 (Projects section, sync status in the footer, showing first-load progress from `SyncClient.loadProgress`; Inbox/Views rows hidden until their phases), page header per §2 without Filter/Display, a plain non-virtualized list with the §3 row anatomy, the issue page per §5 with title, description and the properties panel (Status, Assignee only), sign-in and create-workspace per §7. Starter visuals per §8.
-- Test: `apps/web/e2e/{sync.spec.ts,rollback.spec.ts}`, helper `apps/web/e2e/fixtures.ts` (signs two users in through `POST /api/dev/session` from Task 1.9, behind Task 1.8's dev-endpoint guard: 404 unless `DEV_ENDPOINTS_KEY` is set and sent in `x-filigree-dev-key`)
+- Modify: `apps/worker/src/routes/dev.ts` (adds `GET /api/dev/sync-log`), `apps/web/playwright.config.ts` (the dev key, below)
+- Test: `apps/web/e2e/{sync.spec.ts,rollback.spec.ts}`, helper `apps/web/e2e/fixtures.ts` (signs two users in through `POST /api/dev/session` from Task 1.9, behind Task 1.8's dev-endpoint guard: 404 unless `DEV_ENDPOINTS_KEY` is set and sent in `x-filigree-dev-key`); `apps/worker/test/dev.test.ts` (1.8)
+- **Dev key for e2e:** `playwright.config.ts` sets `process.env.DEV_ENDPOINTS_KEY` to a random value per run (32 random bytes, hex) when it is not already set, and its `webServer` command appends `--var DEV_ENDPOINTS_KEY:<key>` to `wrangler dev --port 8787`, with the key interpolated in the config (not by the shell, so it works on Windows too). `fixtures.ts` reads the same key from `process.env.DEV_ENDPOINTS_KEY` and sends it as `x-filigree-dev-key`. CI's `check` job (Task 0.4 Step 1) runs `pnpm e2e` as before and needs no secret.
 
 **Interfaces:**
 - Consumes: `SyncClient`, `WorkspaceStore`, `/api/auth/providers`, `/api/me`, `POST /api/workspaces`.
 - Produces: routes `/sign-in`, `/` (workspace list / create), `/w/:slug/issues`, `/w/:slug/issue/:key`. Every route renders from the store only; route components are bundled (no lazy routes).
+- Produces: `GET /api/dev/sync-log?workspaceId=<id>&txId=<id>` → `{ changes: { syncId, entity, entityId, action }[] }`, the `sync_log` rows of one transaction, behind Task 1.8's dev-endpoint guard.
 
-- [ ] **Step 1: Write the failing e2e tests:**
+- [ ] **Step 1: Write the failing tests:**
+  - `dev sync-log is 404 unless enabled` (in `dev.test.ts`) — the same cases as `dev seed is 404 unless enabled`.
+
+  Then the failing e2e tests:
   - `two browsers see each other's edits` — contexts A and B on the same workspace; A creates "Fix login", B sees it within 1 s; B edits the title, A sees it within 1 s.
   - `dropped connection catches up` — `contextB.setOffline(true)`; A makes 3 edits; `setOffline(false)` → B shows all 3 within 3 s.
-  - `edit made offline is sent once on reconnect` — B offline edits a title, reconnects; server `sync_log` (read through a `/api/dev/*` endpoint, behind Task 1.8's dev-endpoint guard) has exactly one change for that tx.
+  - `edit made offline is sent once on reconnect` — B offline edits a title, reconnects; server `sync_log` (read through `GET /api/dev/sync-log`) has exactly one change for that tx.
   - `rejected transaction rolls back the local change` — viewer edits a title → title reverts and a toast shows "You don't have permission".
-- [ ] **Step 2:** Run `pnpm e2e` → FAIL.
+- [ ] **Step 2:** Run `pnpm test --project worker -t "dev sync-log"` and `pnpm e2e` → FAIL.
 - [ ] **Step 3:** Implement the screens (sign-in shows a button per provider from `/api/auth/providers`).
 - [ ] **Step 4:** Run `pnpm e2e` → PASS. **Gate 1 check** on staging with two real browsers.
 - [ ] **Step 5:** Commit `feat(web): minimal tracker screens; gate 1 sync e2e`.
@@ -686,22 +707,25 @@ Turn the sync slice into a tracker your own team can use every day, with every p
 
 ### Task 2.2: Members, roles and invite links
 
-**Files:** Create `apps/worker/src/routes/invites.ts`; Modify D1 schema (`invites(id, workspace_id, token_hash, role, created_by, expires_at, used_count, max_uses)`), `apply.ts` (ops `member.setRole`, `member.remove`, `project.create`, `project.update`, `project.setMembers`), `auth/oauth.ts` (invite bypass). Test: `apps/worker/test/invites.test.ts`, `apps/web/e2e/invite.spec.ts`.
+**Files:** Create `apps/worker/src/routes/invites.ts`, `apps/web/src/routes/invite.$token.tsx` (the invite page: signed out, it shows a sign-in button per provider that starts at `GET /api/auth/:provider?invite=<token>`; signed in, it accepts); Modify D1 schema (`invites(id, workspace_id, token_hash, role, created_by, expires_at, used_count, max_uses, signups INTEGER NOT NULL DEFAULT 0, CHECK (max_uses IS NULL OR signups <= max_uses))`), `apply.ts` (ops `member.setRole`, `member.remove`, `project.create`, `project.update`, `project.setMembers`), `auth/oauth.ts` (invite bypass). Test: `apps/worker/test/invites.test.ts`, `apps/web/e2e/invite.spec.ts`.
 
 **Interfaces:**
-- Produces: `POST /api/w/:id/invites` `{ role: Exclude<Role,"owner">; maxUses?: number }` → `{ url }` (token: 32 random bytes base64url, stored as SHA-256 hash; expires in 7 days). `POST /api/invites/:token/accept` (signed in) → adds `member` in the object **first**, then the D1 membership (retry-safe: both idempotent). `member.remove` deletes the D1 membership row **before** the object commits the removal — the reverse of an invite's order — so removal fails closed at the Worker for new connections (decision 0004).
+- Produces: `POST /api/w/:id/invites` `{ role: Exclude<Role,"owner">; maxUses?: number }` → `{ url }`: `<origin>/invite/<token>`. The token is 32 random bytes, base64url without padding (always 43 characters of `[A-Za-z0-9_-]`), stored as its SHA-256 hash; it expires in 7 days. No `maxUses` means no limit (`max_uses` null). `POST /api/invites/:token/accept` (signed in) → adds `member` in the object **first**, then the D1 membership (retry-safe: both idempotent). `member.remove` deletes the D1 membership row **before** the object commits the removal — the reverse of an invite's order — so removal fails closed at the Worker for new connections (decision 0004).
 - `member.*` and `project.*` ops are workspace scope. Every op that writes `members`, `projects` or `project_members` calls `onMirrorChanged` (rule 6), which runs `refreshVisibility` (1.7): adding a member (invite accept), `member.remove`, `member.setRole` (upgrades as well as downgrades), `project.create` (which also inserts the project's `counters` row and `workflow_states`), `project.update` and `project.setMembers`, including visibility changes. After a split (4.3) the same hook pushes to the hosts before the `ack`.
 - The new-member gap (open question at Task 1.7) affects invite accept and `project.setMembers`; settle it before 1.7.
 - **Invite bypass of the sign-up allowlist** (user ruling 2026-12-12; the allowlist is Task 1.4's):
-  - Opening an invite link while signed out starts sign-in with the invite token: `GET /api/auth/:provider?invite=<token>` stores it in the short-lived state cookie next to the state and PKCE verifier.
+  - Opening an invite link while signed out starts sign-in with the invite token: `GET /api/auth/:provider?invite=<token>` stores it in the short-lived state cookie next to the state and PKCE verifier. **The start route accepts `invite` only if it matches `^[A-Za-z0-9_-]{43}$`** (the token encoding above); anything else is ignored, and sign-in goes on without an invite.
   - In the callback, the invite lookup (`invites` by `token_hash`) is a second SELECT in the same `DB.batch` as the account/user lookup, so the callback stays at one D1 read and one batched write (decision 0005).
-  - At rule 3 only, a new user whose verified email is outside the allowlist is admitted if that invite is valid: not expired, and `used_count < max_uses` (no limit when `max_uses` is null). Rule 3's verified-email check still comes first. The callback does not consume a use.
-  - After sign-in the callback redirects back to the invite link, and accepting it (`POST /api/invites/:token/accept`) consumes a use, as above.
+  - At rule 3 only, a new user whose verified email is outside the allowlist is admitted if that invite is valid: not expired and, when `max_uses` is set, both `used_count` and `signups` below it. Rule 3's verified-email check still comes first.
+  - **A bypass sign-up is counted.** When the invite is what admits the user, the callback's existing write batch also runs `UPDATE invites SET signups = signups + 1 WHERE id = ?`. If the `CHECK` fails (the last sign-up slot was taken in the meantime), D1 rolls the whole batch back, so no user or session is created, and the request gets `signup_not_allowed`. Without this, a leaked invite would admit any number of sign-ups until it expires.
+  - **Redirect.** When the invite row was found, the callback redirects to `/invite/${token}`, built on the server from the validated token; otherwise to `/`. It never redirects to a URL taken from the query or the cookie. Accepting the invite (`POST /api/invites/:token/accept`) then consumes a use, as above.
 - [ ] Tests: `accepting an invite adds the member with its role`; `expired or used-up invite → 410`; `member cannot create invites (403)`; `the last owner cannot be removed or downgraded`; `removed member's socket closes 4403`.
 - [ ] Tests, invite bypass (allowlist set, provider mocked as in 1.4):
   - `invite link lets an outsider sign up past the allowlist` — an email outside the list with a valid invite gets a user and a session, and lands on the invite link;
   - `expired or used-up invite does not bypass the allowlist` — `signup_not_allowed`, no `user` row;
   - `a bypass sign-up still requires a verified email` — an unverified GitHub email with a valid invite → `email_not_verified`, no `user` row;
+  - `a single-use invite admits only one bypass sign-up` — with `max_uses = 1`, the first outsider signs up and `signups` becomes 1; a second outsider with the same invite → `signup_not_allowed`, no `user` row. And for two sign-ups whose reads both ran first: a batch with the `signups` update past `max_uses` fails the `CHECK` and leaves no `user` or `session` row;
+  - `a malformed invite parameter is ignored` — `invite=https://evil.example`, `invite=../x` and a 42-character token: no invite in the state cookie, and a listed user's callback redirects to `/`;
   - Task 1.4's `callback does one D1 read and one batched write` gains the invite case: a sign-up with an invite makes 1 read (one `batch` of SELECTs) and 1 write `batch`.
 - [ ] Implement → pass → commit `feat: members, roles and invite links`.
 
@@ -917,13 +941,13 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `apps/worker/src/jobs/housekeeping.ts`; `wrangler.jsonc` `triggers.crons: ["17 3 * * *"]`. Test: `apps/worker/test/housekeeping.test.ts`.
 
-**Interfaces:** `scheduled()` lists workspaces from D1 and, for each, calls `housekeep({ now })` on every object through `forEachHost` (each object prunes its own log): prune `sync_log` and `applied_tx` older than 30 days in batches that fit 10 ms each, set `meta.pruned_floor` to the smallest remaining `sync_id`; purge trash older than 30 days; prune read notifications (they grow forever in the workspace object). **SLA checks** named in the spec need an SLA feature no phase defines; they are left out until one is specified.
+**Interfaces:** `scheduled()` lists workspaces from D1 and, for each, calls `housekeep({ now })` on every object through `forEachHost` (each object prunes its own log): prune `sync_log` and `applied_tx` older than 30 days in batches that fit 10 ms each, set `meta.pruned_floor` to the smallest remaining `sync_id`; purge trash older than 30 days; prune read notifications (they grow forever in the workspace object). Once per run, before the workspaces, delete expired sign-in sessions from D1 (`DELETE FROM session WHERE expires_at < ?`, in batches that fit 10 ms; Task 1.4 never deletes them on read). **SLA checks** named in the spec need an SLA feature no phase defines; they are left out until one is specified.
 - **Never delete the newest `sync_log` row** (decision 0003), e.g. `… WHERE created_at < ? AND sync_id < (SELECT max(sync_id) FROM sync_log)`. `sync_log` has no `AUTOINCREMENT`, so emptying the log would restart `sync_id` at 1 and clients would sit "ahead" of the server and miss changes without any error.
 - **Prune `applied_tx` in `tx_id` order** (UUIDv7, so the oldest rows come first and each batch can stop early).
 - **Never prune the workspace `sync_log` below an active split's copy position** (Task 4.3).
 - **The trash purge is a hard delete that logs its deletes** (rule 9). Cost: 1 row per purged issue plus 1 for the FTS delete trigger, plus 1 per comment and `activity` row deleted with it, plus 1 `sync_log` row per purged issue.
 - **Prune load:** at steady state the prune deletes about as many rows as the edits of 30 days earlier wrote to `sync_log` and `applied_tx`, about 2.2 rows per edit, 1 row per deleted row (decision 0003 already charges this per edit).
-- [ ] Tests: `prune moves pruned_floor`; `a client below the floor gets resnapshot` (re-runs 1.7's case after a real prune); `prune of 100k rows spans several batches`; `sync_id keeps increasing after a prune that would empty the log`.
+- [ ] Tests: `expired sessions are deleted` (an expired and a live `session` row; after `scheduled()` only the live one remains); `prune moves pruned_floor`; `a client below the floor gets resnapshot` (re-runs 1.7's case after a real prune); `prune of 100k rows spans several batches`; `sync_id keeps increasing after a prune that would empty the log`.
 - [ ] Implement → pass → commit `feat: daily housekeeping on one cron trigger`.
 
 ### Task 4.3: Split a large workspace by project
@@ -972,9 +996,9 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 ### Task 4.7: Deploy to Cloudflare button and setup guide
 
-**Files:** Create `README.md` (button + quick start), `docs/self-hosting.md`; Modify `wrangler.jsonc` (no account-specific IDs; resources auto-provisioned).
+**Files:** Create `README.md` (button + quick start), `docs/self-hosting.md`; Modify `wrangler.jsonc` (no account-specific IDs; resources auto-provisioned; `"keep_vars": true`, so a deploy keeps the vars a deployer set in the dashboard instead of wiping them).
 
-- [ ] `docs/self-hosting.md` covers: the Deploy to Cloudflare button; Google OAuth client with basic scopes only (`openid email profile`, so publishing needs no Google verification); the consent screen can be published **In production** only with an app home page and a privacy-policy URL on an authorized domain (Branding page), and the guide says (decision 0005): "Publishing status does not restrict sign-in: with only `openid email profile`, Google lets any account sign in, test user or not (Google: *Manage App Audience*). For these scopes Testing mode has none of its usual limits (same page: no test-user list, no warning, no 7-day expiry), so it is fine to stay in it. Who can see what is controlled by Filigree workspace membership: anyone can create an account and an empty workspace of their own, but sees nothing else without an invitation." — the guide covers both modes; GitHub OAuth App with the deployment's callback URL and `user:email` scope; **restricting sign-up (optional)**: set `ALLOWED_EMAIL_DOMAINS` and/or `ALLOWED_EMAILS` in `wrangler.jsonc` `vars`, comma-separated (e.g. `"example.com, example.org"`; a subdomain must be listed itself); unset means anyone with a Google or GitHub account can sign up; existing users always sign in, and a valid invite link lets its holder sign up from outside the list; **enable Analytics Engine** once before the first deploy (Cloudflare dashboard → *Workers & Pages* → *Analytics Engine*, i.e. `https://dash.cloudflare.com/<account-id>/workers/analytics-engine`; opening the page switches it on; free, no card; do not create a dataset by hand, the Worker creates its own; without this the first deploy fails with error 10089 "You need to enable Analytics Engine"); `wrangler secret put` for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (no session secret: session tokens are hashed, not signed); **optional R2 for attachments** (needs a payment method on file, no hard spending cap, free tier 10 GB and 1M/10M operations a month; steps: subscribe in the dashboard, `wrangler r2 bucket create`, add the `r2_buckets` binding, `wrangler secret put R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`, redeploy; without it everything except attachments and uploaded avatars works); upgrading = deploying a newer release; **running on the Paid plan** (set `PLAN = "paid"` in `wrangler.jsonc` vars; what changes: larger workspaces before a split, higher daily limits; nothing else to configure; not tested by this project on a Paid account).
+- [ ] `docs/self-hosting.md` covers: the Deploy to Cloudflare button; Google OAuth client with basic scopes only (`openid email profile`, so publishing needs no Google verification); the consent screen can be published **In production** only with an app home page and a privacy-policy URL on an authorized domain (Branding page), and the guide says (decision 0005): "Publishing status does not restrict sign-in: with only `openid email profile`, Google lets any account sign in, test user or not (Google: *Manage App Audience*). For these scopes Testing mode has none of its usual limits (same page: no test-user list, no warning, no 7-day expiry), so it is fine to stay in it. Who can see what is controlled by Filigree workspace membership: anyone can create an account and an empty workspace of their own, but sees nothing else without an invitation." — the guide covers both modes; GitHub OAuth App with the deployment's callback URL and `user:email` scope; **restricting sign-up (optional)**: set `ALLOWED_EMAIL_DOMAINS` and/or `ALLOWED_EMAILS` as dashboard variables (*Settings* → *Variables and Secrets*) or with `wrangler secret put`, not in `wrangler.jsonc`, so they survive upgrades (`keep_vars`); comma-separated (e.g. `example.com, example.org`; a subdomain must be listed itself); unset means anyone with a Google or GitHub account can sign up; existing users always sign in; for GitHub only the account's **primary** email counts, and it must be verified; a valid invite link lets its holder sign up from outside the list, and **an invite with no use limit works as an open sign-up link until it expires** (set a limit when the list matters); **enable Analytics Engine** once before the first deploy (Cloudflare dashboard → *Workers & Pages* → *Analytics Engine*, i.e. `https://dash.cloudflare.com/<account-id>/workers/analytics-engine`; opening the page switches it on; free, no card; do not create a dataset by hand, the Worker creates its own; without this the first deploy fails with error 10089 "You need to enable Analytics Engine"); `wrangler secret put` for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (no session secret: session tokens are hashed, not signed); **optional R2 for attachments** (needs a payment method on file, no hard spending cap, free tier 10 GB and 1M/10M operations a month; steps: subscribe in the dashboard, `wrangler r2 bucket create`, add the `r2_buckets` binding, `wrangler secret put R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`, redeploy; without it everything except attachments and uploaded avatars works); upgrading = deploying a newer release; **running on the Paid plan** (set `PLAN = "paid"` in `wrangler.jsonc` vars; what changes: larger workspaces before a split, higher daily limits; nothing else to configure; not tested by this project on a Paid account).
 - [ ] Verify on a **fresh Free plan account without R2 and without a payment method**: button deploy succeeds (after the Analytics Engine step), sign-in works with each provider, a workspace can be created. Record the run in `docs/decisions/0010-fresh-account-deploy.md`.
 - [ ] Commit `docs: deploy button and self-hosting guide`.
 
@@ -982,7 +1006,7 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `.github/workflows/upgrade.yml`, `scripts/upgrade-test.ts`.
 
-- [ ] Job: deploy the previous release tag to a scratch environment (with the `DEV_ENDPOINTS_KEY` secret set there, so the seed call passes Task 1.8's dev-endpoint guard), create a workspace and run the seed (`medium` preset) plus 100 edits, deploy the current commit, then for every workspace call `GET /api/w/:id/health` (returns the object's `user_version`) and assert all equal the latest migration and issue counts are unchanged.
+- [ ] Job: deploy the previous release tag to a scratch environment (with the `DEV_ENDPOINTS_KEY` secret set there, so the seed call passes Task 1.8's dev-endpoint guard), create a workspace and run the seed (`medium` preset) plus 100 edits, deploy the current commit, then for every workspace call `GET /api/w/:id/health` (returns the object's `user_version`) and assert all equal the latest migration and issue counts are unchanged. **`allowlist survives an upgrade`:** before the upgrade, set `ALLOWED_EMAIL_DOMAINS` on the scratch Worker as a dashboard variable (through the Workers script-settings API, as the dashboard does); after deploying the current commit, read the script's settings again and assert the variable is still there with the same value (`keep_vars`, Task 4.7).
 - [ ] Verify: job green on `main`; a deliberately broken migration on a branch turns it red.
 - [ ] Commit `ci: upgrade test from previous release`.
 

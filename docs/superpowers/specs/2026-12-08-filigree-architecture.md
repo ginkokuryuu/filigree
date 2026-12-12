@@ -185,7 +185,7 @@ Everything around the core also runs on Cloudflare, with no outside services.
 
 | Need | Service | Notes |
 |---|---|---|
-| Authentication | Sign in with Google, GitHub or both (OAuth) through Better Auth, with sessions stored in D1. No passwords or password hashes are stored | Collaborators join by invite link with a Google or GitHub account. Two sign-ins are linked to one account only when both providers report the same verified email. Sign-in is a short exchange with the provider, so it fits the Free plan's 10 ms of CPU |
+| Authentication | Sign in with Google, GitHub or both (OAuth) using Arctic, with our own sessions stored in D1 (decision 0005). No passwords or password hashes are stored | Collaborators join by invite link with a Google or GitHub account. Two sign-ins are linked to one account only when both providers report the same verified email. Sign-in is a short exchange with the provider, so it fits the Free plan's 10 ms of CPU |
 | Attachments and avatars | R2 | Upload with presigned URLs straight from the browser |
 | Background jobs | Queues | In-app notifications, outgoing webhooks, search reindexing; Free keeps messages for 24 hours |
 | Long multi-step jobs | Workflows | Jira and YouTrack imports, bulk edits, exports, in small steps (10 ms of CPU per step on Free) |
