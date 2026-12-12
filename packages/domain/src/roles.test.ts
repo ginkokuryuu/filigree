@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import { can, canSeeProject, type Action, type Role } from "./roles";
+
+const ROLES: Role[] = ["owner", "admin", "member", "viewer"];
+const ACTIONS: Action[] = [
+  "issue.write",
+  "issue.delete",
+  "project.manage",
+  "member.manage",
+  "workspace.manage",
+];
+
+const ALLOWED: Record<Role, Action[]> = {
+  viewer: [],
+  member: ["issue.write", "issue.delete"],
+  admin: ["issue.write", "issue.delete", "project.manage", "member.manage"],
+  owner: ACTIONS,
+};
+
+describe("can", () => {
+  const pairs = ROLES.flatMap((role) => ACTIONS.map((action) => [role, action] as const));
+  it.each(pairs)("%s / %s", (role, action) => {
+    expect(can(role, action)).toBe(ALLOWED[role].includes(action));
+  });
+});
+
+describe("canSeeProject", () => {
+  const cases = ROLES.flatMap((role) =>
+    (["workspace", "private"] as const).flatMap((visibility) =>
+      [true, false].map((isMember) => {
+        const sees =
+          role === "owner" || role === "admin" || visibility === "workspace" || isMember;
+        return [role, visibility, isMember, sees] as const;
+      }),
+    ),
+  );
+  it.each(cases)("%s, %s project, project member=%s -> %s", (role, visibility, isMember, sees) => {
+    const ids = new Set(isMember ? ["u1"] : ["someone-else"]);
+    expect(canSeeProject({ userId: "u1", role }, { visibility }, ids)).toBe(sees);
+  });
+});
