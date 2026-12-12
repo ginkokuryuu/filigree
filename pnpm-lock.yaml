@@ -240,6 +240,12 @@ importers:
 
   apps/worker:
     dependencies:
+      '@filigree/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@filigree/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4
