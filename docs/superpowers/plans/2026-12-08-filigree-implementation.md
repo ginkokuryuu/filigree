@@ -6,7 +6,7 @@
 
 **Architecture:** React SPA reading and writing a local store (MobX, persisted to IndexedDB); Hono on Workers; one Durable Object per workspace that orders every transaction, stores it in its own SQLite, appends it to a sync log and fans it out over hibernating WebSockets. One small central D1 database holds users, sessions and the workspace directory. Search is one query grammar with two compilers (SQL + FTS5 on the server, a predicate over the local store on the client). Coding agents connect over MCP at `/mcp` with OAuth.
 
-**Tech Stack:** TypeScript, pnpm workspaces, React + Vite, TanStack Router + TanStack Virtual, MobX + `idb`, Tailwind v4 + shadcn/ui (Radix) + `cmdk` + `sonner` + `lucide-react` + `@dnd-kit/core`, Hono, Zod, Drizzle, Better Auth, Cloudflare Workers / Durable Objects (SQLite) / D1 / R2 / Queues / Workflows / KV / Analytics Engine, Peggy, CodeMirror 6 + Lezer, `agents` (`createMcpHandler`), `@cloudflare/workers-oauth-provider`, Vitest 4 + `@cloudflare/vitest-plugin` (formerly `@cloudflare/vitest-pool-workers`), Playwright.
+**Tech Stack:** TypeScript, pnpm workspaces, React + Vite, TanStack Router + TanStack Virtual, MobX + `idb`, Tailwind v4 + shadcn/ui (Radix) + `cmdk` + `sonner` + `lucide-react` + `@dnd-kit/core`, Hono, Zod, Drizzle, Arctic (OAuth 2.0 clients; users, accounts and sessions are our own D1 rows, decision 0005), Cloudflare Workers / Durable Objects (SQLite) / D1 / R2 / Queues / Workflows / KV / Analytics Engine, Peggy, CodeMirror 6 + Lezer, `agents` (`createMcpHandler`), `@cloudflare/workers-oauth-provider`, Vitest 4 + `@cloudflare/vitest-plugin` (formerly `@cloudflare/vitest-pool-workers`), Playwright.
 
 **Spec:** [`docs/superpowers/specs/2026-12-08-filigree-architecture.md`](../specs/2026-12-08-filigree-architecture.md) (local copy of tab 1 of the Claude Docs doc *Issue Tracker Architecture Recommendation (Cloudflare)*, https://claude.ai/artifact/VDvEcqubJJvtwZBjQ3ghVa). The doc's **Build plan** tab is the backbone of this plan: its five phases, gates, budgets and open decisions are carried over verbatim where they set a value.
 
@@ -20,7 +20,7 @@ The build has five phases. **A phase starts only when the previous gate passes.*
 
 - **Phases 0 and 1 are fully specified** below and are ready to execute.
 - **Phases 2–4 are specified at task level** (files, interfaces, tests). Before each of those phases starts, re-read its tasks against the Phase 0 decision records (`docs/decisions/`) and amend the tasks they invalidate. Each amendment is a commit to this file.
-- **Sync engine: custom, Linear-style (decided, decision 0001; confirmed by the user 2026-12-12).** The spec's repo layout already has `packages/sync` ("the transaction and sync-log protocol, shared by client and server"), and Phase 4 needs partial sync and a project split, which the spec says the custom engine controls fully. Spike 0.6 compared LiveStore, which failed criteria (a)–(d). Decisions 0001–0004 were applied to the task text below on 2026-12-12.
+- **Sync engine: custom, Linear-style (decided, decision 0001; confirmed by the user 2026-12-12).** The spec's repo layout already has `packages/sync` ("the transaction and sync-log protocol, shared by client and server"), and Phase 4 needs partial sync and a project split, which the spec says the custom engine controls fully. Spike 0.6 compared LiveStore, which failed criteria (a)–(d). Decisions 0001–0005 were applied to the task text below on 2026-12-12.
 
 ## Global Constraints
 
@@ -46,7 +46,7 @@ Every task's requirements implicitly include these. Values are copied from the s
 - **Durable Object storage:** 1 GB per object, 5 GB per account. **D1:** 500 MB per database, 10 databases. **SQLite rows written:** 100,000 a day (Durable Objects and D1, each). **KV writes:** 1,000 a day. **Requests:** 100,000 a day (Workers, and Durable Objects separately). **DO active time:** 13,000 GB-s a day. **R2:** 10 GB. **Queues:** 10,000 operations a day, messages kept 24 hours. **Cron Triggers:** 5 per account (use one). **Analytics Engine:** 100,000 data points a day.
 - **TypeScript end to end.** One pnpm monorepo: `apps/web`, `apps/worker`, `packages/domain`, `packages/sync`, `packages/query`.
 - **`packages/domain` has no Cloudflare imports.** The Durable Object stays a thin shell over it.
-- **No passwords or password hashes stored.** Sign-in is Google and/or GitHub only. Two sign-ins link to one account only when both providers report the same verified email.
+- **No passwords or password hashes stored.** Sign-in is Google and/or GitHub only. Two sign-ins link to one account only when both providers report the same verified email, and a user is created only from a provider-verified email (decision 0005). Session tokens are random; D1 stores only their SHA-256.
 - **User text never goes into an SQL string.** Parameters only.
 - **Server-side lists are paged; search pages are `LIMIT 50`.**
 - **Issue keys** are `<PROJECTKEY>-<n>` (e.g. `WEB-123`), a per-project counter assigned by the Durable Object.
@@ -86,7 +86,7 @@ filigree/
       wrangler.jsonc           Worker, WorkspaceObject class, D1, Queue, KV, AE, static assets (R2 only when the deployer enables it)
       src/index.ts             entry: fetch / queue / scheduled; OAuthProvider wrapper from Phase 3
       src/app.ts               Hono app (routes mounted here)
-      src/auth/                Better Auth config, session middleware
+      src/auth/                Arctic OAuth clients, sign-in and linking (oauth.ts); D1 sessions, requireSession (session.ts)
       src/db/                  Drizzle schema + migrations for central D1
       src/routes/              HTTP routes (workspaces, snapshot, sync upgrade, attachments, search, client-errors)
       src/workspace/           WorkspaceObject (thin shell), SQLite schema + migrations, apply, hub, snapshot, cross-project.ts (the only holder of DO stubs)
@@ -117,7 +117,7 @@ Package names: `@filigree/web`, `@filigree/worker`, `@filigree/domain`, `@filigr
 
 - **Commands.** `pnpm test --project <name>` runs one Vitest project (`domain`, `sync`, `query`, `worker`, `web`); add `-t "<test name>"` for one test. `pnpm e2e` runs Playwright against `wrangler dev`. `pnpm typecheck` and `pnpm lint` run across the workspace.
 - **Worker tests** run in `@cloudflare/vitest-plugin` (the renamed `@cloudflare/vitest-pool-workers`) with real bindings from `wrangler.jsonc`; D1 migrations are applied in `test/setup.ts` with `applyD1Migrations`. Durable Object internals are reached with `runInDurableObject`.
-- **Test helpers** (created in the task that first needs them, then reused): `apps/worker/test/helpers.ts` exports `signIn(userId): Promise<{cookie: string}>` (inserts a user + session row directly), `createWorkspace(owner): Promise<{workspaceId, projectId, projectKey}>`, `openSocket(workspaceId, cookie): Promise<TestSocket>` with `send(msg: ClientMessage)` and `next(predicate?): Promise<ServerMessage>`.
+- **Test helpers** (created in the task that first needs them, then reused): `apps/worker/test/helpers.ts` exports `signIn(userId): Promise<{cookie: string}>` (inserts a verified user + session row directly), `createWorkspace(owner): Promise<{workspaceId, projectId, projectKey}>`, `openSocket(workspaceId, cookie): Promise<TestSocket>` with `send(msg: ClientMessage)` and `next(predicate?): Promise<ServerMessage>`.
 - **Commits** follow Conventional Commits and end with the attribution line required by the repo's agent settings.
 - **Decision records** (`docs/decisions/NNNN-<slug>.md`) have: *Question*, *Options*, *What was measured / built*, *Numbers*, *Decision*, *Consequences for this plan* (which tasks change).
 
@@ -245,7 +245,7 @@ The loader that writes seed data into a Durable Object arrives with Task 1.8 (`P
 - [ ] **Step 1:** On staging, sign in with Google and with GitHub through Better Auth (Drizzle adapter on D1, `emailAndPassword` disabled).
 - [ ] **Step 2:** Measure CPU per request for: callback, `get-session`, sign-out. Pass = every p99 < 10 ms.
 - [ ] **Step 3:** Verify account linking: same verified email on both providers links to one user; an unverified GitHub primary email does **not** link.
-- [ ] **Step 4:** Record. If CPU fails, the record lists the heavy step and a Cloudflare-only fallback (e.g. a smaller OAuth library with our own D1 session table) for the user to approve before Phase 1.
+- [ ] **Step 4:** Record. If CPU fails, the record lists the heavy step and a Cloudflare-only fallback (e.g. a smaller OAuth library with our own D1 session table) for the user to approve before Phase 1. (Outcome: Better Auth failed the CPU check; the user approved the fallback, Arctic plus our own D1 sessions, on 2026-12-12, and Tasks 1.3, 1.4, 1.9 and 4.7 were amended. See decision 0005.)
 - [ ] **Step 5:** Commit `docs: decision 0005 auth on workers`. **Gate 0 check.**
 
 ---
@@ -333,9 +333,16 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 - Test: `apps/worker/test/d1-schema.test.ts`
 
 **Interfaces:**
-- Produces: Drizzle tables — Better Auth's `user`, `session`, `account`, `verification` (generated with the Better Auth CLI), plus `workspaces(id TEXT PK, name TEXT, slug TEXT UNIQUE, created_by TEXT, created_at INTEGER)` and `workspace_memberships(workspace_id, user_id, PRIMARY KEY(workspace_id, user_id))` — a directory only; roles live in the workspace object. `db(env): DrizzleD1Database<typeof schema>`.
+- Produces: Drizzle tables — our own sign-in tables (decision 0005):
+  - `user(id, name, email UNIQUE, email_verified, image, created_at, updated_at)`
+  - `account(id, user_id, provider_id, account_id, created_at, UNIQUE(provider_id, account_id))` — every callback looks an account up by that pair
+  - `session(id, token_hash UNIQUE, user_id, expires_at, created_at)`
+  - no `verification` table: OAuth state and the PKCE verifier live in a short-lived HttpOnly cookie (1.4)
+  - no stored provider tokens: Filigree needs only the identity
 
-- [ ] **Step 1: Write the failing test:** after migrations, insert a workspace and a membership via Drizzle; a duplicate `slug` insert throws.
+  plus `workspaces(id TEXT PK, name TEXT, slug TEXT UNIQUE, created_by TEXT, created_at INTEGER)` and `workspace_memberships(workspace_id, user_id, PRIMARY KEY(workspace_id, user_id))` — a directory only; roles live in the workspace object. `db(env): DrizzleD1Database<typeof schema>`.
+
+- [ ] **Step 1: Write the failing test:** after migrations, insert a workspace and a membership via Drizzle; a duplicate `slug` insert throws; a duplicate `(provider_id, account_id)` account insert throws.
 - [ ] **Step 2:** Run `pnpm test --project worker -t "d1 schema"` → FAIL.
 - [ ] **Step 3:** Write schema; `drizzle-kit generate` into `migrations/`; CI already applies migrations at deploy (Task 0.4).
 - [ ] **Step 4:** Run → PASS.
@@ -343,24 +350,66 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 
 ### Task 1.4: Sign-in and session middleware
 
+**Decision 0005:** Better Auth failed the 10 ms CPU rule. The user approved the fallback on 2026-12-12: Arctic for the OAuth clients, our own code for users, accounts, sessions and linking. `spikes/auth/src/raw-auth.ts` is the measured shape (warm real-provider callbacks 4 to 8 ms, session read p50 1 ms, sign-out 1 ms); keep to it.
+
 **Files:**
-- Create: `apps/worker/src/auth/{auth.ts,session.ts}`, `apps/worker/src/routes/me.ts`
-- Test: `apps/worker/test/auth.test.ts`
+- Create: `apps/worker/src/auth/{oauth.ts,session.ts}`, `apps/worker/src/routes/me.ts`
+- Test: `apps/worker/test/{auth.test.ts,linking.test.ts,oauth-mock.ts}` (`oauth-mock.ts` ported from `spikes/auth/test/oauth-mock.ts` and `spikes/auth/src/mock-idp.ts`)
 
 **Interfaces:**
-- Consumes: `db(env)` (1.3).
+- Consumes: the 1.3 tables. The callback and `validateSession` use `env.DB` prepared statements directly, as measured; Drizzle is not on these paths.
 - Produces:
-  - `createAuth(env: Env): ReturnType<typeof betterAuth>` — `socialProviders.google` (scopes `openid email profile`) and `.github` (scope `user:email`), each enabled only when its client ID secret is set (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`); `emailAndPassword: { enabled: false }`; `account.accountLinking: { enabled: true, trustedProviders: [] }` (links only on verified email).
-  - Hono middleware `requireSession: MiddlewareHandler<{ Bindings: Env; Variables: { user: SessionUser; sessionExpiresAt: number } }>` → 401 JSON `{ error: "unauthenticated" }` without a valid session.
-  - `GET /api/auth/*` → Better Auth handler. `GET /api/auth/providers` → `{ providers: ("google" | "github")[] }` (the sign-in page shows whichever are set up).
+  - `auth/oauth.ts`: Arctic clients built from env, one per provider whose secrets are set (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`). Pin `arctic` `3.7.0`, the newest release older than the repo's `minimumReleaseAge: 1440` (checked 2026-12-12). Redirect URI `<request origin>/api/auth/callback/<provider>`. Google: scopes `openid email profile`, with PKCE. GitHub: scope `user:email`.
+  - **`prompt=select_account` on both providers' authorization URLs.** Without it, someone who signs out of Filigree on a shared machine and clicks "Sign in with GitHub" is signed straight back in to the previous GitHub account.
+  - `GET /api/auth/:provider` (start): a new state, plus a PKCE verifier for Google, in a short-lived HttpOnly cookie (`Secure`, `SameSite=Lax`, 10 minutes), then 302 to the provider. Unknown or unconfigured provider → 404. Register `/api/auth/providers` before this route.
+  - `GET /api/auth/callback/:provider`, in this order:
+    1. the cookie's state must equal the query's `state`, else `state_mismatch`;
+    2. Arctic's code exchange;
+    3. the identity. Google: the id_token from the token response, read with Arctic's `decodeIdToken`. It came straight from Google's token endpoint over TLS, so **no JWKS fetch**. GitHub: `/user` and `/user/emails` fetched in parallel; use the primary email and its `verified` flag;
+    4. **one D1 read**: one statement that finds the account by `(provider_id, account_id)` or the user by email;
+    5. the linking rule (below);
+    6. **one `DB.batch` write**: the account and the user when new, plus the session;
+    7. clear the state cookie, set the session cookie, 302 to `/`.
+  - **The linking rule:**
+    1. an existing `(provider, account_id)` signs in;
+    2. a user with the same email gets the new account only when **both** the provider and the local row say the email is verified; otherwise `account_not_linked`;
+    3. a new user is created **only** when the provider says the email is verified; otherwise `email_not_verified`. This stops an unverified GitHub email from claiming an address first and locking its owner out.
+  - **Errors** (`state_mismatch`, `account_not_linked`, `email_not_verified`) get a small friendly HTML page, not a bare code: status 400, the code, and a link back to sign-in. For `account_not_linked` and `email_not_verified` the page says "Verify your primary email on GitHub, or sign in with Google." (Under rule 3 every local row is verified, so both codes come from an unverified provider email.)
+  - `auth/session.ts`:
+    - `createSession(db: D1Database, userId: string, now: number): Promise<{ statement: D1PreparedStatement; token: string; expiresAt: number }>`. The token is 32 random bytes, base64url. The statement inserts only its SHA-256, as `token_hash`, and goes into the callback's batch. A session expires 7 days after sign-in, with no sliding renewal, so reading a session never writes.
+    - `validateSession(db: D1Database, token: string): Promise<{ user: SessionUser; expiresAt: number } | null>`: one query joining `session` and `user` on `token_hash`, unexpired rows only.
+    - Hono middleware `requireSession: MiddlewareHandler<{ Bindings: Env; Variables: { user: SessionUser; sessionExpiresAt: number } }>` → 401 JSON `{ error: "unauthenticated" }` without a valid session.
+    - The session cookie is `HttpOnly`, `Secure`, `SameSite=Lax`. **No IP address or user agent is stored** on sessions.
+  - `POST /api/auth/sign-out` → deletes the caller's session row, clears the cookie, 200 `{ ok: true }`.
+  - `GET /api/auth/providers` → `{ providers: ("google" | "github")[] }` (the sign-in page shows whichever are set up).
   - `GET /api/me` → `{ user: { id, name, email, image }, workspaces: { id, name, slug }[] }`.
-  - Test helper `signIn(userId)` in `test/helpers.ts`.
+  - Test helper `signIn(userId)` in `test/helpers.ts`: inserts a verified user (`email_verified = 1`) and a session row (hashed token) and returns the cookie.
 
-- [ ] **Step 1: Write the failing tests:** `GET /api/me` without cookie → 401; with `signIn()` cookie → 200 and `workspaces: []`; expired session row → 401; `createAuth(env).options.emailAndPassword.enabled === false`; `trustedProviders` is empty; `/api/auth/providers` lists only providers whose secrets exist in the test env.
-- [ ] **Step 2:** Run `pnpm test --project worker -t "auth"` → FAIL.
-- [ ] **Step 3:** Implement. Construct the auth instance per request (bindings are per request).
+- [ ] **Step 1: Write the failing tests.** Google and GitHub are mocked by replacing `globalThis.fetch` in the test isolate (`oauth-mock.ts`), so Arctic's code exchange and GitHub's `/user` and `/user/emails` calls run unchanged; only the network answers are fake.
+  - In `auth.test.ts`, `describe("auth")`:
+    - `GET /api/me` without cookie → 401; with `signIn()` cookie → 200 and `workspaces: []`; expired session row → 401;
+    - `/api/auth/providers` lists only providers whose secrets exist in the test env;
+    - `sign-out deletes the session row` — then `GET /api/me` with the same cookie → 401;
+    - `session stores only the token's hash` — no `session` column holds the cookie value;
+    - `authorization URL asks for the account picker` — `GET /api/auth/google` and `GET /api/auth/github` each → 302 whose `Location` has `prompt=select_account`, plus an HttpOnly state cookie;
+    - `callback with a mismatched state is refused` — `state_mismatch`, no session row;
+    - `callback does one D1 read and one batched write` — with a `DB` wrapper that counts calls, a returning user, a new user and a new link each make 1 read and 1 `batch`.
+  - In `linking.test.ts`, ported from `spikes/auth/test/linking.test.ts`, `describe("linking")`:
+    - `Google then GitHub with the same verified email link to one user` — one user, accounts `github, google`; both sessions resolve to that user;
+    - `GitHub then Google with the same verified email link to one user`;
+    - `unverified GitHub email does not link to an existing Google user` — `account_not_linked`, no session, no new user, and the user keeps only `google`;
+    - `unverified GitHub email with a new address creates no user` — `email_not_verified`, the friendly page, no `user` row.
+  - CVE-2026-53516 (GHSA-g38m-r43w-p2q7), in the same file:
+    - `verified Google sign-in does not link onto an unverified local user` — the advisory's setup. Insert a `user` row with `email_verified = 0` directly (our code never creates one). Then the victim's verified Google sign-in → `account_not_linked`; no `google` account on that row, and `email_verified` stays 0;
+    - `an unverified GitHub email cannot claim an address; the owner then signs in with Google` — the attacker's GitHub sign-in gets `email_not_verified` and no row; the owner's Google sign-in creates the user; a later verified GitHub sign-in links to it.
+  - Not ported: the spike's Better Auth assertions (`emailAndPassword`, `trustedProviders`, `socialProviders`) and its two `requireLocalEmailVerified: false` controls, which toggle a Better Auth option our code does not have.
+- [ ] **Step 2:** Run `pnpm test --project worker -t "auth|linking"` → FAIL.
+- [ ] **Step 3:** Implement. **Keep the callback to the measured shape** (decision 0005 condition): one D1 read and one batched write, and no per-sign-in JWKS fetch or other extra round trip. The only outbound requests are the provider's own: Google's token request; GitHub's token request, then `/user` and `/user/emails`.
 - [ ] **Step 4:** Run → PASS.
-- [ ] **Step 5:** Commit `feat(worker): Google and GitHub sign-in via Better Auth`.
+- [ ] **Step 5:** Commit `feat(worker): Google and GitHub sign-in with Arctic and D1 sessions`.
+- [ ] **Step 6:** Delete the unused secret from staging: `wrangler secret delete BETTER_AUTH_SECRET --env staging`. Session tokens are hashed, not signed, so nothing needs it.
+- [ ] **Step 7: Real-provider check (the user, on staging, after CI deploys; decision 0005 condition).** The user signs in with Google ×3 and GitHub ×3, signing out in between. Read each callback's `cpuTime` the way decision 0005 fix round 1 did: a Tail Worker that stores every trace item in D1, and one log line per request with an isolate id and its request number in that isolate. Both are temporary and removed after the check. Pass = every **warm** callback (not one of its isolate's first 3 requests) < 10 ms.
+- [ ] **Step 8:** If any warm callback is ≥ 10 ms, **stop** and return to the user with decision 0005's levers: move the token exchange's user creation off the callback; accept rare cold overruns explicitly; or the Paid plan. Task 1.4 is not done until the user rules.
 
 ### Task 1.5: Workspace object schema and self-migration
 
@@ -499,6 +548,10 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 
 - [ ] **Step 1:** Implement the Tail Worker; `route` is the matched Hono route pattern, set by the Worker in a log line the tail reads.
 - [ ] **Step 2:** CI `deploy-staging`, after deploy: make sure the persistent staging load-test workspace exists (slug `loadtest`, seed preset `loadtest` = 1 project × 5,000 issues + 40 members, added to `PRESETS`; ≈ 20,000 rows written **once**, on a quiet day: it does not fit in decision 0003's 10,000-row reserve). The seed call is idempotent and skips when the workspace already exists. **Never seed per push:** the whole `large` preset is ≈ 160,000 rows written, over the Free plan's 100,000 a day. Snapshot page CPU depends on page size and row width, not on total workspace size (decision 0002) — this holds only with Task 1.8's primary-key page query and rows-scanned bound — so 5,000 issues is enough. **Warm up first:** the first request after a deploy can exceed 10 ms (13 ms once in 5 deploys, decision 0002), so send one warm-up request per route before the measured load, then take a timestamp, so the check excludes the warm-ups. Then run `scripts/load-staging.ts` (walk the full snapshot; 50 edits ≈ 360 rows written per push, 465 once their prune is counted, inside decision 0003's 10,000-row reserve), then `check-cpu-budget.ts --since <the timestamp taken after the warm-ups>`.
+
+  **Sign-in routes** (decision 0005): `load-staging.ts` also sends 50 `GET /api/me` on one session, which measures `requireSession`, and 50 `POST /api/auth/sign-out`, each on its own session. Sessions come from the dev-only `POST /api/dev/session` (404 in production; create it here if Task 1.12 has not). Their inserts and deletes count against D1's 100,000 rows a day, not the object's. Both routes get a warm-up request like the others.
+
+  **OAuth callbacks are not in this check.** CI cannot drive them against the real Google and GitHub, and a mocked-provider callback on staging would need a provider bypass in shipped code. They are covered by Task 1.4 instead: its test `callback does one D1 read and one batched write` guards the measured shape, and its Step 7 is the manual real-provider check (decision 0005).
 - [ ] **Step 3:** Verify: push → job green; temporarily set page size to 20,000 on a branch → job red; revert.
 - [ ] **Step 4 (measure, record in decision 0004 "Not settled"):** on staging, hold sockets open with keep-alives answered by `setWebSocketAutoResponse` for an hour, then read the object request count from the GraphQL Analytics API: do auto-responded messages count toward the 100,000 daily Durable Object requests, and at 1:1 or 20:1? Measure the edge's idle limit for a socket the same way (it sets the longest usable keep-alive interval for Task 1.11). Record the answer; it does not block this task.
 - [ ] **Step 5:** Commit `ci: enforce 10 ms CPU budget from Tail Worker data`.
@@ -891,7 +944,7 @@ Make big workspaces fit the Free plan, and make the tracker something anyone can
 
 **Files:** Create `README.md` (button + quick start), `docs/self-hosting.md`; Modify `wrangler.jsonc` (no account-specific IDs; resources auto-provisioned).
 
-- [ ] `docs/self-hosting.md` covers: the Deploy to Cloudflare button; Google OAuth client with basic scopes only (`openid email profile`, so publishing needs no Google verification); the consent screen can be published **In production** only with an app home page and a privacy-policy URL on an authorized domain (Branding page), otherwise it stays in **Testing** mode with the allowed users listed as test users (at most 100) — the guide covers both; GitHub OAuth App with the deployment's callback URL and `user:email` scope; **enable Analytics Engine** once before the first deploy (Cloudflare dashboard → *Workers & Pages* → *Analytics Engine*, i.e. `https://dash.cloudflare.com/<account-id>/workers/analytics-engine`; opening the page switches it on; free, no card; do not create a dataset by hand, the Worker creates its own; without this the first deploy fails with error 10089 "You need to enable Analytics Engine"); `wrangler secret put` for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`; **optional R2 for attachments** (needs a payment method on file, no hard spending cap, free tier 10 GB and 1M/10M operations a month; steps: subscribe in the dashboard, `wrangler r2 bucket create`, add the `r2_buckets` binding, `wrangler secret put R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`, redeploy; without it everything except attachments and uploaded avatars works); upgrading = deploying a newer release; **running on the Paid plan** (set `PLAN = "paid"` in `wrangler.jsonc` vars; what changes: larger workspaces before a split, higher daily limits; nothing else to configure; not tested by this project on a Paid account).
+- [ ] `docs/self-hosting.md` covers: the Deploy to Cloudflare button; Google OAuth client with basic scopes only (`openid email profile`, so publishing needs no Google verification); the consent screen can be published **In production** only with an app home page and a privacy-policy URL on an authorized domain (Branding page), and the guide says (decision 0005): "Publishing status does not restrict sign-in: with only `openid email profile`, Google lets any account sign in, test user or not (Google: *Manage App Audience*). For these scopes Testing mode has none of its usual limits (same page: no test-user list, no warning, no 7-day expiry), so it is fine to stay in it. Who can see what is controlled by Filigree workspace membership: anyone can create an account and an empty workspace of their own, but sees nothing else without an invitation." — the guide covers both modes; GitHub OAuth App with the deployment's callback URL and `user:email` scope; **enable Analytics Engine** once before the first deploy (Cloudflare dashboard → *Workers & Pages* → *Analytics Engine*, i.e. `https://dash.cloudflare.com/<account-id>/workers/analytics-engine`; opening the page switches it on; free, no card; do not create a dataset by hand, the Worker creates its own; without this the first deploy fails with error 10089 "You need to enable Analytics Engine"); `wrangler secret put` for `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (no session secret: session tokens are hashed, not signed); **optional R2 for attachments** (needs a payment method on file, no hard spending cap, free tier 10 GB and 1M/10M operations a month; steps: subscribe in the dashboard, `wrangler r2 bucket create`, add the `r2_buckets` binding, `wrangler secret put R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`, redeploy; without it everything except attachments and uploaded avatars works); upgrading = deploying a newer release; **running on the Paid plan** (set `PLAN = "paid"` in `wrangler.jsonc` vars; what changes: larger workspaces before a split, higher daily limits; nothing else to configure; not tested by this project on a Paid account).
 - [ ] Verify on a **fresh Free plan account without R2 and without a payment method**: button deploy succeeds (after the Analytics Engine step), sign-in works with each provider, a workspace can be created. Record the run in `docs/decisions/0010-fresh-account-deploy.md`.
 - [ ] Commit `docs: deploy button and self-hosting guide`.
 
@@ -945,6 +998,7 @@ These limits are checked from Phase 1 on. Once a check exists, it blocks a merge
 | Snapshot paging | **Decided:** `SNAPSHOT_PAGE_SIZE = 250`, `CATCHUP_BATCH = 250`, `CATCHUP_MAX = 5_500` | Phase 1 | 0002 |
 | Write cost | **Decided:** schema merges, restricted FTS5 update trigger, `ROWS_WRITTEN_BUDGET`; planning value 5,000 edits a day | Phase 1 | 0003 |
 | Project split boundary | **Decided:** placement, G2, socket per host (S1), mirrors with `MIRROR_LEASE = 300 s` (user ruling 2026-12-12), Phase 1 rules (Global Constraints) | Phase 1 | 0004 |
+| Sign-in | **Decided: Arctic `3.7.0` for the OAuth clients, plus our own D1 users, accounts and sessions** (user ruling 2026-12-12; Better Auth failed the 10 ms CPU rule). Holds only if Task 1.4's real-provider check passes (every warm callback < 10 ms) | Phase 1 | 0005 |
 | Query parser | Peggy (plan default) or Chevrotain | Phase 3 | 0007 |
 
 **Licence: MIT** (decided 2026-12-09; `LICENSE` is the repo's first commit, copyright Habib Yahya). Consequence: no Gateweave Track code, CSS, copy or images may be copied, because Track is AGPL-3.0. Its layout is reproduced from our own spec only.
@@ -963,3 +1017,4 @@ Open questions from the Phase 0 decisions:
 - [ ] **New-member gap (settle before Task 1.7 is dispatched).** No task sends a project's existing rows to a user who newly gains visibility of that project (added as a member, or granted access to a private project). `refreshVisibility` (1.7) only widens what later fan-out reaches; rows below the socket's catch-up cursor are not re-sent either, whether the widening happens after `caught-up` or mid catch-up. Not designed yet.
 - [ ] **Do messages answered by `setWebSocketAutoResponse` count toward the 100,000 daily Durable Object requests, and do incoming WebSocket messages count 1:1 or 20:1 there?** Measure on staging in Phase 1 (Task 1.9 Step 4); Task 4.10 reads the real count again. The answer sets the keep-alive interval (1.11) and the S1/S2 comparison (decision 0004).
 - [ ] **Split rows cost** (about 10,000 rows written per MB, an estimate) and the size threshold for new per-project objects: measure locally in Task 4.3 before fixing the threshold.
+- [ ] **Open sign-up (product question for the user; decision 0005).** Anyone with a Google or GitHub account can create an account on a deployment, and each account can create workspaces that consume the account's daily D1 and Durable Object row-write budgets. Do self-hosters need a sign-up allowlist (for example an `ALLOWED_EMAIL_DOMAINS` var)? Not planned.
