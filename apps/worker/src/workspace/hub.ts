@@ -18,7 +18,7 @@ import {
   type Transaction,
 } from "@filigree/sync";
 import { applyTransaction, type ApplyResult, type MirrorRow } from "./apply";
-import { visibleProjectIds } from "./visibility";
+import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
 /** Everything the hub knows about one socket. Survives hibernation. */
 export type SocketAttachment = {
@@ -81,8 +81,7 @@ export class Hub {
     const role = this.roleOf(actor.userId);
     if (!role) return Response.json({ error: "forbidden" }, { status: 403 });
 
-    const { 0: client, 1: server } = new WebSocketPair();
-    this.ctx.acceptWebSocket(server, [actor.userId]);
+    // Everything that can throw runs before the accept: an accepted socket always has its attachment.
     const attachment: SocketAttachment = {
       userId: actor.userId,
       sessionExpiresAt: actor.sessionExpiresAt,
@@ -91,12 +90,16 @@ export class Hub {
       caughtUp: false,
       helloed: false,
     };
+    const { 0: client, 1: server } = new WebSocketPair();
     server.serializeAttachment(attachment);
+    this.ctx.acceptWebSocket(server, [actor.userId]);
     await this.scheduleExpiry(actor.sessionExpiresAt);
     return new Response(null, { status: 101, webSocket: client });
   }
 
   message(ws: WebSocket, raw: string | ArrayBuffer): void {
+    // A socket the server already closed (4401, 4403, 1007) gets nothing more done for it.
+    if (ws.readyState !== WebSocket.OPEN) return;
     let msg: ClientMessage;
     try {
       if (typeof raw !== "string") throw new Error("binary frame");
@@ -164,7 +167,10 @@ export class Hub {
       // labels: nothing in Phase 1.
     }
     if (everyone) for (const ws of this.ctx.getWebSockets()) users.add(attachmentOf(ws).userId);
-    for (const userId of users) this.refreshVisibility(userId);
+    if (users.size === 0) return;
+    // One read of `projects` for the whole event, not one per user.
+    const projects = listProjects(this.sql);
+    for (const userId of users) this.refreshVisibility(userId, projects);
   }
 
   /**
@@ -173,7 +179,7 @@ export class Hub {
    * resetting `caughtUp` would silently stop fan-out to a socket that already got `caught-up`.
    * Each socket whose visible set changed is sent `visibility` with the new set.
    */
-  refreshVisibility(userId: string): void {
+  refreshVisibility(userId: string, projects: readonly ProjectVisibility[] = listProjects(this.sql)): void {
     const sockets = this.ctx.getWebSockets(userId);
     if (sockets.length === 0) return;
     const role = this.roleOf(userId);
@@ -181,7 +187,7 @@ export class Hub {
       for (const ws of sockets) close(ws, CLOSE_NOT_A_MEMBER, "not a member");
       return;
     }
-    const ids = visibleProjectIds(this.sql, userId, role);
+    const ids = visibleProjectIds(this.sql, userId, role, projects);
     for (const ws of sockets) {
       const att = attachmentOf(ws);
       const changed = !sameIds(att.visibleProjectIds, ids);
@@ -192,7 +198,6 @@ export class Hub {
   }
 
   private hello(ws: WebSocket, att: SocketAttachment, object: string, lastSyncId: number): void {
-    att = save(ws, { ...att, caughtUp: false, helloed: true });
     const pos = this.position();
     if (
       object !== pos.object ||
@@ -200,9 +205,11 @@ export class Hub {
       lastSyncId > pos.current || // a client "ahead" would miss changes silently
       pos.current - lastSyncId > CATCHUP_MAX
     ) {
-      send(ws, { t: "resnapshot" });
+      this.resnapshot(ws, att);
       return;
     }
+    // `helloed` only on an accepted hello: a client told to resnapshot cannot keep pulling.
+    att = save(ws, { ...att, caughtUp: false, helloed: true });
     send(ws, { t: "visibility", projectIds: att.visibleProjectIds });
     this.sendBatch(ws, att, lastSyncId, pos.current);
   }
@@ -211,11 +218,16 @@ export class Hub {
     if (!att.helloed) return;
     const pos = this.position();
     if (after < pos.floor || after > pos.current) {
-      save(ws, { ...att, caughtUp: false });
-      send(ws, { t: "resnapshot" });
+      this.resnapshot(ws, att);
       return;
     }
     this.sendBatch(ws, att, after, pos.current);
+  }
+
+  /** Tells the client to reload; the socket gets no fan-out and no pull is served until its next accepted hello. */
+  private resnapshot(ws: WebSocket, att: SocketAttachment): void {
+    save(ws, { ...att, caughtUp: false, helloed: false });
+    send(ws, { t: "resnapshot" });
   }
 
   private txFromSocket(ws: WebSocket, att: SocketAttachment, tx: Transaction): void {
@@ -231,11 +243,11 @@ export class Hub {
   private sendBatch(ws: WebSocket, att: SocketAttachment, after: number, current: number): void {
     const { items, upTo } = this.readBatch(after, current, new Set(att.visibleProjectIds));
     const more = upTo < current;
-    sendChanges(ws, items, { more, upTo });
-    if (!more) {
-      send(ws, { t: "caught-up", syncId: upTo });
-      save(ws, { ...att, caughtUp: true });
-    }
+    sendFrames(ws, changeFrames(items, { more, upTo }));
+    if (!more) send(ws, { t: "caught-up", syncId: upTo });
+    // A pull from an already caught-up socket that is answered with `more` stops its fan-out again,
+    // so fan-out never interleaves with catch-up.
+    save(ws, { ...att, caughtUp: !more });
   }
 
   /**
@@ -270,6 +282,9 @@ export class Hub {
   private broadcast(changes: Change[]): void {
     if (changes.length === 0) return;
     const items = changes.map(encodeChange);
+    // Rule 5 (one scope per transaction): a socket usually sees all of a broadcast or none of it,
+    // so the frames for the whole broadcast are built once and shared.
+    let allFrames: string[] | null = null;
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -281,7 +296,8 @@ export class Hub {
       }
       const visible = new Set(att.visibleProjectIds);
       const mine = items.filter((c) => c.projectId === null || visible.has(c.projectId));
-      if (mine.length > 0) sendChanges(ws, mine, { more: false });
+      if (mine.length === items.length) sendFrames(ws, (allFrames ??= changeFrames(items, { more: false })));
+      else if (mine.length > 0) sendFrames(ws, changeFrames(mine, { more: false }));
     }
   }
 
@@ -373,12 +389,16 @@ function encodeChange(c: Change): Encoded {
   return { projectId: c.projectId, json, bytes: byteLength(json) };
 }
 
+function sendFrames(ws: WebSocket, frames: readonly string[]): void {
+  for (const frame of frames) sendRaw(ws, frame);
+}
+
 /**
- * Sends `items` as one or more `changes` messages of at most `CATCHUP_BATCH` changes and at most
+ * `items` as one or more `changes` frames of at most `CATCHUP_BATCH` changes and at most
  * `CHANGES_MAX_BYTES` of JSON each (a single change over the cap goes alone). Earlier parts carry
- * `more: true` and no `upTo`; the last carries `last`. No items: one message with `changes: []`.
+ * `more: true` and no `upTo`; the last carries `last`. No items: one frame with `changes: []`.
  */
-function sendChanges(ws: WebSocket, items: Encoded[], last: { more: boolean; upTo?: number }): void {
+function changeFrames(items: Encoded[], last: { more: boolean; upTo?: number }): string[] {
   const parts: Encoded[][] = [[]];
   let size = ENVELOPE_MAX_BYTES;
   for (const item of items) {
@@ -392,13 +412,13 @@ function sendChanges(ws: WebSocket, items: Encoded[], last: { more: boolean; upT
       size += add;
     }
   }
-  parts.forEach((part, i) => {
+  return parts.map((part, i) => {
     const tail =
       i < parts.length - 1
         ? `"more":true`
         : last.upTo === undefined
           ? `"more":${last.more}`
           : `"more":${last.more},"upTo":${last.upTo}`;
-    sendRaw(ws, `{"t":"changes","changes":[${part.map((p) => p.json).join(",")}],${tail}}`);
+    return `{"t":"changes","changes":[${part.map((p) => p.json).join(",")}],${tail}}`;
   });
 }

@@ -7,6 +7,7 @@ import {
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
   TX_MAX_BYTES,
+  transaction,
   workspaceObjectName,
   type Actor,
   type Change,
@@ -483,7 +484,46 @@ describe("hub", () => {
     // Messages are answered in order: had the pull been answered, its reply would come first.
     sock.send({ t: "hello", object: ws.object, lastSyncId: await current(ws) });
     expect((await sock.next()).t).toBe("visibility");
-    expect(sock.frames).toHaveLength(1);
+  });
+
+  it("a pull after a hello that got resnapshot is ignored", async () => {
+    const ws = await setup();
+    const sock = await openSocket(ws.workspaceId, ws.ownerCookie);
+    const end = await current(ws);
+
+    // A first hello answered with resnapshot.
+    sock.send({ t: "hello", object: workspaceObjectName(crypto.randomUUID()), lastSyncId: end });
+    expect(await sock.next()).toEqual({ t: "resnapshot" });
+    sock.send({ t: "pull", after: end });
+    sock.send({ t: "hello", object: ws.object, lastSyncId: end });
+    expect((await sock.next()).t).toBe("visibility");
+    expect((await sock.next((m) => m.t === "caught-up")).t).toBe("caught-up");
+
+    // A hello after an accepted one, answered with resnapshot, also stops pulls.
+    sock.send({ t: "hello", object: ws.object, lastSyncId: end + 1 });
+    expect(await sock.next()).toEqual({ t: "resnapshot" });
+    sock.send({ t: "pull", after: end });
+    sock.send({ t: "hello", object: ws.object, lastSyncId: end });
+    expect((await sock.next()).t).toBe("visibility");
+  });
+
+  it("a pull from a caught-up socket stops its fan-out until caught up again", async () => {
+    const ws = await setup();
+    await createIssues(ws, ws.projectId, CATCHUP_BATCH + 50);
+    const sock = await connected(ws, ws.ownerCookie);
+
+    sock.send({ t: "pull", after: 0 });
+    const first = await sock.next();
+    expect(first).toMatchObject({ t: "changes", more: true, upTo: CATCHUP_BATCH });
+
+    const t = tx(ws.projectId, [createOp(ws.projectId)]);
+    await okSubmit(ws.stub, as(ws.owner), t);
+    sock.send({ t: "pull", after: CATCHUP_BATCH });
+    // No fan-out came between the batches: the next message is the pull's answer.
+    const rest = await sock.next();
+    expect(rest).toMatchObject({ t: "changes", more: false, upTo: await current(ws) });
+    expect(entityIds(rest)).toContain(t.ops[0]!.issueId);
+    expect((await sock.next()).t).toBe("caught-up");
   });
 
   it("expired session closes the socket", async () => {
@@ -580,6 +620,12 @@ describe("hub", () => {
   it("sync upgrade with foreign Origin → 403", async () => {
     const ws = await setup();
     const forged = { "x-filigree-actor": JSON.stringify({ userId: ws.owner, sessionExpiresAt: Date.now() + 60_000 }) };
+    // The Origin check runs before the session check: no cookie still gets 403, not 401.
+    for (const origin of ["https://evil.example", null]) {
+      const res = await syncUpgrade(ws.workspaceId, "", { origin });
+      expect(res.status).toBe(403);
+      expect(res.webSocket).toBeNull();
+    }
     for (const opts of [
       { origin: "https://evil.example" },
       { origin: null },
@@ -670,8 +716,17 @@ describe("hub", () => {
     const r = await catchUp(fresh, ws.object, from);
     expect(r.changes).toHaveLength(4);
     expect(r.pulls).toBeGreaterThanOrEqual(1);
-    // A batch stops after the change that reaches the cap, so none holds all four.
-    for (const m of r.messages.filter(isChanges)) expect(m.changes.length).toBeLessThanOrEqual(2);
+    // A batch (the messages up to one carrying upTo) stops after the change that reaches the cap.
+    const perBatch: number[] = [];
+    let inBatch = 0;
+    for (const m of r.messages.filter(isChanges)) {
+      inBatch += m.changes.length;
+      if (m.upTo !== undefined) {
+        perBatch.push(inBatch);
+        inBatch = 0;
+      }
+    }
+    expect(perBatch).toEqual([2, 2]);
     for (const raw of fresh.frames.slice(startFrame)) expect(bytes(raw)).toBeLessThanOrEqual(CHANGES_MAX_BYTES);
   });
 
@@ -701,8 +756,15 @@ describe("hub", () => {
     expect((await badShape.closed).code).toBe(1007);
 
     const oversized = await openSocket(ws.workspaceId, ws.ownerCookie);
-    const big = tx(ws.projectId, [createOp(ws.projectId, { description: "x".repeat(TX_MAX_BYTES) })]);
-    oversized.sendRaw(JSON.stringify({ t: "tx", tx: big }));
+    // Valid field by field (descriptions under 100,000 characters), but over TX_MAX_BYTES as a whole.
+    const big = tx(
+      ws.projectId,
+      Array.from({ length: 9 }, () => createOp(ws.projectId, { description: "x".repeat(95_000) })),
+    );
+    expect(transaction.safeParse(big).success).toBe(true);
+    const frame = JSON.stringify({ t: "tx", tx: big });
+    expect(bytes(frame)).toBeGreaterThan(TX_MAX_BYTES);
+    oversized.sendRaw(frame);
     expect((await oversized.closed).code).toBe(1007);
   });
 
