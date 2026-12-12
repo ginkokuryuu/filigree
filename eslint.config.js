@@ -19,4 +19,21 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // Decision 0004 rule 3: only cross-project.ts (and worker tests) get Durable Object stubs.
+    ignores: ["apps/worker/src/workspace/cross-project.ts", "apps/worker/test/**"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "MemberExpression[property.name='getByName']",
+          message: "Durable Object stubs come only from apps/worker/src/workspace/cross-project.ts (decision 0004 rule 3).",
+        },
+        {
+          selector: "MemberExpression[property.name='idFromName']",
+          message: "Durable Object stubs come only from apps/worker/src/workspace/cross-project.ts (decision 0004 rule 3).",
+        },
+      ],
+    },
+  },
 );

@@ -2,7 +2,8 @@ import { DEFAULT_WORKFLOW_STATES, isValidProjectKey, type Member, type Project, 
 import { transaction, type Actor, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
-import { applyTransaction, CountingSql, insertEntity, logInsert, type ApplyResult } from "./apply";
+import { CountingSql, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
+import { Hub } from "./hub";
 import { migrate } from "./migrate";
 import { WORKSPACE_MIGRATIONS } from "./schema";
 
@@ -13,18 +14,50 @@ export type InitOptions = {
 };
 
 export class WorkspaceObject extends DurableObject<Env> {
+  private readonly hub: Hub;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage, WORKSPACE_MIGRATIONS);
     });
+    this.hub = new Hub(ctx);
   }
 
-  /** Applies one transaction (RPC; also MCP in Phase 3). The transaction is validated here, at the object's boundary. */
+  /** The sync WebSocket upgrade, forwarded by `GET /api/w/:workspaceId/sync` with the actor header set. */
+  override async fetch(request: Request): Promise<Response> {
+    return this.hub.accept(request);
+  }
+
+  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+    this.hub.message(ws, message);
+  }
+
+  override webSocketClose(ws: WebSocket): void {
+    this.hub.closed(ws);
+  }
+
+  /** Closes sockets whose session expired. */
+  override async alarm(): Promise<void> {
+    await this.hub.alarm();
+  }
+
+  /**
+   * Applies one transaction (RPC; also MCP in Phase 3) and fans it out to open sockets, through the
+   * same serialized path as a socket `tx`. The transaction is validated here, at the object's boundary.
+   */
   async submit(actor: Actor, tx: Transaction): Promise<ApplyResult> {
     const parsed = transaction.safeParse(tx);
     if (!parsed.success) return { ok: false, code: "invalid", message: parsed.error.issues[0]?.message ?? "invalid" };
-    return applyTransaction(this.ctx.storage, actor, parsed.data, Date.now());
+    return this.hub.commit(actor, parsed.data);
+  }
+
+  /**
+   * The hook `applyTransaction` takes (decision 0004 rule 6): mirrored workspace rows changed.
+   * A `members` or `project_members` row refreshes that user's sockets; a `projects` row refreshes all.
+   */
+  onMirrorChanged(rows: MirrorRow[]): void {
+    this.hub.onMirrorChanged(rows);
   }
 
   /**

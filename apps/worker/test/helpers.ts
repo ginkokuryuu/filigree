@@ -1,9 +1,170 @@
 // Shared worker-test helpers. A plain module of exported helpers; later tasks add theirs here.
-import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import { parseServerMessage, type Actor, type ClientMessage, type ServerMessage, type Transaction } from "@filigree/sync";
 import { createDevSession } from "../src/auth/session";
+import type { ApplyResult } from "../src/workspace/apply";
+import { workspaceStub } from "../src/workspace/cross-project";
+import type { WorkspaceObject } from "../src/workspace/object";
+
+/** The origin every test request is made against (the Worker's own origin). */
+export const ORIGIN = "https://filigree.test";
+
+export type Stub = DurableObjectStub<WorkspaceObject>;
 
 /** A verified user `userId` (created if missing) with a fresh session. `cookie` is the `Cookie` header value. */
 export async function signIn(userId: string): Promise<{ cookie: string }> {
   const { token } = await createDevSession(env.DB, userId);
   return { cookie: `__Host-filigree_session=${token}` };
+}
+
+/** Inserts a verified user if missing (no session). */
+export async function ensureUser(userId: string): Promise<void> {
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT INTO user (id, name, email, email_verified, image, created_at, updated_at) VALUES (?, ?, ?, 1, NULL, ?, ?) ON CONFLICT (id) DO NOTHING",
+  )
+    .bind(userId, userId, `${userId}@dev.invalid`, now, now)
+    .run();
+}
+
+/**
+ * A new workspace owned by `owner`: the D1 directory rows (`workspaces`, `workspace_memberships`)
+ * and the object's `init`, whose first project has the key `WEB`.
+ */
+export async function createWorkspace(owner: string): Promise<{ workspaceId: string; projectId: string; projectKey: string }> {
+  const workspaceId = crypto.randomUUID();
+  const projectKey = "WEB";
+  await ensureUser(owner);
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO workspaces (id, name, slug, created_by, created_at) VALUES (?, ?, ?, ?, ?)").bind(
+      workspaceId,
+      `Workspace ${workspaceId}`,
+      workspaceId,
+      owner,
+      Date.now(),
+    ),
+    env.DB.prepare("INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?)").bind(workspaceId, owner),
+  ]);
+  const stub = workspaceStub(env, workspaceId);
+  await stub.init({
+    workspaceId,
+    owner: { userId: owner, name: owner, image: null },
+    firstProject: { key: projectKey, name: "Web" },
+  });
+  const projectId = await runInDurableObject(
+    stub,
+    (_instance, state) =>
+      state.storage.sql.exec<{ id: string }>("SELECT id FROM projects WHERE key = ?", projectKey).one().id,
+  );
+  return { workspaceId, projectId, projectKey };
+}
+
+// Workers' RPC types drop the ok branch (`Change.data` holds `unknown`, which they treat as not
+// serializable), so the stub's result is typed back here.
+export const submit = (stub: Stub, actor: Actor, t: Transaction) =>
+  stub.submit(actor, t) as unknown as Promise<ApplyResult>;
+
+export async function okSubmit(stub: Stub, actor: Actor, t: Transaction) {
+  const r = await submit(stub, actor, t);
+  if (!r.ok) throw new Error(`expected ok, got ${r.code}: ${r.message}`);
+  return r;
+}
+
+export type UpgradeOptions = {
+  /** The `Origin` header; null sends none. Default: `ORIGIN`. */
+  origin?: string | null;
+  headers?: Record<string, string>;
+};
+
+/** `GET /api/w/:workspaceId/sync` with `Upgrade: websocket`, through the Worker's entry point. */
+export function syncUpgrade(workspaceId: string, cookie: string, opts: UpgradeOptions = {}): Promise<Response> {
+  const origin = opts.origin === undefined ? ORIGIN : opts.origin;
+  return exports.default.fetch(
+    new Request(`${ORIGIN}/api/w/${workspaceId}/sync`, {
+      headers: { upgrade: "websocket", cookie, ...(origin === null ? {} : { origin }), ...opts.headers },
+    }),
+  );
+}
+
+/** Opens a sync socket; throws unless the upgrade succeeds. */
+export async function openSocket(workspaceId: string, cookie: string, opts: UpgradeOptions = {}): Promise<TestSocket> {
+  const res = await syncUpgrade(workspaceId, cookie, opts);
+  if (res.status !== 101 || !res.webSocket) throw new Error(`upgrade failed: ${res.status} ${await res.text()}`);
+  return new TestSocket(res.webSocket);
+}
+
+const DEFAULT_TIMEOUT_MS = 5_000;
+
+/**
+ * The client end of a sync socket. Every frame is buffered as it arrives, so a test never misses
+ * one that came before it started waiting; `next` consumes the buffer in order.
+ */
+export class TestSocket {
+  /** Every frame received, in order, raw. */
+  readonly frames: string[] = [];
+  /** Resolves when the socket closes. */
+  readonly closed: Promise<{ code: number; reason: string }>;
+  private readonly queue: string[] = [];
+  private closeInfo: { code: number; reason: string } | null = null;
+  private wake: (() => void) | null = null;
+
+  constructor(private readonly ws: WebSocket) {
+    let resolveClosed!: (info: { code: number; reason: string }) => void;
+    this.closed = new Promise((resolve) => (resolveClosed = resolve));
+    ws.accept();
+    ws.addEventListener("message", (e) => {
+      const raw = typeof e.data === "string" ? e.data : new TextDecoder().decode(e.data as ArrayBuffer);
+      this.frames.push(raw);
+      this.queue.push(raw);
+      this.wake?.();
+    });
+    ws.addEventListener("close", (e) => {
+      this.closeInfo = { code: e.code, reason: e.reason };
+      resolveClosed(this.closeInfo);
+      this.wake?.();
+    });
+  }
+
+  send(msg: ClientMessage): void {
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  sendRaw(frame: string): void {
+    this.ws.send(frame);
+  }
+
+  close(): void {
+    this.ws.close(1000, "done");
+  }
+
+  /** The next buffered frame matching `predicate`; earlier non-matching frames are skipped (they stay in `frames`). */
+  async nextRaw(predicate: (raw: string) => boolean = () => true, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<string> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      while (this.queue.length > 0) {
+        const raw = this.queue.shift()!;
+        if (predicate(raw)) return raw;
+      }
+      if (this.closeInfo) throw new Error(`socket closed (${this.closeInfo.code} ${this.closeInfo.reason}) while waiting`);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`timed out after ${timeoutMs} ms; received: ${this.frames.map((f) => f.slice(0, 120)).join(" | ")}`);
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, remaining);
+        this.wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      this.wake = null;
+    }
+  }
+
+  /** The next message matching `predicate` (default: the next message). */
+  async next(predicate?: (m: ServerMessage) => boolean, timeoutMs?: number): Promise<ServerMessage> {
+    const raw = await this.nextRaw((r) => !predicate || predicate(parseServerMessage(r)), timeoutMs);
+    return parseServerMessage(raw);
+  }
 }

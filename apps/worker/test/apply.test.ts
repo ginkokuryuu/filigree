@@ -8,9 +8,10 @@ import {
   type Transaction,
 } from "@filigree/sync";
 import { describe, expect, it } from "vitest";
-import { applyTransaction, type ApplyResult } from "../src/workspace/apply";
+import { applyTransaction } from "../src/workspace/apply";
 import { entityToRow } from "../src/workspace/rows";
 import { TABLE_PLACEMENT } from "../src/workspace/schema";
+import { okSubmit, submit } from "./helpers";
 
 type Stub = ReturnType<typeof env.WORKSPACE.getByName>;
 type Ws = {
@@ -117,17 +118,6 @@ async function count(stub: Stub, table: string): Promise<number> {
     stub,
     async (_instance, state) => state.storage.sql.exec<{ c: number }>(`SELECT count(*) AS c FROM ${table}`).one().c,
   );
-}
-
-// Workers' RPC types drop the ok branch (`Change.data` holds `unknown`, which they treat as not
-// serializable), so the stub's result is typed back here.
-const submit = (stub: Stub, actor: Actor, t: Transaction) =>
-  stub.submit(actor, t) as unknown as Promise<ApplyResult>;
-
-async function okSubmit(stub: Stub, actor: Actor, t: Transaction) {
-  const r = await submit(stub, actor, t);
-  if (!r.ok) throw new Error(`expected ok, got ${r.code}: ${r.message}`);
-  return r;
 }
 
 describe("apply", () => {

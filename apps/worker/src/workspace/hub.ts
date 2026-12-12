@@ -1,0 +1,404 @@
+// The WebSocket hub of one sync object: upgrade, catch-up, fan-out, visibility, session expiry.
+// Hibernation API only: every per-socket fact lives in the socket's attachment, so nothing is lost
+// when the object hibernates. Every handler here is synchronous between reading state and sending,
+// so apply-then-broadcast is serialized by the object's single thread (decision 0001).
+import type { Role } from "@filigree/domain";
+import {
+  CATCHUP_BATCH,
+  CATCHUP_MAX,
+  CHANGES_MAX_BYTES,
+  KEEPALIVE_PING,
+  KEEPALIVE_PONG,
+  parseClientMessage,
+  workspaceObjectName,
+  type Actor,
+  type Change,
+  type ClientMessage,
+  type ServerMessage,
+  type Transaction,
+} from "@filigree/sync";
+import { applyTransaction, type ApplyResult, type MirrorRow } from "./apply";
+import { visibleProjectIds } from "./visibility";
+
+/** Everything the hub knows about one socket. Survives hibernation. */
+export type SocketAttachment = {
+  userId: string;
+  sessionExpiresAt: number;
+  visibleProjectIds: string[];
+  role: Role;
+  /** True once `caught-up` was sent since the last `hello`; only caught-up sockets get fan-out. */
+  caughtUp: boolean;
+  /** True once a `hello` has arrived; `pull` is ignored before it. */
+  helloed: boolean;
+};
+
+/** The header the Worker sets on the upgrade it forwards. Trusted only here: the object is not publicly addressable. */
+export const ACTOR_HEADER = "x-filigree-actor";
+export type ActorHeader = { userId: string; sessionExpiresAt: number };
+
+export const CLOSE_INVALID_FRAME = 1007;
+export const CLOSE_SESSION_EXPIRED = 4401;
+export const CLOSE_NOT_A_MEMBER = 4403;
+
+/** One change serialised once, with its UTF-8 size, ready to be put in any number of messages. */
+type Encoded = { projectId: string | null; json: string; bytes: number };
+
+type SyncLogRow = {
+  sync_id: number;
+  tx_id: string;
+  actor: string;
+  entity: string;
+  entity_id: string;
+  project_id: string | null;
+  action: string;
+  data: string;
+};
+
+const encoder = new TextEncoder();
+const byteLength = (s: string): number => encoder.encode(s).byteLength;
+
+/** The largest possible `changes` envelope (everything but the changes and their separating commas). */
+const ENVELOPE_MAX_BYTES = byteLength(`{"t":"changes","changes":[],"more":false,"upTo":${Number.MAX_SAFE_INTEGER}}`);
+
+export class Hub {
+  constructor(private readonly ctx: DurableObjectState) {
+    // Keep-alives are answered without waking the object (1.11 sends them).
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE_PING, KEEPALIVE_PONG));
+  }
+
+  private get sql(): SqlStorage {
+    return this.ctx.storage.sql;
+  }
+
+  /** The upgrade forwarded by `GET /api/w/:workspaceId/sync`. */
+  async accept(request: Request): Promise<Response> {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      return Response.json({ error: "expected_websocket" }, { status: 426 });
+    }
+    const actor = parseActorHeader(request.headers.get(ACTOR_HEADER));
+    if (!actor) return Response.json({ error: "bad_actor" }, { status: 400 });
+    // The D1 membership row can outlive the object's member row.
+    const role = this.roleOf(actor.userId);
+    if (!role) return Response.json({ error: "forbidden" }, { status: 403 });
+
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server, [actor.userId]);
+    const attachment: SocketAttachment = {
+      userId: actor.userId,
+      sessionExpiresAt: actor.sessionExpiresAt,
+      visibleProjectIds: visibleProjectIds(this.sql, actor.userId, role),
+      role,
+      caughtUp: false,
+      helloed: false,
+    };
+    server.serializeAttachment(attachment);
+    await this.scheduleExpiry(actor.sessionExpiresAt);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  message(ws: WebSocket, raw: string | ArrayBuffer): void {
+    let msg: ClientMessage;
+    try {
+      if (typeof raw !== "string") throw new Error("binary frame");
+      msg = parseClientMessage(raw);
+    } catch {
+      close(ws, CLOSE_INVALID_FRAME, "invalid frame");
+      return;
+    }
+    const att = attachmentOf(ws);
+    if (Date.now() >= att.sessionExpiresAt) {
+      close(ws, CLOSE_SESSION_EXPIRED, "session expired");
+      return;
+    }
+    switch (msg.t) {
+      case "hello":
+        return this.hello(ws, att, msg.object, msg.lastSyncId);
+      case "pull":
+        return this.pull(ws, att, msg.after);
+      case "tx":
+        return this.txFromSocket(ws, att, msg.tx);
+    }
+  }
+
+  /** Completes the close handshake for a socket the client closed. */
+  closed(ws: WebSocket): void {
+    close(ws, 1000, "closed");
+  }
+
+  /** Closes every socket whose session has expired, then re-arms for the earliest remaining expiry. */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    let next: number | null = null;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const { sessionExpiresAt } = attachmentOf(ws);
+      if (sessionExpiresAt <= now) close(ws, CLOSE_SESSION_EXPIRED, "session expired");
+      else if (next === null || sessionExpiresAt < next) next = sessionExpiresAt;
+    }
+    if (next !== null) await this.ctx.storage.setAlarm(next);
+  }
+
+  /**
+   * The one write path, for socket `tx` frames and the `submit` RPC alike: apply, then (on ok)
+   * refresh visibility for any mirrored rows written and broadcast the changes. No `await` between
+   * apply and broadcast, so a later transaction never broadcasts before an earlier one.
+   */
+  commit(actor: Actor, tx: Transaction): ApplyResult {
+    // Deferred to after the commit, so a rejected (rolled back) transaction never changes visibility.
+    const mirrored: MirrorRow[] = [];
+    const result = applyTransaction(this.ctx.storage, actor, tx, Date.now(), (rows) => mirrored.push(...rows));
+    if (result.ok) {
+      if (mirrored.length > 0) this.onMirrorChanged(mirrored);
+      this.broadcast(result.changes);
+    }
+    return result;
+  }
+
+  /** Mirrored workspace rows changed (1.6's hook): recompute visibility for whoever they affect. */
+  onMirrorChanged(rows: MirrorRow[]): void {
+    const users = new Set<string>();
+    let everyone = false;
+    for (const row of rows) {
+      if ((row.table === "members" || row.table === "project_members") && row.userId !== undefined) users.add(row.userId);
+      else if (row.table === "projects") everyone = true;
+      // labels: nothing in Phase 1.
+    }
+    if (everyone) for (const ws of this.ctx.getWebSockets()) users.add(attachmentOf(ws).userId);
+    for (const userId of users) this.refreshVisibility(userId);
+  }
+
+  /**
+   * Recomputes `visibleProjectIds` and `role` for every socket of `userId`. A removed member's
+   * sockets are closed with 4403. `caughtUp`, `helloed` and `sessionExpiresAt` carry over unchanged:
+   * resetting `caughtUp` would silently stop fan-out to a socket that already got `caught-up`.
+   * Each socket whose visible set changed is sent `visibility` with the new set.
+   */
+  refreshVisibility(userId: string): void {
+    const sockets = this.ctx.getWebSockets(userId);
+    if (sockets.length === 0) return;
+    const role = this.roleOf(userId);
+    if (!role) {
+      for (const ws of sockets) close(ws, CLOSE_NOT_A_MEMBER, "not a member");
+      return;
+    }
+    const ids = visibleProjectIds(this.sql, userId, role);
+    for (const ws of sockets) {
+      const att = attachmentOf(ws);
+      const changed = !sameIds(att.visibleProjectIds, ids);
+      if (!changed && att.role === role) continue;
+      ws.serializeAttachment({ ...att, visibleProjectIds: ids, role } satisfies SocketAttachment);
+      if (changed) send(ws, { t: "visibility", projectIds: ids });
+    }
+  }
+
+  private hello(ws: WebSocket, att: SocketAttachment, object: string, lastSyncId: number): void {
+    att = save(ws, { ...att, caughtUp: false, helloed: true });
+    const pos = this.position();
+    if (
+      object !== pos.object ||
+      lastSyncId < pos.floor ||
+      lastSyncId > pos.current || // a client "ahead" would miss changes silently
+      pos.current - lastSyncId > CATCHUP_MAX
+    ) {
+      send(ws, { t: "resnapshot" });
+      return;
+    }
+    send(ws, { t: "visibility", projectIds: att.visibleProjectIds });
+    this.sendBatch(ws, att, lastSyncId, pos.current);
+  }
+
+  private pull(ws: WebSocket, att: SocketAttachment, after: number): void {
+    if (!att.helloed) return;
+    const pos = this.position();
+    if (after < pos.floor || after > pos.current) {
+      save(ws, { ...att, caughtUp: false });
+      send(ws, { t: "resnapshot" });
+      return;
+    }
+    this.sendBatch(ws, att, after, pos.current);
+  }
+
+  private txFromSocket(ws: WebSocket, att: SocketAttachment, tx: Transaction): void {
+    const result = this.commit({ userId: att.userId, via: null }, tx);
+    if (result.ok) {
+      send(ws, { t: "ack", txId: tx.id, syncId: result.syncId, created: result.created });
+    } else {
+      send(ws, { t: "reject", txId: tx.id, code: result.code, message: result.message });
+    }
+  }
+
+  /** Sends the catch-up batch after `after`; on reaching `current`, sends `caught-up` and starts fan-out. */
+  private sendBatch(ws: WebSocket, att: SocketAttachment, after: number, current: number): void {
+    const { items, upTo } = this.readBatch(after, current, new Set(att.visibleProjectIds));
+    const more = upTo < current;
+    sendChanges(ws, items, { more, upTo });
+    if (!more) {
+      send(ws, { t: "caught-up", syncId: upTo });
+      save(ws, { ...att, caughtUp: true });
+    }
+  }
+
+  /**
+   * One catch-up batch, bounded by `sync_id` range rather than by visible rows (decision 0002):
+   * `(after, min(after + CATCHUP_BATCH, current)]`, filtered to `visible`; it may hold few or no
+   * changes. The cursor is consumed row by row and the read stops once the rows' `data` reach
+   * `CHANGES_MAX_BYTES`. Every row read counts toward that cap, visible or not, because the cap
+   * bounds the CPU spent reading as well as the message. The row that reaches the cap is included
+   * and the batch stops after it (so a single larger change is read and sent alone); `upTo` is then
+   * that row's `sync_id`. Split-decomposable (rule 2): rows are filtered one by one.
+   */
+  private readBatch(after: number, current: number, visible: ReadonlySet<string>): { items: Encoded[]; upTo: number } {
+    const end = Math.min(after + CATCHUP_BATCH, current);
+    const cursor = this.sql.exec<SyncLogRow>(
+      `SELECT sync_id, tx_id, actor, entity, entity_id, project_id, action, data
+       FROM sync_log WHERE sync_id > ? AND sync_id <= ? ORDER BY sync_id`,
+      after,
+      end,
+    );
+    const items: Encoded[] = [];
+    let read = 0;
+    for (const row of cursor) {
+      const dataBytes = byteLength(row.data);
+      read += dataBytes;
+      if (row.project_id === null || visible.has(row.project_id)) items.push(encodeLogRow(row, dataBytes));
+      if (read >= CHANGES_MAX_BYTES) return { items, upTo: row.sync_id };
+    }
+    return { items, upTo: end };
+  }
+
+  /** Sends `changes` to every caught-up socket that can see them (`projectId: null` = everyone). */
+  private broadcast(changes: Change[]): void {
+    if (changes.length === 0) return;
+    const items = changes.map(encodeChange);
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const att = attachmentOf(ws);
+      if (!att.caughtUp) continue;
+      if (now >= att.sessionExpiresAt) {
+        close(ws, CLOSE_SESSION_EXPIRED, "session expired");
+        continue;
+      }
+      const visible = new Set(att.visibleProjectIds);
+      const mine = items.filter((c) => c.projectId === null || visible.has(c.projectId));
+      if (mine.length > 0) sendChanges(ws, mine, { more: false });
+    }
+  }
+
+  /** The log's end, its pruned floor and this object's name, in one statement over object-local tables. */
+  private position(): { current: number; floor: number; object: string } {
+    const row = this.sql
+      .exec<{ current: number; floor: string | null; workspace_id: string | null }>(
+        `SELECT (SELECT COALESCE(MAX(sync_id), 0) FROM sync_log) AS current,
+                (SELECT value FROM meta WHERE key = 'pruned_floor') AS floor,
+                (SELECT value FROM meta WHERE key = 'workspace_id') AS workspace_id`,
+      )
+      .one();
+    return {
+      current: row.current,
+      floor: Number(row.floor ?? "0"),
+      // Phase 1: every object is a workspace object. Phase 4 names project objects from `meta.role`.
+      object: row.workspace_id === null ? "" : workspaceObjectName(row.workspace_id),
+    };
+  }
+
+  private roleOf(userId: string): Role | null {
+    const row = this.sql.exec<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", userId).toArray()[0];
+    return row?.role ?? null;
+  }
+
+  /** Arms the alarm for `at` unless one is already set earlier. */
+  private async scheduleExpiry(at: number): Promise<void> {
+    const armed = await this.ctx.storage.getAlarm();
+    if (armed === null || at < armed) await this.ctx.storage.setAlarm(at);
+  }
+}
+
+function parseActorHeader(value: string | null): ActorHeader | null {
+  if (value === null) return null;
+  try {
+    const v = JSON.parse(value) as Partial<ActorHeader>;
+    if (typeof v.userId !== "string" || v.userId === "") return null;
+    if (typeof v.sessionExpiresAt !== "number" || !Number.isFinite(v.sessionExpiresAt)) return null;
+    return { userId: v.userId, sessionExpiresAt: v.sessionExpiresAt };
+  } catch {
+    return null;
+  }
+}
+
+function attachmentOf(ws: WebSocket): SocketAttachment {
+  return ws.deserializeAttachment() as SocketAttachment;
+}
+
+function save(ws: WebSocket, att: SocketAttachment): SocketAttachment {
+  ws.serializeAttachment(att);
+  return att;
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+function send(ws: WebSocket, msg: ServerMessage): void {
+  sendRaw(ws, JSON.stringify(msg));
+}
+
+function sendRaw(ws: WebSocket, frame: string): void {
+  try {
+    ws.send(frame);
+  } catch {
+    // The socket closed under us; its client reconnects and catches up.
+  }
+}
+
+function close(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // Already closed.
+  }
+}
+
+/** A `sync_log` row as `Change` JSON, built around the stored `actor` and `data` JSON without parsing them. */
+function encodeLogRow(row: SyncLogRow, dataBytes: number): Encoded {
+  const head =
+    `{"syncId":${row.sync_id},"txId":${JSON.stringify(row.tx_id)},"actor":${row.actor},` +
+    `"entity":${JSON.stringify(row.entity)},"entityId":${JSON.stringify(row.entity_id)},` +
+    `"projectId":${JSON.stringify(row.project_id)},"action":${JSON.stringify(row.action)},"data":`;
+  return { projectId: row.project_id, json: `${head}${row.data}}`, bytes: byteLength(head) + dataBytes + 1 };
+}
+
+function encodeChange(c: Change): Encoded {
+  const json = JSON.stringify(c);
+  return { projectId: c.projectId, json, bytes: byteLength(json) };
+}
+
+/**
+ * Sends `items` as one or more `changes` messages of at most `CATCHUP_BATCH` changes and at most
+ * `CHANGES_MAX_BYTES` of JSON each (a single change over the cap goes alone). Earlier parts carry
+ * `more: true` and no `upTo`; the last carries `last`. No items: one message with `changes: []`.
+ */
+function sendChanges(ws: WebSocket, items: Encoded[], last: { more: boolean; upTo?: number }): void {
+  const parts: Encoded[][] = [[]];
+  let size = ENVELOPE_MAX_BYTES;
+  for (const item of items) {
+    const part = parts[parts.length - 1]!;
+    const add = item.bytes + (part.length > 0 ? 1 : 0);
+    if (part.length > 0 && (part.length >= CATCHUP_BATCH || size + add > CHANGES_MAX_BYTES)) {
+      parts.push([item]);
+      size = ENVELOPE_MAX_BYTES + item.bytes;
+    } else {
+      part.push(item);
+      size += add;
+    }
+  }
+  parts.forEach((part, i) => {
+    const tail =
+      i < parts.length - 1
+        ? `"more":true`
+        : last.upTo === undefined
+          ? `"more":${last.more}`
+          : `"more":${last.more},"upTo":${last.upTo}`;
+    sendRaw(ws, `{"t":"changes","changes":[${part.map((p) => p.json).join(",")}],${tail}}`);
+  });
+}
