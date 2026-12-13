@@ -6,6 +6,7 @@
 // opening the Inbox makes no request; only scrolling to the end asks for an older page.
 import type { Notification, NotificationKind } from "@filigree/sync";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { ArrowRightLeft, AtSign, MessageSquare, UserPlus, type LucideIcon } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
@@ -38,15 +39,24 @@ const WHAT: Record<NotificationKind, string> = {
   state_changed: "changed the status",
 };
 
+/** What happened as a line symbol, where the list is too narrow for the words. */
+const WHAT_ICON: Record<NotificationKind, LucideIcon> = {
+  assigned: UserPlus,
+  mentioned: AtSign,
+  commented: MessageSquare,
+  state_changed: ArrowRightLeft,
+};
+
 /** Scrolled this close to the end, the next older page is asked for. */
 const OLDER_THRESHOLD_PX = 320;
 
 /**
- * The row grid: avatar, key, title, what happened, age. The key column needs the list at least 28rem
- * wide (a container query): a phone, and the list beside the issue below 1280px, leave it out.
+ * The row grid, as the issue list's (layout §3): avatar, key (from 640px), title, what happened, age.
+ * What happened is words when the list is at least 28rem wide (a container query) and a line symbol
+ * below, so the key keeps its column in the narrow list beside the issue (1024-1279px).
  */
 const INBOX_GRID =
-  "grid grid-cols-[24px_minmax(0,1fr)_auto_2.75rem] items-center gap-x-3 px-4 @md:grid-cols-[24px_64px_minmax(0,1fr)_auto_2.75rem]";
+  "grid grid-cols-[24px_minmax(0,1fr)_auto_2.75rem] items-center gap-x-3 px-4 sm:grid-cols-[24px_64px_minmax(0,1fr)_auto_2.75rem]";
 
 /** The notifications the user can open: newest first, only of projects they still see. */
 function inboxItems(store: WorkspaceRuntime["store"]): Notification[] {
@@ -83,7 +93,9 @@ const InboxRow = observer(function InboxRow({ n, selected, split }: { n: Notific
   const unread = n.readAt === null;
   const key = issue === undefined ? undefined : issueKeyLabel(issue, project?.key);
   const title = issue?.title ?? "An issue you can't open";
-  const label = `${unread ? "Unread. " : ""}${actorName} ${WHAT[n.kind]}: ${key ?? ""} ${title}, ${formatRelative(n.createdAt)}`;
+  // The key first (layout §9), then who did what, when, and whether it is unread.
+  const label = `${key === undefined ? "" : `${key} `}${title}, ${actorName} ${WHAT[n.kind]}, ${formatRelative(n.createdAt)}${unread ? ", unread" : ""}`;
+  const Icon = WHAT_ICON[n.kind];
   const className = cn(
     INBOX_GRID,
     "h-row border-b text-sm outline-none pointer-coarse:h-touch focus-visible:bg-selected focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
@@ -93,9 +105,12 @@ const InboxRow = observer(function InboxRow({ n, selected, split }: { n: Notific
   const body = (
     <>
       <MemberAvatar name={actorName} image={actor?.image ?? null} />
-      <span className={cn("hidden truncate key-ref text-xs text-ink-2 @md:block", issue?.key === null && "unconfirmed")}>{key}</span>
+      <span className={cn("hidden truncate key-ref text-xs text-ink-2 sm:block", issue?.key === null && "unconfirmed")}>{key}</span>
       <span className={cn("truncate", unread ? "font-semibold text-ink" : "text-ink-2")}>{title}</span>
-      <span className="text-xs whitespace-nowrap text-ink-2">{WHAT[n.kind]}</span>
+      <span title={WHAT[n.kind]} className="flex justify-end text-xs whitespace-nowrap text-ink-2">
+        <Icon aria-hidden className="size-4 @md:hidden" />
+        <span className="hidden @md:inline">{WHAT[n.kind]}</span>
+      </span>
       <time dateTime={new Date(n.createdAt).toISOString()} title={formatFullDate(n.createdAt)} className="text-right text-xs text-ink-2 tabular-nums">
         {formatAge(n.createdAt)}
       </time>
@@ -129,9 +144,9 @@ function SkeletonRows() {
       {Array.from({ length: 8 }, (_, i) => (
         <div key={i} className={cn(INBOX_GRID, "h-row border-b")}>
           <div className="size-6 rounded-full bg-muted" />
-          <div className="hidden h-3 w-12 rounded-sm bg-muted @md:block" />
+          <div className="hidden h-3 w-12 rounded-sm bg-muted sm:block" />
           <div className="h-3 rounded-sm bg-muted" style={{ width: `${40 + ((i * 17) % 45)}%` }} />
-          <div className="h-3 w-16 rounded-sm bg-muted" />
+          <div className="h-3 w-4 rounded-sm bg-muted @md:w-16" />
           <div className="ml-auto h-3 w-6 rounded-sm bg-muted" />
         </div>
       ))}
@@ -211,6 +226,8 @@ export const InboxPage = observer(function InboxPage() {
         ))}
       </div>
     );
+  } else if (!store.notificationsLoaded && client.status === "offline") {
+    content = <p className="px-4 py-10 text-sm text-ink-2">You're offline. Your notifications load when Filigree reconnects.</p>;
   } else if (state === "failed") {
     content = (
       <div className="flex flex-col items-start gap-4 px-4 py-10 text-sm text-ink-2">
@@ -233,7 +250,7 @@ export const InboxPage = observer(function InboxPage() {
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:w-[26rem] lg:flex-none lg:border-r xl:w-[30rem]">
-        <PageHeader title="Inbox" count={store.notificationsLoaded ? store.unreadCount : undefined} countNoun={["unread", "unread"]}>
+        <PageHeader title="Inbox" count={store.notificationsLoaded ? store.unreadCount : undefined} countNoun={["unread", "unread"]} showCountNoun>
           <span aria-hidden className="hidden text-xs text-ink-2 md:inline">
             <kbd className="font-sans font-semibold text-ink">J</kbd> <kbd className="font-sans font-semibold text-ink">K</kbd> move ·{" "}
             <kbd className="font-sans font-semibold text-ink">E</kbd> mark read

@@ -41,4 +41,9 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // The rule 3 fixture: every flagged line has a disable comment, and an unused one fails lint.
+    files: ["eslint-fixtures/**"],
+    linterOptions: { reportUnusedDisableDirectives: "error" },
+  },
 );

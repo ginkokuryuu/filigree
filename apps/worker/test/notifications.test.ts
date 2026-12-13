@@ -5,6 +5,7 @@ import { env, exports } from "cloudflare:workers";
 import type { Role, WorkflowStateCategory } from "@filigree/domain";
 import {
   NOTIFICATION_PAGE_SIZE,
+  NOTIFICATION_RETENTION_DAYS,
   NOTIFICATION_ROW_BUDGET,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
@@ -347,6 +348,62 @@ describe("notification.markRead", () => {
 });
 
 describe("the list", () => {
+  it("rows older than the retention window are neither counted nor listed", async () => {
+    const ws = await setup();
+    const b = await member(ws);
+    const [oldIssue, newIssue2, fresh] = await addIssues(ws.workspaceId, ws.projectId, 3);
+    const day = 86_400_000;
+    const outside = Date.now() - (NOTIFICATION_RETENTION_DAYS + 1) * day;
+    const inside = Date.now() - (NOTIFICATION_RETENTION_DAYS - 1) * day;
+    // Written straight into the table: one unread row just outside the window, one just inside.
+    for (const [issueId, at] of [
+      [oldIssue!, outside],
+      [newIssue2!, inside],
+    ] as const) {
+      await sql(
+        ws,
+        "INSERT INTO notifications (id, user_id, project_id, issue_id, kind, actor, created_at, read_at) VALUES (?, ?, ?, ?, 'assigned', ?, ?, NULL)",
+        crypto.randomUUID(),
+        b.id,
+        ws.projectId,
+        issueId,
+        JSON.stringify(as(ws.owner)),
+        at,
+      );
+    }
+    const page = notificationPage.parse(await (await listPage(ws, b.cookie)).json());
+    expect(page.items.map((n) => n.issueId)).toEqual([newIssue2]);
+    expect(page).toMatchObject({ unread: 1, nextCursor: null });
+
+    // The push after a new notification counts the window only.
+    const sock = await connect(ws, b.cookie);
+    await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, assign(fresh!, b.id)));
+    expect(await sock.next(isNotifications)).toMatchObject({ t: "notifications", unread: 2 });
+  });
+
+  it("losing a project pushes the unread count without its rows", async () => {
+    const ws = await setup();
+    const b = await member(ws);
+    const secret = await addProject(ws.workspaceId, "SEC", "private", [b.id]);
+    const [inSecret] = await addIssues(ws.workspaceId, secret, 1);
+    const open = await newIssue(ws, ws.owner);
+    await okSubmit(ws.stub, as(ws.owner), tx(secret, assign(inSecret!, b.id)));
+    await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, assign(open, b.id)));
+    const sock = await connect(ws, b.cookie);
+
+    await okSubmit(ws.stub, as(ws.owner), tx(null, { kind: "project.setMembers", projectId: secret, userIds: [] }));
+    expect(await sock.next((m) => m.t === "visibility")).toMatchObject({ projectIds: [ws.projectId] });
+    expect(await sock.next(isNotifications)).toEqual({ t: "notifications", unread: 1 });
+
+    // An owner's visible set is every project: a new project pushes them no count.
+    const ownerSock = await connect(ws, ws.ownerCookie);
+    await okSubmit(ws.stub, as(ws.owner), tx(null, { kind: "project.create", projectId: crypto.randomUUID(), key: "NEW", name: "New", visibility: "workspace" }));
+    await ownerSock.next((m) => m.t === "visibility");
+    ownerSock.send({ t: "pull", after: await syncEnd(ws) });
+    await ownerSock.next((m) => m.t === "caught-up");
+    expect(ownerSock.frames.map((f) => JSON.parse(f) as ServerMessage).filter(isNotifications)).toEqual([]);
+  });
+
   it("the notifications list pages 50 and hides projects the user cannot see", async () => {
     const ws = await setup();
     const b = await member(ws);

@@ -163,7 +163,7 @@ export class WorkspaceObject extends DurableObject<Env> {
     markRoute(this.env, "rpc listNotifications", isolateStart.next());
     const role = this.roleOf(userId);
     if (role === null) return { error: "forbidden" };
-    const page = listNotifications(this.ctx.storage.sql, userId, role, cursor);
+    const page = listNotifications(this.ctx.storage.sql, userId, role, cursor, Date.now());
     return page === "bad_cursor" ? { error: "bad_cursor" } : page;
   }
 

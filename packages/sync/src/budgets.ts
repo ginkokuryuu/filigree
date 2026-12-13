@@ -58,6 +58,12 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
  * `applied_tx` row.
  */
 export const NOTIFICATION_ROW_BUDGET = 1;
+/**
+ * How long a notification counts (Task 2.4 review): the unread count and the list read only rows newer
+ * than this, along the key, so their cost is bounded by one window whatever the table holds. Task 4.2
+ * deletes the rows older than it, read or not.
+ */
+export const NOTIFICATION_RETENTION_DAYS = 90;
 /** Notifications per page of `GET /api/w/:id/notifications` (Global Constraints: server lists are paged). */
 export const NOTIFICATION_PAGE_SIZE = 50;
 

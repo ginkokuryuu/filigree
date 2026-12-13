@@ -9,6 +9,7 @@ export function PageHeader({
   projectKey,
   count,
   countNoun = ["issue", "issues"],
+  showCountNoun = false,
   onNewIssue,
   children,
 }: {
@@ -16,8 +17,10 @@ export function PageHeader({
   projectKey?: string | undefined;
   /** What the page counts (issues shown, unread notifications); omitted until the first load has finished. */
   count?: number | undefined;
-  /** How assistive tech reads the count, singular and plural. */
+  /** What the count counts, singular and plural: read by assistive tech, or shown with `showCountNoun`. */
   countNoun?: readonly [string, string];
+  /** Shows the noun after the count (`5 unread`), where a bare number could be misread as the rows shown. */
+  showCountNoun?: boolean;
   /** The New issue button; a page without one leaves it out. */
   onNewIssue?: () => void;
   children?: ReactNode;
@@ -33,7 +36,7 @@ export function PageHeader({
       {count !== undefined && (
         <span className="text-[0.9375rem] text-ink-2 tabular-nums">
           {count}
-          <span className="sr-only"> {count === 1 ? countNoun[0] : countNoun[1]}</span>
+          <span className={showCountNoun ? undefined : "sr-only"}> {count === 1 ? countNoun[0] : countNoun[1]}</span>
         </span>
       )}
       <div className="ml-auto flex items-center gap-2">

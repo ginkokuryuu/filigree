@@ -23,7 +23,7 @@ import {
 } from "@filigree/sync";
 import { markRoute, type Start, type TraceEnv } from "../tail/trace";
 import { applyTransaction, type ApplyResult, type MirrorRow } from "./apply";
-import { unreadCount, writeNotifications } from "./notify";
+import { unreadCount, visibleFilter, writeNotifications } from "./notify";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
 type NotificationsMessage = Extract<ServerMessage, { t: "notifications" }>;
@@ -223,25 +223,35 @@ export class Hub {
    * caller's `ack` still goes out. A replay has no events and writes nothing.
    */
   private notify(actor: Actor, result: Extract<ApplyResult, { ok: true }>, now: number): void {
+    // One read of `projects` for every recipient's count, and only if someone is online.
+    let projects: ProjectVisibility[] | undefined;
+    const projectsOnce = () => (projects ??= listProjects(this.sql));
     if (result.notify.length > 0) {
       try {
         const { byUser } = writeNotifications(this.ctx.storage, actor, result.notify, now);
-        for (const [userId, items] of byUser) this.pushNotifications(userId, { items });
+        for (const [userId, items] of byUser) this.pushNotifications(userId, { items }, projectsOnce);
       } catch (e) {
         console.error("filigree: writing notifications after a commit failed", e);
       }
     }
     if (result.read.length > 0) {
       try {
-        this.pushNotifications(actor.userId, { read: result.read });
+        this.pushNotifications(actor.userId, { read: result.read }, projectsOnce);
       } catch (e) {
         console.error("filigree: pushing read notifications failed", e);
       }
     }
   }
 
-  /** Sends `notifications` with the user's unread count and `extra` to each of their open sockets. */
-  private pushNotifications(userId: string, extra: Pick<NotificationsMessage, "items" | "read">): void {
+  /**
+   * Sends `notifications` with the user's unread count and `extra` to each of their open sockets.
+   * `projects`: the event's one `listProjects` read, made on first use.
+   */
+  private pushNotifications(
+    userId: string,
+    extra: Pick<NotificationsMessage, "items" | "read">,
+    projects: () => readonly ProjectVisibility[],
+  ): void {
     const now = Date.now();
     const sockets = this.ctx
       .getWebSockets(userId)
@@ -249,7 +259,8 @@ export class Hub {
     if (sockets.length === 0) return;
     const role = this.roleOf(userId);
     if (role === null) return;
-    const message: NotificationsMessage = { t: "notifications", unread: unreadCount(this.sql, userId, role), ...extra };
+    const visible = visibleFilter(this.sql, userId, role, role === "owner" || role === "admin" ? undefined : projects());
+    const message: NotificationsMessage = { t: "notifications", unread: unreadCount(this.sql, userId, visible, now), ...extra };
     const frame = JSON.stringify(message);
     for (const ws of sockets) sendRaw(ws, frame);
   }
@@ -310,6 +321,9 @@ export class Hub {
       return;
     }
     const ids = this.visibleTo(userId, role, projects);
+    // The unread count hides projects the user cannot see, so a changed set changes it (an owner's or
+    // admin's set is every project, whatever was written).
+    let recount = false;
     for (const ws of sockets) {
       const att = attachmentOf(ws);
       const changed =
@@ -319,7 +333,9 @@ export class Hub {
       if (!changed && att.role === role) continue;
       ws.serializeAttachment({ ...att, visibleProjectIds: ids, role } satisfies SocketAttachment);
       if (changed) send(ws, { t: "visibility", projectIds: ids ?? projects.map((p) => p.id) });
+      if (changed && !(ids === null && att.visibleProjectIds === null)) recount = true;
     }
+    if (recount) this.pushNotifications(userId, {}, () => projects);
   }
 
   /** The visible set a socket stores: null (every project) for an owner or admin. */

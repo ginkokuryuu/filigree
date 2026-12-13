@@ -397,7 +397,8 @@ describe("hub", () => {
 
     const t = tx(secret, [createOp(secret)]);
     a.send({ t: "tx", tx: t });
-    const fanOut = await bs.next();
+    // The visibility change is followed by the unread count (Task 2.4), which this test does not need.
+    const fanOut = await bs.next((m) => m.t !== "notifications");
     expect(fanOut).toMatchObject({ t: "changes", more: false });
     expect(entityIds(fanOut)).toEqual(issueIds(t));
   });
@@ -459,7 +460,7 @@ describe("hub", () => {
     await okSubmit(ws.stub, as(ws.owner), hidden);
     const sentinel = tx(ws.projectId, [createOp(ws.projectId)]);
     await okSubmit(ws.stub, as(ws.owner), sentinel);
-    expect(entityIds(await bs.next())).toEqual(issueIds(sentinel));
+    expect(entityIds(await bs.next((m) => m.t !== "notifications"))).toEqual(issueIds(sentinel));
   });
 
   it("resnapshot when lastSyncId is below the pruned floor", async () => {

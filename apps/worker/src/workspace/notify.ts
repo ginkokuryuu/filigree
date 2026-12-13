@@ -6,13 +6,14 @@ import { canSeeProject, mentionedUserIds, type Role } from "@filigree/domain";
 import {
   NOTIFICATION_KINDS,
   NOTIFICATION_PAGE_SIZE,
+  NOTIFICATION_RETENTION_DAYS,
   type Actor,
   type Notification,
   type NotificationKind,
   type NotificationPage,
 } from "@filigree/sync";
 import { CountingSql } from "./apply";
-import { visibleProjectIds } from "./visibility";
+import { visibleProjectIds, type ProjectVisibility } from "./visibility";
 
 /** What one op of a committed transaction did that may notify someone (`ApplyResult.notify`). */
 export type NotifyEvent =
@@ -155,37 +156,50 @@ export function writeNotifications(
 
 /**
  * The projects whose notifications `userId` sees, as JSON for `json_each`; null for every project (an
- * owner or admin). Read per request: a project the user can no longer see drops out of the list and
- * the count at once.
+ * owner or admin). Read per request or per event: a project the user can no longer see drops out of the
+ * list and the count at once. `projects`: one `listProjects` read shared by every user of the event.
  */
-function visibleFilter(sql: SqlStorage, userId: string, role: Role): string | null {
+export function visibleFilter(sql: SqlStorage, userId: string, role: Role, projects?: readonly ProjectVisibility[]): string | null {
   if (role === "owner" || role === "admin") return null;
-  return JSON.stringify(visibleProjectIds(sql, userId, role));
+  return JSON.stringify(visibleProjectIds(sql, userId, role, projects));
 }
 
 const IN_VISIBLE = "AND project_id IN (SELECT value FROM json_each(?))";
 
-/** The user's unread notifications in projects they can see. */
-export function unreadCount(sql: SqlStorage, userId: string, role: Role): number {
-  const visible = visibleFilter(sql, userId, role);
-  const query = `SELECT count(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL ${visible === null ? "" : IN_VISIBLE}`;
-  return sql.exec<{ n: number }>(query, userId, ...(visible === null ? [] : [visible])).one().n;
+/** The oldest `created_at` that still counts (exclusive): `NOTIFICATION_RETENTION_DAYS` before `now`. */
+const windowStart = (now: number): number => now - NOTIFICATION_RETENTION_DAYS * 86_400_000;
+
+/**
+ * The user's unread notifications in the projects `visible` names (`visibleFilter`), within the
+ * retention window. A range of the key, so it reads at most one window of the user's rows.
+ */
+export function unreadCount(sql: SqlStorage, userId: string, visible: string | null, now: number): number {
+  const query = `SELECT count(*) AS n FROM notifications WHERE user_id = ? AND created_at > ? AND read_at IS NULL ${visible === null ? "" : IN_VISIBLE}`;
+  return sql.exec<{ n: number }>(query, userId, windowStart(now), ...(visible === null ? [] : [visible])).one().n;
 }
 
 /** A list cursor: the last row's `created_at` and `id`, as `<createdAt>:<id>`. */
 const CURSOR = /^(\d{1,16}):([0-9a-f-]{36})$/;
 
 /**
- * One page of the user's notifications, newest first, `NOTIFICATION_PAGE_SIZE` at most, without the
- * projects they can no longer see; read backwards along the primary key, so a page reads about as many
- * rows as it returns. `cursor`: the previous page's `nextCursor`. "bad_cursor" for a malformed one.
+ * One page of the user's notifications, newest first, `NOTIFICATION_PAGE_SIZE` at most, within the
+ * retention window and without the projects they can no longer see; read backwards along the primary
+ * key, so a page reads about as many rows as it returns. `cursor`: the previous page's `nextCursor`.
+ * "bad_cursor" for a malformed one.
  */
-export function listNotifications(sql: SqlStorage, userId: string, role: Role, cursor: string | null): NotificationPage | "bad_cursor" {
+export function listNotifications(
+  sql: SqlStorage,
+  userId: string,
+  role: Role,
+  cursor: string | null,
+  now: number,
+): NotificationPage | "bad_cursor" {
   const after = cursor === null ? null : CURSOR.exec(cursor);
   if (after === null && cursor !== null) return "bad_cursor";
+  // Once per request: the page and the unread count share it.
   const visible = visibleFilter(sql, userId, role);
-  const bindings: unknown[] = [userId];
-  let where = "user_id = ?";
+  const bindings: unknown[] = [userId, windowStart(now)];
+  let where = "user_id = ? AND created_at > ?";
   if (after !== null) {
     where += " AND (created_at, id) < (?, ?)";
     bindings.push(Number(after[1]), after[2]);
@@ -207,7 +221,7 @@ export function listNotifications(sql: SqlStorage, userId: string, role: Role, c
   return {
     items: page.map(toNotification),
     nextCursor: rows.length > NOTIFICATION_PAGE_SIZE && last !== undefined ? `${last.created_at}:${last.id}` : null,
-    unread: unreadCount(sql, userId, role),
+    unread: unreadCount(sql, userId, visible, now),
   };
 }
 

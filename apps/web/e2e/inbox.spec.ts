@@ -24,24 +24,25 @@ test("after A assigns B, B's Inbox row shows 1 unread, and E marks it read", asy
 
   await inboxRow.click();
   await expect(b.page).toHaveURL(new RegExp(`/w/${team.slug}/inbox`));
-  const notification = b.page.getByRole("listitem").getByRole("link", { name: /^Unread\. .* assigned you: WEB-\d+ Review the release notes/ });
-  await expect(notification).toBeVisible();
+  const header = b.page.locator("header").filter({ has: b.page.getByRole("heading", { name: "Inbox" }) });
+  await expect(header).toContainText("1 unread");
+  // The key first (layout §9), then who did what, when, and "unread" last.
+  const rows = b.page.getByRole("listitem").getByRole("link");
+  const unread = rows.filter({ hasText: "Review the release notes" });
+  await expect(unread).toHaveAccessibleName(new RegExp(`^WEB-\\d+ Review the release notes, ${a.userId} assigned you, .+, unread$`));
 
   // J focuses the first row, E marks it read.
   await b.page.keyboard.press("j");
-  await expect(notification).toBeFocused();
+  await expect(unread).toBeFocused();
   await b.page.keyboard.press("e");
-  await expect(b.page.getByRole("listitem").getByRole("link", { name: /assigned you: WEB-\d+ Review the release notes/ })).toHaveAccessibleName(
-    /^(?!Unread)/,
-  );
+  await expect(unread).toHaveAccessibleName(new RegExp(`^WEB-\\d+ Review the release notes, ${a.userId} assigned you, [^,]+$`));
+  await expect(header).toContainText("0 unread");
   await expect(inboxRow).toHaveAccessibleName("Inbox");
   await expect(b.page.getByTestId("inbox-unread")).toHaveCount(0);
 
   // The read sticks: after a reload the first page says so.
   await b.page.reload();
-  await expect(b.page.getByRole("listitem").getByRole("link", { name: /assigned you: WEB-\d+ Review the release notes/ })).toBeVisible({
-    timeout: 15_000,
-  });
-  await expect(b.page.getByRole("listitem").getByRole("link", { name: /^Unread\./ })).toHaveCount(0);
+  await expect(rows.filter({ hasText: "Review the release notes" })).toBeVisible({ timeout: 15_000 });
+  await expect(rows.filter({ hasText: "Review the release notes" })).toHaveAccessibleName(/assigned you, [^,]+$/);
   await expect(inboxRow).toHaveAccessibleName("Inbox");
 });
