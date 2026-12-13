@@ -531,13 +531,24 @@ describe("session hardening", () => {
     const mine = (await connect(ws, ws.ownerCookie)).sock;
     const mineInSecond = await openSocket(second.workspaceId, ws.ownerCookie);
     const theirs = (await connect(ws, otherSession)).sock;
-
-    const res = await api("POST", "/api/auth/sign-out", ws.ownerCookie);
-    expect(res.status).toBe(200);
-    expect((await mine.closed).code).toBe(4401);
-    expect((await mineInSecond.closed).code).toBe(4401);
-    // The same user's other session is not signed out.
-    theirs.sendRaw(KEEPALIVE_PING);
-    expect(await theirs.nextRaw((r) => r === KEEPALIVE_PONG)).toBe(KEEPALIVE_PONG);
+    const objects = [ws.stub, workspaceStub(env, second.workspaceId)];
+    const instances = await Promise.all(objects.map((stub) => runInDurableObject(stub, (instance) => instance)));
+    // Each object's `webSocketClose` runs only after the client end has seen the close, and it logs a route
+    // mark. Logged from the object's I/O context, the mark reaches Vitest late (the pool buffers it), so a
+    // close still in flight when this, the file's last test, ends fails the run with "Closing rpc while
+    // onUserConsoleLog was pending". The test waits for both objects to have handled the close.
+    const closeHandled = vi.spyOn(WorkspaceObject.prototype, "webSocketClose");
+    try {
+      const res = await api("POST", "/api/auth/sign-out", ws.ownerCookie);
+      expect(res.status).toBe(200);
+      expect((await mine.closed).code).toBe(4401);
+      expect((await mineInSecond.closed).code).toBe(4401);
+      // The same user's other session is not signed out.
+      theirs.sendRaw(KEEPALIVE_PING);
+      expect(await theirs.nextRaw((r) => r === KEEPALIVE_PONG)).toBe(KEEPALIVE_PONG);
+      await vi.waitFor(() => expect(instances.map((i) => closeHandled.mock.contexts.includes(i))).toEqual([true, true]));
+    } finally {
+      closeHandled.mockRestore();
+    }
   });
 });
