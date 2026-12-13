@@ -3,7 +3,7 @@ import type { Issue, Member, Project, ProjectMember, WorkflowState } from "@fili
 import type { AckMessage, Change, EntityName, SnapshotPage, Transaction } from "@filigree/sync";
 import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openPersistence, type Persistence } from "./persist";
+import { DB_VERSION, openPersistence, type Persistence } from "./persist";
 import { WorkspaceStore } from "./workspace-store";
 
 const W = "w1";
@@ -76,6 +76,7 @@ function track(inner: Persistence): Tracked {
     writes,
     outboxWrites,
     load: () => inner.load(),
+    loadOutbox: () => inner.loadOutbox(),
     save: (delta) => {
       const p = inner.save(delta);
       writes.push(p);
@@ -540,5 +541,86 @@ describe("workspace store", () => {
     store.applyChanges(W, [change({ syncId: 11, action: "update", data: { title: "After" } })]);
     expect(store.issues.get("i1")?.title).toBe("After");
     expect(store.lastSyncIds).toEqual({ [W]: 11 });
+  });
+
+  it("clearProjects removes those projects' rows and keeps their pending txs", async () => {
+    const { store, persistence } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    const pendingTx = update("i2", { title: "Pending" }, "tx-i2", "p2");
+    store.applyLocal(pendingTx);
+
+    store.clearProjects(W, ["p2"]);
+
+    expect(store.projects.has("p2")).toBe(false);
+    expect(store.issues.has("i2")).toBe(false);
+    expect(store.projectMembers.size).toBe(0);
+    expect([...store.workflowStates.keys()].sort()).toEqual(["s1", "s2"]);
+    expect(store.members.has(ME)).toBe(true);
+    expect(store.issues.get("i1")).toMatchObject({ title: "Old title" });
+    expect(store.pendingTransactions()).toEqual([pendingTx]);
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2"] }); // the caller decides what is loaded
+    await settle(persistence);
+    expect(await outboxInDb()).toEqual([pendingTx]);
+  });
+
+  it("projectsHeld lists the projects with rows or pending txs", async () => {
+    const { store } = await newStore();
+    expect(store.projectsHeld(W)).toEqual(new Set());
+    store.loadSnapshotPage(
+      page({ object: W, syncId: 10, entities: [{ entity: "member", rows: [{ ...member }] }, { entity: "issue", rows: [{ ...i1 }] }] }),
+    );
+    store.applyLocal({ id: "tx-new", projectId: "p9", ops: [{ kind: "issue.create", issueId: "i9", projectId: "p9", title: "N" }] });
+
+    expect(store.projectsHeld(W)).toEqual(new Set(["p1", "p9"]));
+    expect(store.projectsHeld(`${W}:p1`)).toEqual(new Set(["p9"])); // pending txs are not per object
+  });
+
+  it("reconcileOutbox drops txs another tab settled", async () => {
+    const a = await newStore();
+    a.store.loadSnapshotPage(fullSnapshot());
+    const settled = update("i1", { title: "Settled elsewhere" }, "tx-settled");
+    const open = update("i2", { title: "Still open" }, "tx-open", "p2");
+    a.store.applyLocal(settled);
+    a.store.applyLocal(open);
+    await Promise.all(a.persistence.outboxWrites);
+
+    // Another tab (here: a second store on the database) adopted both, then got tx-settled's reject.
+    const b = await newStore();
+    b.store.rollback("tx-settled");
+    await Promise.all(b.persistence.outboxWrites);
+
+    const reconciling = a.store.reconcileOutbox();
+    const later = update("i1", { title: "Made during the read" }, "tx-later");
+    a.store.applyLocal(later);
+    await reconciling;
+
+    expect(a.store.pendingTransactions()).toEqual([open, later]);
+    expect(a.store.issues.get("i1")).toMatchObject({ title: "Made during the read", pending: true });
+    expect(a.store.issues.get("i2")).toMatchObject({ title: "Still open", pending: true });
+    a.store.rollback("tx-later");
+    expect(a.store.issues.get("i1")).toMatchObject({ title: "Old title", pending: false });
+  });
+
+  it("a version 1 outbox is carried into version 2", async () => {
+    const tx1 = update("i1", { title: "One" }, "tx-1");
+    const tx2 = update("i1", { title: "Two" }, "tx-2");
+    const v1 = await openDB(`filigree:${workspaceId}`, 1, {
+      upgrade(db) {
+        db.createObjectStore("entities", { keyPath: ["entity", "id"] });
+        db.createObjectStore("outbox");
+        db.createObjectStore("meta");
+      },
+    });
+    await v1.put("outbox", tx1, 0);
+    await v1.put("outbox", tx2, 1);
+    v1.close();
+
+    const { store, persistence } = await newStore();
+    expect(DB_VERSION).toBe(2);
+    expect(store.pendingTransactions()).toEqual([tx1, tx2]);
+    store.loadSnapshotPage(fullSnapshot());
+    store.confirm(ack("tx-1", 11));
+    await settle(persistence);
+    expect(await outboxInDb()).toEqual([tx2]);
   });
 });

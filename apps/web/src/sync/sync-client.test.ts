@@ -164,6 +164,7 @@ function track(inner: Persistence): Tracked {
   return {
     writes,
     load: () => inner.load(),
+    loadOutbox: () => inner.loadOutbox(),
     save: (delta) => record(inner.save(delta)),
     putOutbox: (tx) => record(inner.putOutbox(tx)),
     deleteOutbox: (ids) => record(inner.deleteOutbox(ids)),
@@ -214,12 +215,16 @@ function newClient(store: WorkspaceStore, server: FakeServer = new FakeServer(()
   return { client, server, sockets, socket, onReject, onSignedOut, onRemoved };
 }
 
-/** Opens the socket and plays the server's side of a hello up to `caught-up` at `syncId`. */
-function goLive(socket: FakeSocket, syncId: number, projectIds = ["p1", "p2"]): void {
+/**
+ * Opens the socket and plays the server's side of a hello up to `caught-up` at `syncId`, then waits
+ * for the client's outbox read and resend.
+ */
+async function goLive(socket: FakeSocket, syncId: number, projectIds = ["p1", "p2"]): Promise<void> {
   socket.open();
   socket.receive({ t: "visibility", projectIds });
   socket.receive({ t: "changes", changes: [], more: false, upTo: syncId });
   socket.receive({ t: "caught-up", syncId });
+  await flush();
 }
 
 /** Lets the 200 ms debounce fire, then waits for every write the store started. */
@@ -230,7 +235,7 @@ async function settle(persistence: Tracked): Promise<void> {
 
 /** Lets pending promise chains (fake fetches, page handling) run. */
 const flush = async (): Promise<void> => {
-  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 };
 
 async function outboxInDb(): Promise<Transaction[]> {
@@ -250,6 +255,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const f of cleanup.splice(0).reverse()) f();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -284,6 +290,7 @@ describe("sync client", () => {
     socket().receive({ t: "visibility", projectIds: ["p1", "p2"] });
     socket().receive({ t: "changes", changes: [], more: false, upTo: 10 });
     socket().receive({ t: "caught-up", syncId: 10 });
+    await flush();
     expect(client.status).toBe("live");
     // After a first load, the first visibility changes nothing.
     expect(server.requests).toHaveLength(2);
@@ -348,7 +355,7 @@ describe("sync client", () => {
     const { store } = await loadedStore();
     const { client, sockets, socket } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
     const txId = client.mutate([updateOp("i-p1", "Mine")]);
     expect(socket().txIds()).toEqual([txId]);
 
@@ -362,6 +369,7 @@ describe("sync client", () => {
     socket().receive({ t: "changes", changes: [], more: false, upTo: 10 });
     expect(socket().txIds()).toEqual([]); // not during catch-up
     socket().receive({ t: "caught-up", syncId: 10 });
+    await flush();
     expect(socket().messages()).toEqual([
       { t: "hello", object: W, lastSyncId: 10 },
       { t: "tx", tx: { id: txId, projectId: "p1", ops: [updateOp("i-p1", "Mine")] } },
@@ -382,6 +390,8 @@ describe("sync client", () => {
     expect(socket().txIds()).toEqual([]);
 
     socket().receive({ t: "caught-up", syncId: 10 });
+
+    await flush();
     expect(socket().txIds()).toEqual([first, second]);
   });
 
@@ -389,7 +399,7 @@ describe("sync client", () => {
     const { store } = await loadedStore();
     const { client, socket, onReject } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
 
     for (const code of ["forbidden", "invalid", "not_found", "conflict"] as const) {
       const txId = client.mutate([updateOp("i-p1", `Try ${code}`)]);
@@ -406,7 +416,7 @@ describe("sync client", () => {
     const { store } = await loadedStore();
     const { client, socket, onReject } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
     const txId = client.mutate([updateOp("i-p1", "Later")]);
 
     socket().receive({ t: "reject", txId, code: "rate_limited", message: "slow down" });
@@ -441,6 +451,7 @@ describe("sync client", () => {
     const txId = client.mutate([updateOp("i-p1", "Kept")]);
 
     socket().receive({ t: "resnapshot" });
+    expect(client.status).toBe("offline"); // waiting to reconnect
     expect(store.lastSyncIds).toEqual({});
     expect(store.projects.size).toBe(0);
     expect(sockets[0]!.closedWith).toBe(1000);
@@ -454,7 +465,7 @@ describe("sync client", () => {
     // The outbox survives a resnapshot.
     expect(store.issues.get("i-p1")).toMatchObject({ title: "Kept", pending: true });
     expect(sockets).toHaveLength(2);
-    goLive(socket(), 20, ["p1"]);
+    await goLive(socket(), 20, ["p1"]);
     expect(socket().messages()).toEqual([
       { t: "hello", object: W, lastSyncId: 20 },
       { t: "tx", tx: { id: txId, projectId: "p1", ops: [updateOp("i-p1", "Kept")] } },
@@ -465,7 +476,7 @@ describe("sync client", () => {
     const { store } = await loadedStore();
     const { client, sockets, socket, onSignedOut, onRemoved } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
 
     socket().serverClose(4401);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -533,7 +544,7 @@ describe("sync client", () => {
     const { store } = await loadedStore();
     const { client, socket } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
 
     socket().receive({
       t: "changes",
@@ -554,7 +565,7 @@ describe("sync client", () => {
     const { store, persistence } = await loadedStore();
     const { client, socket } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
 
     const txId = client.mutate([{ kind: "issue.create", issueId: "i-new", projectId: "p1", title: "Fresh" }]);
     await settle(persistence);
@@ -573,7 +584,7 @@ describe("sync client", () => {
     const { store } = await loadedStore();
     const { client, socket } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
 
     expect(() => client.mutate([updateOp("i-p1", "A"), updateOp("i-p2", "B")])).toThrow(/project/);
     expect(() =>
@@ -605,7 +616,7 @@ describe("sync client", () => {
       new FakeServer((q) => (q.cursor === null ? backfill[0]! : backfill[1]!)),
     );
     await client.start();
-    goLive(socket(), 12);
+    await goLive(socket(), 12);
 
     // p5's row does not come back (the snapshot route ignores a project the caller cannot see yet).
     socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3", "p5"] });
@@ -633,7 +644,7 @@ describe("sync client", () => {
       ),
     );
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
     socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
 
     socket().receive({
@@ -703,7 +714,7 @@ describe("sync client", () => {
       }),
     );
     await client.start();
-    goLive(socket(), 12);
+    await goLive(socket(), 12);
     socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
     await flush();
     expect(server.requests.map((r) => r.cursor)).toEqual([null, "b1"]);
@@ -716,7 +727,7 @@ describe("sync client", () => {
 
     await vi.advanceTimersByTimeAsync(250);
     expect(sockets).toHaveLength(2);
-    goLive(socket(), 12, ["p1", "p2", "p3"]);
+    await goLive(socket(), 12, ["p1", "p2", "p3"]);
     await flush();
     expect(server.requests.map((r) => r.cursor)).toEqual([null, "b1", null]);
     await vi.advanceTimersByTimeAsync(250);
@@ -731,7 +742,7 @@ describe("sync client", () => {
     const { store } = await loadedStore();
     const { client, socket } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
     client.mutate([updateOp("i-p2", "Never sent")]);
     const kept = client.mutate([updateOp("i-p1", "Kept")]);
 
@@ -765,7 +776,7 @@ describe("sync client", () => {
       ),
     );
     await client.start();
-    goLive(socket(), 12);
+    await goLive(socket(), 12);
 
     socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3", "p4"] });
     await flush();
@@ -799,7 +810,7 @@ describe("sync client", () => {
     const { store } = await loadedStore();
     const { client, socket } = newClient(store);
     await client.start();
-    goLive(socket(), 10);
+    await goLive(socket(), 10);
 
     await vi.advanceTimersByTimeAsync(KEEPALIVE_MS);
     expect(socket().sent.filter((s) => s === KEEPALIVE_PING)).toHaveLength(1);
@@ -809,5 +820,163 @@ describe("sync client", () => {
 
     expect(client.status).toBe("live");
     expect(socket().closedWith).toBeNull();
+  });
+
+  it("a failed snapshot page is retried from its cursor", async () => {
+    const { store } = await newStore();
+    let failed = false;
+    const { client, server, sockets } = newClient(
+      store,
+      new FakeServer((q) => {
+        if (q.cursor === null) return page([{ entity: "member", rows: [member] }], { object: W, syncId: 7, nextCursor: "c1" });
+        if (!failed) {
+          failed = true;
+          return 503;
+        }
+        return page(projectRows("p1", "WEB"));
+      }),
+    );
+
+    void client.start();
+    await flush();
+    expect(server.requests.map((r) => r.cursor)).toEqual([null, "c1"]);
+    expect(client.status).toBe("offline");
+    expect(sockets).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+    expect(server.requests.map((r) => r.cursor)).toEqual([null, "c1", "c1"]);
+    expect(client.loadProgress).toEqual({ pages: 2, done: true });
+    expect(store.lastSyncIds).toEqual({ [W]: 7 });
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("reconnect backoff doubles to 10 s and resets on caught-up", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0); // the shortest jittered wait: half the ceiling
+    const { store } = await loadedStore();
+    const { client, sockets, socket } = newClient(store);
+    await client.start();
+    socket().serverClose(1006);
+
+    for (const ms of [125, 250, 500, 1000, 2000, 4000, 5000, 5000]) {
+      const before = sockets.length;
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(sockets).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(before + 1);
+      socket().serverClose(1006);
+    }
+
+    await vi.advanceTimersByTimeAsync(5000);
+    await goLive(socket(), 10);
+    socket().serverClose(1006);
+    const before = sockets.length;
+    await vi.advanceTimersByTimeAsync(125);
+    expect(sockets).toHaveLength(before + 1);
+  });
+
+  it("HTTP 401 and 403 from the snapshot and backfill routes end the session", async () => {
+    const base = workspaceId;
+    for (const status of [401, 403]) {
+      workspaceId = base + "-" + status; // a fresh database each round
+      // First load.
+      const first = newClient((await newStore()).store, new FakeServer(() => status));
+      await first.client.start();
+      expect(first.sockets).toHaveLength(0);
+      expect(first.client.status).toBe("offline");
+
+      // Backfill.
+      const { store } = await loadedStore();
+      const second = newClient(store, new FakeServer(() => status));
+      await second.client.start();
+      await goLive(second.socket(), 10);
+      second.socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+      await flush();
+      expect(second.client.status).toBe("offline");
+      expect(second.socket().closedWith).toBe(1000);
+
+      for (const c of [first, second]) {
+        expect(c.onSignedOut).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+        expect(c.onRemoved).toHaveBeenCalledTimes(status === 403 ? 1 : 0);
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(first.sockets).toHaveLength(0);
+      expect(second.sockets).toHaveLength(1);
+    }
+  });
+
+  it("a restarted backfill drops rows that left the project between attempts", async () => {
+    const { store } = await loadedStore();
+    const pageTwo = deferred<SnapshotPage>();
+    let attempt = 0;
+    const { client, sockets, socket } = newClient(
+      store,
+      new FakeServer((q) => {
+        if (q.cursor === null) {
+          attempt++;
+          // Between the attempts, state s-p3old was deleted and issue i-moved left p3.
+          const states = attempt === 1 ? [state("s-p3", "p3"), state("s-p3old", "p3")] : [state("s-p3", "p3")];
+          const issues = attempt === 1 ? [issue("i-moved", "p3", { number: 2 })] : [];
+          return page(
+            [
+              { entity: "project", rows: [project("p3", "OPS")] },
+              { entity: "workflow_state", rows: states },
+              { entity: "issue", rows: issues },
+            ],
+            { object: W, syncId: attempt === 1 ? 12 : 15, nextCursor: "b1" },
+          );
+        }
+        return attempt === 1 ? pageTwo.promise : page([{ entity: "issue", rows: [issue("i-p3", "p3")] }]);
+      }),
+    );
+    await client.start();
+    await goLive(socket(), 12);
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+    await flush();
+    expect(store.workflowStates.has("s-p3old")).toBe(true);
+    // A pending edit of the project survives the restart.
+    const pendingTx = client.mutate([updateOp("i-moved", "Mine")]);
+
+    socket().serverClose(1006); // interrupted on page 2
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+    await goLive(socket(), 15, ["p1", "p2", "p3"]);
+    await flush();
+
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2", "p3"] });
+    expect(store.workflowStates.has("s-p3old")).toBe(false);
+    expect(store.issues.has("i-moved")).toBe(false);
+    expect(store.issues.get("i-p3")).toMatchObject({ key: "OPS-1" });
+    expect(store.workflowStates.has("s-p3")).toBe(true);
+    expect(store.pendingTransactions().map((t) => t.id)).toEqual([pendingTx]);
+    // Other projects' rows are untouched.
+    expect(store.issues.get("i-p1")).toMatchObject({ key: "WEB-1" });
+  });
+
+  it("a tx another tab settled is dropped at caught-up, not resent", async () => {
+    // Tab B made X and Y; tab A opened and adopted both; then B got X rejected and rolled it back.
+    const tabB = await loadedStore();
+    const x = { id: "tx-x", projectId: "p1", ops: [updateOp("i-p1", "Rolled back in B")] };
+    const y = { id: "tx-y", projectId: "p2", ops: [updateOp("i-p2", "Still open")] };
+    tabB.store.applyLocal(x);
+    tabB.store.applyLocal(y);
+    await settle(tabB.persistence);
+
+    const tabA = await newStore();
+    expect(tabA.store.pendingTransactions().map((t) => t.id)).toEqual(["tx-x", "tx-y"]);
+    tabB.store.rollback("tx-x");
+    await settle(tabB.persistence);
+
+    const { client, socket, onReject } = newClient(tabA.store);
+    await client.start();
+    await goLive(socket(), 10);
+
+    // X: dropped without a resend or a toast. Y, still in the shared outbox: resent as before.
+    expect(socket().txIds()).toEqual(["tx-y"]);
+    expect(onReject).not.toHaveBeenCalled();
+    expect(tabA.store.pendingTransactions().map((t) => t.id)).toEqual(["tx-y"]);
+    expect(tabA.store.issues.get("i-p1")).toMatchObject({ title: "Old title", pending: false });
+    expect(tabA.store.issues.get("i-p2")).toMatchObject({ title: "Still open", pending: true });
+    expect(client.status).toBe("live");
   });
 });

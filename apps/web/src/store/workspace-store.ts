@@ -77,17 +77,15 @@ function identityOf(entity: EntityName, row: Row): string {
   }
 }
 
-/** The project a row belongs to, as `Change.projectId` names it: a project's own id, null for a member. */
-function projectOf(entity: EntityName, row: Row): string | null {
-  switch (entity) {
-    case "member":
-      return null;
-    case "project":
-      return String(row.id);
-    default:
-      return String(row.projectId);
-  }
+/**
+ * The project a row belongs to, as `Change.projectId` names it: a project's own id, the `projectId`
+ * of another project entity, null for a workspace entity (a member).
+ */
+export function projectOfRow(entity: EntityName, row: Row): string | null {
+  if (!PROJECT_ENTITIES.includes(entity)) return null;
+  return String(entity === "project" ? row.id : row.projectId);
 }
+const projectOf = projectOfRow;
 
 /** The entities an op writes. */
 function targetsOf(op: Op): [EntityName, string][] {
@@ -173,6 +171,7 @@ export class WorkspaceStore {
       loadBackfillPage: action,
       markProjectsLoaded: action,
       dropProject: action,
+      clearProjects: action,
       applyChanges: action,
       advanceCursor: action,
       applyLocal: action,
@@ -291,11 +290,7 @@ export class WorkspaceStore {
    */
   dropProject(object: ObjectName, projectId: string): void {
     const pass = new Pass();
-    for (const entity of PROJECT_ENTITIES) {
-      for (const [id, c] of this.confirmed[entity]) {
-        if (c.object === object && projectOf(entity, c.row) === projectId) this.removeRow(pass, entity, id);
-      }
-    }
+    this.removeProjectRows(pass, object, new Set([projectId]));
     this.pending = this.pending.filter((p) => {
       if (p.tx.projectId !== projectId) return true;
       pass.touchTx(p);
@@ -305,6 +300,29 @@ export class WorkspaceStore {
     const loaded = this.loaded[object];
     if (loaded !== undefined) this.setLoaded(pass, object, loaded.filter((id) => id !== projectId));
     this.finish(pass);
+  }
+
+  /**
+   * Removes the confirmed rows of these projects that `object` owns (issues, project members,
+   * workflow states and the project), so a restarted backfill drops rows that left a project between
+   * its attempts. Pending transactions, the outbox and `loadedProjects` are left alone.
+   */
+  clearProjects(object: ObjectName, projectIds: readonly string[]): void {
+    const pass = new Pass();
+    this.removeProjectRows(pass, object, new Set(projectIds));
+    this.finish(pass);
+  }
+
+  /** The projects `object` holds any confirmed row or pending transaction of. */
+  projectsHeld(object: ObjectName): Set<string> {
+    const ids = new Set<string>();
+    for (const entity of PROJECT_ENTITIES) {
+      for (const c of this.confirmed[entity].values()) {
+        if (c.object === object) ids.add(projectOf(entity, c.row)!);
+      }
+    }
+    for (const p of this.pending) if (p.tx.projectId !== null) ids.add(p.tx.projectId);
+    return ids;
   }
 
   /**
@@ -396,6 +414,29 @@ export class WorkspaceStore {
     this.finish(pass);
   }
 
+  /**
+   * Drops the unacknowledged transactions that another tab settled: every tab adopts the shared
+   * outbox, and the tab that gets a transaction's ack or reject deletes it there. A transaction
+   * pending when the read starts and missing from the persisted outbox is dropped and its entities
+   * rebuilt from the confirmed rows, with no reject reported. Safe for an acked one only once the
+   * cursor covers its change (the sync client calls this at `caught-up`). Transactions applied while
+   * the read runs are kept.
+   */
+  async reconcileOutbox(): Promise<void> {
+    const candidates = new Set(this.pendingTransactions().map((tx) => tx.id));
+    if (candidates.size === 0) return;
+    const persisted = new Set((await this.persistence.loadOutbox()).map((tx) => tx.id));
+    runInAction(() => {
+      const pass = new Pass();
+      this.pending = this.pending.filter((p) => {
+        if (p.ack !== null || !candidates.has(p.tx.id) || persisted.has(p.tx.id)) return true;
+        pass.touchTx(p);
+        return false;
+      });
+      this.finish(pass);
+    });
+  }
+
   /** Unacknowledged transactions, oldest first; each carries its `projectId` scope. */
   pendingTransactions(): Transaction[] {
     return this.pending.filter((p) => p.ack === null).map((p) => p.tx);
@@ -413,6 +454,14 @@ export class WorkspaceStore {
     if (!this.confirmed[entity].delete(id)) return;
     pass.dirty[entity].add(id);
     pass.touch(entity, id);
+  }
+
+  private removeProjectRows(pass: Pass, object: ObjectName, projectIds: ReadonlySet<string>): void {
+    for (const entity of PROJECT_ENTITIES) {
+      for (const [id, c] of this.confirmed[entity]) {
+        if (c.object === object && projectIds.has(projectOf(entity, c.row)!)) this.removeRow(pass, entity, id);
+      }
+    }
   }
 
   private clearObjectIn(pass: Pass, object: ObjectName): void {

@@ -18,7 +18,6 @@ import {
   type Change,
   type ChangesMessage,
   type ClientMessage,
-  type EntityName,
   type ObjectName,
   type Op,
   type RejectCode,
@@ -29,7 +28,7 @@ import {
   type TxId,
 } from "@filigree/sync";
 import { makeObservable, observableRef, runInAction } from "mobx";
-import type { WorkspaceStore } from "../store/workspace-store";
+import { projectOfRow, type WorkspaceStore } from "../store/workspace-store";
 
 /** What the client needs of a WebSocket. A browser `WebSocket` is one. */
 export interface WebSocketLike {
@@ -122,12 +121,6 @@ class HttpError extends Error {
 
 const utf8 = new TextEncoder();
 
-/** The project a snapshot row belongs to: a project row's own id; none for a member. */
-function projectOfRow(entity: EntityName, row: Record<string, unknown>): string | null {
-  if (entity === "member") return null;
-  return String(entity === "project" ? row.id : row.projectId);
-}
-
 /** A `?projects=` backfill in flight. */
 interface Backfill {
   /** The projects still wanted. A project `visibility` removes leaves this set. */
@@ -168,6 +161,8 @@ export class SyncClient {
    * point (a catch-up still behind the backfill) would put older values over the fresher rows.
    */
   private readonly backfilledAt = new Map<string, SyncId>();
+  /** Set while `caught-up` reconciles the outbox before going live. */
+  private reconciling = false;
   /** The latest `visibility` on the current socket. */
   private visible: ReadonlySet<string> = new Set();
   /** Rate-limited transactions: the next backoff attempt and the pending resend. */
@@ -264,15 +259,45 @@ export class SyncClient {
     this.setProgress({ pages: 0, done: false });
     let cursor: string | null = null;
     do {
-      const page: SnapshotPage = await this.fetchPage(cursor, null, signal);
-      if (signal.aborted) return;
-      if (cursor === null && page.object !== this.object) {
-        throw new Error(`snapshot is for ${String(page.object)}, not ${this.object}`);
-      }
+      // A failed page is retried from its cursor; the restart from page 1 is only for a new start.
+      const page: SnapshotPage | null = await this.fetchPageRetrying(cursor, null, signal, true);
+      if (page === null) return;
+      if (cursor === null) this.checkObject(page);
       this.store.loadSnapshotPage(page);
       cursor = page.nextCursor;
       this.setProgress({ pages: this.progress.pages + 1, done: cursor === null });
     } while (cursor !== null);
+  }
+
+  /**
+   * One page, a failed request retried on the backoff from the same cursor (the cursor carries page
+   * 1's syncId, so the pages stay consistent). HTTP 401 and 403 are thrown, not retried. Null once
+   * `signal` aborts. `offlineWhileWaiting`: show `offline` during the wait (first load only; a
+   * backfill runs while live, and sends must continue).
+   */
+  private async fetchPageRetrying(
+    cursor: string | null,
+    projects: string[] | null,
+    signal: AbortSignal,
+    offlineWhileWaiting: boolean,
+  ): Promise<SnapshotPage | null> {
+    for (let failures = 0; ; failures++) {
+      try {
+        const page = await this.fetchPage(cursor, projects, signal);
+        return signal.aborted ? null : page;
+      } catch (e) {
+        if (signal.aborted) return null;
+        if (e instanceof HttpError && (e.status === 401 || e.status === 403)) throw e;
+        if (offlineWhileWaiting) this.setStatus("offline");
+        await wait(backoffDelay(failures), signal);
+        if (signal.aborted) return null;
+        if (offlineWhileWaiting) this.setStatus("syncing");
+      }
+    }
+  }
+
+  private checkObject(page: SnapshotPage): void {
+    if (page.object !== this.object) throw new Error(`snapshot is for ${String(page.object)}, not ${this.object}`);
   }
 
   private async fetchPage(cursor: string | null, projects: string[] | null, signal: AbortSignal): Promise<SnapshotPage> {
@@ -371,6 +396,7 @@ export class SyncClient {
     for (const r of this.retries.values()) if (r.timer !== null) clearTimeout(r.timer);
     this.retries.clear();
     this.visible = new Set();
+    this.reconciling = false;
   }
 
   // --- messages ---
@@ -440,12 +466,32 @@ export class SyncClient {
     this.forgetPassedBackfills();
   }
 
+  /**
+   * Reconciles the outbox, then resends every unacked transaction this object hosts, in order (the
+   * object replays a known applied ID with its original ack), then goes live. Until then `mutate`
+   * only queues, so the resend keeps the outbox order.
+   */
   private onCaughtUp(syncId: SyncId): void {
     this.store.advanceCursor(this.object, syncId);
     this.reconnectAttempt = 0;
-    if (this.currentStatus === "live") return;
+    if (this.currentStatus === "live" || this.reconciling) return;
+    this.reconciling = true;
+    void this.goLive(this.ws);
+  }
+
+  private async goLive(ws: WebSocketLike | null): Promise<void> {
+    try {
+      // A transaction another tab settled (acked or rejected) is gone from the shared outbox: drop it
+      // here instead of resending it. The object does not record rejects, so a resend could apply a
+      // transaction its own tab rolled back. The cursor covers an acked one's change by now.
+      // Accepted race (Phase 1): a transaction settled between this read and the send is resent.
+      await this.store.reconcileOutbox();
+    } catch (e) {
+      console.error("filigree: outbox read failed; resending every pending transaction", e);
+    }
+    if (this.ws !== ws || ws === null) return; // the socket went meanwhile; teardown reset `reconciling`
+    this.reconciling = false;
     this.setStatus("live");
-    // Every unacked transaction, in order; the object replays a known ID idempotently.
     for (const tx of this.store.pendingTransactions()) if (this.hosts(tx)) this.send({ t: "tx", tx });
   }
 
@@ -487,15 +533,15 @@ export class SyncClient {
     this.backfilledAt.clear();
     this.store.clearObject(this.object);
     this.setProgress({ pages: 0, done: false });
-    this.scheduleReconnect();
-    this.setStatus("syncing");
+    this.scheduleReconnect(); // `offline` until the reconnect starts loading the snapshot
   }
 
   // --- visibility and backfill ---
 
   /**
    * The full set of projects this socket sees. Projects held (loaded, being backfilled, or with rows
-   * in the store) but not in it are dropped, cancelling their backfill. Projects in it that are
+   * or pending transactions in the store; an interrupted backfill can leave rows of a project it never
+   * marked loaded) but not in it are dropped, cancelling their backfill. Projects in it that are
    * neither loaded nor being backfilled are backfilled.
    */
   private onVisibility(projectIds: string[]): void {
@@ -504,7 +550,7 @@ export class SyncClient {
     const backfilling = new Set<string>();
     for (const b of this.backfills) for (const id of b.projects) backfilling.add(id);
 
-    for (const id of new Set([...loaded, ...backfilling, ...this.presentProjects()])) {
+    for (const id of new Set([...loaded, ...backfilling, ...this.store.projectsHeld(this.object)])) {
       if (this.visible.has(id)) continue;
       this.cancelBackfillOf(id);
       this.backfilledAt.delete(id);
@@ -512,15 +558,6 @@ export class SyncClient {
     }
     const added = projectIds.filter((id) => !loaded.includes(id) && !backfilling.has(id));
     if (added.length > 0) void this.backfill(added);
-  }
-
-  /** Projects with any row in the store. An interrupted backfill can leave rows of a project it never marked loaded. */
-  private presentProjects(): Set<string> {
-    const ids = new Set(this.store.projects.keys());
-    for (const row of this.store.workflowStates.values()) ids.add(row.projectId);
-    for (const row of this.store.projectMembers.values()) ids.add(row.projectId);
-    for (const row of this.store.issues.values()) ids.add(row.projectId);
-    return ids;
   }
 
   private backfillOf(projectId: string): Backfill | undefined {
@@ -540,9 +577,10 @@ export class SyncClient {
   }
 
   /**
-   * Pages `snapshot?projects=` to the end; a failed page is retried on the backoff. Then replays the
-   * buffered changes newer than page 1 and marks the projects loaded. Aborted by a socket close,
-   * `resnapshot` or `stop()`, which discards the buffer and leaves `loadedProjects` alone.
+   * Pages `snapshot?projects=` to the end; page 1 first clears those projects' rows, and a failed
+   * page is retried on the backoff. Then replays the buffered changes newer than page 1 and marks the
+   * projects loaded. Aborted by a socket close, `resnapshot` or `stop()`, which discards the buffer
+   * and leaves `loadedProjects` alone.
    */
   private async backfill(projectIds: string[]): Promise<void> {
     const b: Backfill = {
@@ -556,24 +594,16 @@ export class SyncClient {
     const signal = b.abort.signal;
     try {
       let cursor: string | null = null;
-      let failures = 0;
       for (;;) {
-        let page: SnapshotPage;
-        try {
-          page = await this.fetchPage(cursor, [...b.projects], signal);
-        } catch (e) {
-          if (signal.aborted) return;
-          if (e instanceof HttpError && e.status === 401) return this.endSession(CLOSE_SESSION_EXPIRED);
-          if (e instanceof HttpError && e.status === 403) return this.endSession(CLOSE_NOT_A_MEMBER);
-          await wait(backoffDelay(failures++), signal);
-          if (signal.aborted) return;
-          continue;
-        }
-        if (signal.aborted) return;
-        failures = 0;
+        const page: SnapshotPage | null = await this.fetchPageRetrying(cursor, [...b.projects], signal, false);
+        if (page === null) return;
         if (cursor === null) {
+          this.checkObject(page);
           if (page.syncId === null) throw new Error("backfill page 1 has no syncId");
           b.syncId = page.syncId;
+          // Page 1 replaces whatever an interrupted earlier attempt left of these projects, so a row
+          // that left a project between the attempts does not stay. Pending transactions stay.
+          this.store.clearProjects(this.object, [...b.projects]);
         }
         this.store.loadBackfillPage(this.object, this.wantedRows(page, b));
         cursor = page.nextCursor;
@@ -583,6 +613,8 @@ export class SyncClient {
       this.finishBackfill(b);
     } catch (e) {
       if (signal.aborted) return;
+      if (e instanceof HttpError && e.status === 401) return this.endSession(CLOSE_SESSION_EXPIRED);
+      if (e instanceof HttpError && e.status === 403) return this.endSession(CLOSE_NOT_A_MEMBER);
       console.error("filigree: backfill failed", e);
       this.restart();
     } finally {

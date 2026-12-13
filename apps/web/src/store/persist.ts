@@ -49,6 +49,8 @@ export interface Persistence {
    * `SAVE_DEBOUNCE_MS` after the first of them. Resolves once that transaction commits.
    */
   save(delta: StoreDelta): Promise<void>;
+  /** The persisted outbox of every tab, oldest first. */
+  loadOutbox(): Promise<Transaction[]>;
   /** Appends one transaction to the outbox, at once (no debounce). */
   putOutbox(tx: Transaction): Promise<void>;
   /** Removes these transactions from the outbox, at once. IDs not in it are ignored. */
@@ -70,13 +72,25 @@ interface FiligreeDB extends DBSchema {
   meta: { key: string; value: unknown };
 }
 
+export const DB_VERSION = 2;
+
 export async function openPersistence(workspaceId: string): Promise<Persistence> {
-  // Version 1 still: no build has shipped a database with the earlier positional outbox.
-  const db = await openDB<FiligreeDB>(`filigree:${workspaceId}`, 1, {
-    upgrade(db) {
-      db.createObjectStore("entities", { keyPath: ["entity", "id"] });
-      db.createObjectStore("outbox", { autoIncrement: true }).createIndex("id", "id", { unique: true });
-      db.createObjectStore("meta");
+  const db = await openDB<FiligreeDB>(`filigree:${workspaceId}`, DB_VERSION, {
+    async upgrade(db, oldVersion, _newVersion, transaction) {
+      if (oldVersion < 1) {
+        db.createObjectStore("entities", { keyPath: ["entity", "id"] });
+        db.createObjectStore("meta");
+      }
+      // Version 2: the outbox is keyed by an auto-increment number with an `id` index (version 1
+      // keyed it by position). Its transactions are carried over, in order.
+      let carried: Transaction[] = [];
+      if (oldVersion === 1) {
+        carried = await transaction.objectStore("outbox").getAll();
+        db.deleteObjectStore("outbox");
+      }
+      const outbox = db.createObjectStore("outbox", { autoIncrement: true });
+      outbox.createIndex("id", "id", { unique: true });
+      for (const tx of carried) await outbox.add(tx);
     },
   });
   return new IdbPersistence(db);
@@ -181,6 +195,10 @@ class IdbPersistence implements Persistence {
       this.queued = mergeBatch(batch, this.queued ?? emptyBatch());
       for (const w of waiters) w.reject(e);
     }
+  }
+
+  loadOutbox(): Promise<Transaction[]> {
+    return this.db.getAll("outbox");
   }
 
   async putOutbox(transaction: Transaction): Promise<void> {
