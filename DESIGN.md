@@ -290,13 +290,13 @@ Ten label keys, in this order: `grey red orange amber olive green teal blue brow
 
 ### Hierarchy
 - **Headline** (700, 24px/30px): the issue title, sign-in and workspace headings.
-- **Title** (700, 19px/24px): page titles in the 56px header; markdown h1.
+- **Title** (700, 19px/24px): page titles in the 56px header; dialog headings; markdown h1.
 - **Body Long** (400, 16px, line-height 1.6): issue descriptions and comments in the 768px column; inputs on phones (16px prevents zoom).
 - **Name** (600 or 700, 15px): the workspace name in the switcher and the mobile top bar, the wordmark on the workspaces page; at 400 in ink-2 tabular numerals, the page-header count.
 - **Body** (400, 14px/20px): rows, nav, controls, menus, toasts.
 - **Label** (400, 12px/16px): dates, meta, sync status, chip-scale text.
 - **Key** (600, 12px, +0.03em, tabular numerals): issue and project keys (`key-ref`). 14px in the issue breadcrumb.
-- **Caps** (700, 10.5px/16px, +0.14em, uppercase, ink-2): section labels like a map's marginalia: the Projects heading, the column header row, the legend strip label, menu labels, dialog titles, markdown h3 and h4.
+- **Caps** (700, 10.5px/16px, +0.14em, uppercase, ink-2): section labels like a map's marginalia: the Projects heading, the column header row, the legend strip label, menu labels, markdown h3 and h4. Never a dialog title, and never a label set above a heading.
 
 Page-header key chip: 11px, 700, +0.08em, hairline box.
 
@@ -375,7 +375,7 @@ Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16
 The source drops to 0.4 opacity; the overlay is a card on the field ground with the overlay shadow, not rotated; the drop indicator is a 2px water line. These are tokens (`--drag-source`, `--drop`, `--overlay-shadow`); the card component and the board column ground are open for their tasks.
 
 ### Overlays
-- **Dialog:** popover ground, hairline ring, overlay shadow, 3px radius, scrim behind with no blur; caps title.
+- **Dialog:** popover ground, hairline ring, overlay shadow, 3px radius, scrim behind with no blur. Its heading is in sentence case in the Title style (700, 19px/24px, ink) ("New issue", "New project", "Remove member"), with any helper sentence under it in ink-2; never small caps.
 - **Menus and popovers:** popover ground, hairline ring; status icons keep their legend colour when focused; items 44px on coarse pointers; caps menu labels.
 - **Toasts:** popover ground, hairline, 3px radius, overlay shadow, 14px. Icons carry the meaning: error urgent, warning ochre, success wood, info ink-2; text stays ink. The rejected-change toast is the error toast. Bottom-right from 768px, bottom-centre on phones. Copy and duration are open for the task that ships rejection. Loading toasts are not used for pending changes (those show the `unconfirmed` underline); the toaster's `loading` icon override exists only so Sonner never falls back to its own spinner.
 - **Command palette:** 640px wide; opens with no entrance animation, within one frame. Rows, input and grouping are open for Task 2.7.

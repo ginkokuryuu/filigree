@@ -135,7 +135,7 @@ const CreateIssueForm = observer(function CreateIssueForm({
     >
       <form onSubmit={submit} noValidate>
         <div className="flex flex-col gap-1 px-5 pt-5">
-          <DialogTitle className="caps">New issue</DialogTitle>
+          <DialogTitle className="text-lg leading-6 font-bold">New issue</DialogTitle>
           <DialogDescription className="sr-only">Title, description, project and status of the new issue.</DialogDescription>
           <Input
             aria-label="Title"
