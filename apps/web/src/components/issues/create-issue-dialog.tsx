@@ -69,7 +69,9 @@ const CreateIssueForm = observer(function CreateIssueForm({
 }) {
   const { store, client } = useWorkspace();
   const projects = activeProjects(store);
-  const [projectId, setProjectId] = useState(initialProjectId ?? projects[0]?.id);
+  const [pickedProjectId, setProjectId] = useState(initialProjectId);
+  // Derived at render, so a dialog opened before the projects have loaded gets one when they arrive.
+  const projectId = pickedProjectId ?? projects[0]?.id;
   const [stateId, setStateId] = useState<string | undefined>(undefined);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");

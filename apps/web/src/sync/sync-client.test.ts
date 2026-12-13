@@ -13,7 +13,7 @@ import {
 } from "@filigree/sync";
 import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openPersistence, type Persistence } from "../store/persist";
+import { databaseName, openPersistence, type Persistence } from "../store/persist";
 import { WorkspaceStore } from "../store/workspace-store";
 import { SyncClient, type WebSocketLike } from "./sync-client";
 
@@ -184,7 +184,7 @@ let seq = 0;
 const cleanup: (() => void)[] = [];
 
 async function newStore(): Promise<{ store: WorkspaceStore; persistence: Tracked }> {
-  const persistence = track(await openPersistence(workspaceId));
+  const persistence = track(await openPersistence({ userId: ME, workspaceId }));
   cleanup.push(() => persistence.close());
   const store = new WorkspaceStore(persistence, { userId: ME });
   await store.load();
@@ -246,7 +246,7 @@ const flush = async (): Promise<void> => {
 };
 
 async function outboxInDb(): Promise<Transaction[]> {
-  const db = await openDB(`filigree:${workspaceId}`);
+  const db = await openDB(databaseName(ME, workspaceId));
   const outbox = (await db.getAll("outbox")) as Transaction[];
   db.close();
   return outbox;

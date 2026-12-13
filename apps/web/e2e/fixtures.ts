@@ -59,8 +59,11 @@ export interface Person {
   token: string;
   context: BrowserContext;
   page: Page;
-  /** The page's sync sockets, routed through Playwright so a test can drop them (`dropSocket`). */
-  sockets: SocketSwitch;
+  /**
+   * Set by `routeSockets`: the page's sync sockets, routed through Playwright so the test can drop
+   * them. Unset, the page's socket goes straight to the Worker.
+   */
+  sockets: SocketSwitch | null;
 }
 
 interface SocketSwitch {
@@ -72,7 +75,14 @@ interface SocketSwitch {
 
 const SYNC_SOCKET = /\/api\/w\/[^/]+\/sync$/;
 
-/** Routes the page's sync sockets to the server, through a switch that `dropSocket` turns off. */
+/**
+ * Routes the person's sync sockets to the server through a switch that `dropSocket` turns off. Only
+ * for the person a test drops, and before their page opens the app (it applies to new sockets).
+ */
+export async function routeSockets(person: Person): Promise<void> {
+  person.sockets = await routeSyncSockets(person.page);
+}
+
 async function routeSyncSockets(page: Page): Promise<SocketSwitch> {
   const sockets: SocketSwitch = { offline: false, open: new Set() };
   await page.routeWebSocket(SYNC_SOCKET, (ws) => {
@@ -122,7 +132,7 @@ async function createTeam(browser: Browser, request: APIRequestContext): Promise
   const person = async (userId: string, token: string): Promise<Person> => {
     const context = await signedInContext(browser, token);
     const page = await context.newPage();
-    return { userId, token, context, page, sockets: await routeSyncSockets(page) };
+    return { userId, token, context, page, sockets: null };
   };
   return {
     slug,
@@ -236,16 +246,22 @@ function escape(s: string): string {
  * `Offline` and retries on its backoff.
  */
 export async function dropSocket(person: Person): Promise<void> {
-  person.sockets.offline = true;
-  for (const ws of person.sockets.open) {
+  const sockets = routed(person);
+  sockets.offline = true;
+  for (const ws of sockets.open) {
     await ws.page.close({ code: 4000, reason: "e2e: offline" });
     await ws.server.close();
   }
-  person.sockets.open.clear();
+  sockets.open.clear();
   await expect(syncStatus(person.page)).toHaveAttribute("data-status", "offline", { timeout: 5000 });
 }
 
 /** Lets the next reconnect attempt through. */
 export function restoreSocket(person: Person): void {
-  person.sockets.offline = false;
+  routed(person).offline = false;
+}
+
+function routed(person: Person): SocketSwitch {
+  if (person.sockets === null) throw new Error(`call routeSockets(${person.userId}) before opening the page`);
+  return person.sockets;
 }

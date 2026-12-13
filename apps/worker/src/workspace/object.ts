@@ -19,8 +19,8 @@ export type InitOptions = {
 /** One `sync_log` row as `GET /api/dev/sync-log` returns it. */
 export type DevSyncLogChange = { syncId: number; txId: string; entity: string; entityId: string; action: string };
 
-/** Most rows `devSyncLog` returns. */
-const DEV_SYNC_LOG_MAX = 1000;
+/** Most rows `devSyncLog` returns; it reads one more to tell whether it stopped short. */
+export const DEV_SYNC_LOG_MAX = 1000;
 const DEV_SYNC_LOG_COLUMNS = "SELECT sync_id, tx_id, entity, entity_id, action FROM sync_log";
 const DEV_SYNC_LOG_BY_TX = `${DEV_SYNC_LOG_COLUMNS} WHERE tx_id = ? ORDER BY sync_id LIMIT ?`;
 const DEV_SYNC_LOG_BY_ENTITY = `${DEV_SYNC_LOG_COLUMNS} WHERE entity_id = ? ORDER BY sync_id LIMIT ?`;
@@ -162,15 +162,19 @@ export class WorkspaceObject extends DurableObject<Env> {
 
   /**
    * Dev sync log (behind the dev-endpoint guard): the `sync_log` changes of one transaction or one
-   * entity, oldest first, at most `DEV_SYNC_LOG_MAX`. A scan of the log; for tests only.
+   * entity, oldest first, at most `DEV_SYNC_LOG_MAX` (`truncated` when there were more). A scan of the
+   * log; for tests only.
    */
-  async devSyncLog(filter: { txId: string } | { entityId: string }): Promise<DevSyncLogChange[]> {
+  async devSyncLog(filter: { txId: string } | { entityId: string }): Promise<{ changes: DevSyncLogChange[]; truncated: boolean }> {
     markRoute(this.env, "rpc devSyncLog");
     const [sql, value] = "txId" in filter ? [DEV_SYNC_LOG_BY_TX, filter.txId] : [DEV_SYNC_LOG_BY_ENTITY, filter.entityId];
     const rows = this.ctx.storage.sql
-      .exec<{ sync_id: number; tx_id: string; entity: string; entity_id: string; action: string }>(sql, value, DEV_SYNC_LOG_MAX)
+      .exec<{ sync_id: number; tx_id: string; entity: string; entity_id: string; action: string }>(sql, value, DEV_SYNC_LOG_MAX + 1)
       .toArray();
-    return rows.map((r) => ({ syncId: r.sync_id, txId: r.tx_id, entity: r.entity, entityId: r.entity_id, action: r.action }));
+    const changes = rows
+      .slice(0, DEV_SYNC_LOG_MAX)
+      .map((r) => ({ syncId: r.sync_id, txId: r.tx_id, entity: r.entity, entityId: r.entity_id, action: r.action }));
+    return { changes, truncated: rows.length > DEV_SYNC_LOG_MAX };
   }
 
   private requireInitialized(): void {

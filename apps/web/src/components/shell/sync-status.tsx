@@ -1,5 +1,5 @@
 // The sync status in the sidebar footer (UI layout spec §1): Live · Syncing (with first-load
-// progress) · Offline, with the changes still waiting · Reconnecting.
+// progress) · Offline, with the number of issues whose changes are not sent yet · Reconnecting.
 import { observer } from "mobx-react-lite";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
@@ -7,7 +7,7 @@ import type { SyncStatus as Status } from "@/sync/sync-client";
 import type { WorkspaceStore } from "@/store/workspace-store";
 
 /** Issues with a local change the server has not acknowledged yet. */
-function waitingChanges(store: WorkspaceStore): number {
+function issuesWithUnsentChanges(store: WorkspaceStore): number {
   let n = 0;
   for (const issue of store.issues.values()) if (issue.pending) n++;
   return n;
@@ -41,8 +41,8 @@ export const SyncStatus = observer(function SyncStatus({ className }: { classNam
     case "offline": {
       label = "Offline";
       // Counted only while offline: it reads every issue.
-      const waiting = waitingChanges(store);
-      if (waiting > 0) detail = `${waiting} ${waiting === 1 ? "change" : "changes"} waiting`;
+      const waiting = issuesWithUnsentChanges(store);
+      if (waiting > 0) detail = `${waiting} ${waiting === 1 ? "issue" : "issues"} with unsent changes`;
       break;
     }
   }

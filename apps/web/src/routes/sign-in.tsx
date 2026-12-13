@@ -4,7 +4,8 @@ import { Navigate } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { loadMe, me } from "@/lib/session";
+import { me, meConfirmed } from "@/lib/session";
+import { loadMe } from "@/lib/workspace-runtime";
 
 type Provider = "google" | "github";
 const LABELS: Record<Provider, string> = { google: "Continue with Google", github: "Continue with GitHub" };
@@ -25,8 +26,9 @@ export const SignInPage = observer(function SignInPage() {
     };
   }, []);
 
+  // Only once the server confirmed it: a cached user whose session has ended must stay here.
   const state = me();
-  if (typeof state === "object" && state !== null) return <Navigate to="/" />;
+  if (meConfirmed() && typeof state === "object" && state !== null) return <Navigate to="/" />;
 
   return (
     <div className="grid min-h-dvh place-items-center bg-muted/40 p-4">

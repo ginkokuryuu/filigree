@@ -7,8 +7,8 @@ import { observer } from "mobx-react-lite";
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { displayName, loadMe, me, signOut } from "@/lib/session";
-import { closeWorkspace } from "@/lib/workspace-runtime";
+import { displayName, me } from "@/lib/session";
+import { loadMe, signOut } from "@/lib/workspace-runtime";
 import { initialOf } from "@/lib/utils";
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -200,7 +200,6 @@ export const WorkspacesPage = observer(function WorkspacesPage() {
 
   const leave = async () => {
     await signOut();
-    closeWorkspace();
     await navigate({ to: "/sign-in" });
   };
   const hasWorkspaces = state.workspaces.length > 0;

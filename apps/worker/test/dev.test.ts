@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { app } from "../src/app";
 import type { Env } from "../src/env";
 import { workspaceStub } from "../src/workspace/cross-project";
+import { DEV_SYNC_LOG_MAX } from "../src/workspace/object";
 import { ORIGIN, addMember, addProject, createWorkspace, okSubmit, openSocket, signIn } from "./helpers";
 
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
@@ -358,7 +359,6 @@ describe("dev endpoints", () => {
       ops: [{ kind: "issue.update", issueId, patch: { title: "One, edited" } }],
     });
 
-    type Log = { changes: { syncId: number; txId: string; entity: string; entityId: string; action: string }[] };
     const byTx = await devGet(`sync-log?workspaceId=${ws.workspaceId}&txId=${create}`);
     expect(byTx.status).toBe(200);
     const tx = await byTx.json<Log>();
@@ -374,6 +374,8 @@ describe("dev endpoints", () => {
     ]);
     expect(byEntity.changes[0]!.syncId).toBeLessThan(byEntity.changes[1]!.syncId);
     expect(Object.keys(byEntity.changes[0]!).sort()).toEqual(["action", "entity", "entityId", "syncId", "txId"]);
+    expect(tx.truncated).toBe(false);
+    expect(byEntity.truncated).toBe(false);
 
     // Exactly one of txId and entityId, and a workspace that exists.
     expect((await devGet(`sync-log?workspaceId=${ws.workspaceId}`)).status).toBe(400);
@@ -381,4 +383,35 @@ describe("dev endpoints", () => {
     expect((await devGet(`sync-log?txId=${create}`)).status).toBe(400);
     expect((await devGet(`sync-log?workspaceId=${crypto.randomUUID()}&txId=${create}`)).status).toBe(404);
   });
+
+  it("dev sync-log says when it stops at its cap", async () => {
+    const owner = uid("owner");
+    const ws = await createWorkspace(owner);
+    const stub = workspaceStub(env, ws.workspaceId);
+    const actor = { userId: owner, via: null };
+    const issueId = crypto.randomUUID();
+    await okSubmit(stub, actor, {
+      id: crypto.randomUUID(),
+      projectId: ws.projectId,
+      ops: [{ kind: "issue.create", issueId, projectId: ws.projectId, title: "Edited often" }],
+    });
+    // 1 insert + 20 × 50 updates = 1001 changes of one entity, one over the cap.
+    for (let t = 0; t < 20; t++) {
+      await okSubmit(stub, actor, {
+        id: crypto.randomUUID(),
+        projectId: ws.projectId,
+        ops: Array.from({ length: 50 }, (_, i) => ({ kind: "issue.update" as const, issueId, patch: { title: `Edit ${t}.${i}` } })),
+      });
+    }
+    const query = `sync-log?workspaceId=${ws.workspaceId}&entityId=${issueId}`;
+    const capped = await (await devGet(query)).json<Log>();
+    expect(capped.changes).toHaveLength(DEV_SYNC_LOG_MAX);
+    expect(capped.truncated).toBe(true);
+    expect(capped.changes[0]!.action).toBe("insert");
+  });
 });
+
+type Log = {
+  changes: { syncId: number; txId: string; entity: string; entityId: string; action: string }[];
+  truncated: boolean;
+};

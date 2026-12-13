@@ -5,13 +5,20 @@ import { Link, Navigate, Outlet, useNavigate, useParams } from "@tanstack/react-
 import { Menu } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
 import { CreateIssueProvider, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
-import { clearMe, loadMe, me } from "@/lib/session";
-import { closeWorkspace, useOpenWorkspace, WorkspaceRuntimeProvider, type RuntimeHandlers } from "@/lib/workspace-runtime";
+import { me } from "@/lib/session";
+import {
+  closeWorkspace,
+  endLocalSession,
+  loadMe,
+  useOpenWorkspace,
+  WorkspaceRuntimeProvider,
+  type RuntimeHandlers,
+} from "@/lib/workspace-runtime";
 import { Sidebar } from "./sidebar";
 
 /** True when a key press is typing into a field (so single-key shortcuts stay off). */
@@ -37,33 +44,54 @@ function useShortcuts() {
   }, [createIssue]);
 }
 
+/** The sidebar is static from 768px up (Tailwind's `md`), a drawer below. */
+const WIDE = "(min-width: 768px)";
+
+/** Whether the viewport is at least 768px wide, kept current as it resizes. */
+function useWide(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const query = window.matchMedia(WIDE);
+      query.addEventListener("change", onChange);
+      return () => query.removeEventListener("change", onChange);
+    },
+    () => window.matchMedia(WIDE).matches,
+  );
+}
+
 function Shell({ workspaceName, children }: { workspaceName: string; children: ReactNode }) {
   const [drawer, setDrawer] = useState(false);
+  const wide = useWide();
   useShortcuts();
+  // Exactly one Sidebar is mounted, so its landmarks, ids and sync status are never duplicated.
   return (
     <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
-      <aside className="hidden w-60 shrink-0 border-r border-sidebar-border md:block">
-        <Sidebar />
-      </aside>
-
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-2 md:hidden">
-        <Button variant="ghost" size="icon" aria-label="Open navigation" onClick={() => setDrawer(true)}>
-          <Menu />
-        </Button>
-        <span className="truncate text-sm font-medium">{workspaceName}</span>
-      </div>
-      <Dialog open={drawer} onOpenChange={setDrawer}>
-        <DialogPortal>
-          <DialogOverlay className="md:hidden" />
-          <DialogPrimitive.Content
-            aria-describedby={undefined}
-            className="fixed inset-y-0 left-0 z-50 w-64 border-r border-sidebar-border shadow-lg outline-none data-open:animate-in data-open:slide-in-from-left data-closed:animate-out data-closed:slide-out-to-left md:hidden"
-          >
-            <DialogTitle className="sr-only">Navigation</DialogTitle>
-            <Sidebar onNavigate={() => setDrawer(false)} />
-          </DialogPrimitive.Content>
-        </DialogPortal>
-      </Dialog>
+      {wide ? (
+        <aside className="w-60 shrink-0 border-r border-sidebar-border">
+          <Sidebar />
+        </aside>
+      ) : (
+        <>
+          <div className="flex h-12 shrink-0 items-center gap-2 border-b px-2">
+            <Button variant="ghost" size="icon" aria-label="Open navigation" onClick={() => setDrawer(true)}>
+              <Menu />
+            </Button>
+            <span className="truncate text-sm font-medium">{workspaceName}</span>
+          </div>
+          <Dialog open={drawer} onOpenChange={setDrawer}>
+            <DialogPortal>
+              <DialogOverlay />
+              <DialogPrimitive.Content
+                aria-describedby={undefined}
+                className="fixed inset-y-0 left-0 z-50 w-64 border-r border-sidebar-border shadow-lg outline-none data-open:animate-in data-open:slide-in-from-left data-closed:animate-out data-closed:slide-out-to-left"
+              >
+                <DialogTitle className="sr-only">Navigation</DialogTitle>
+                <Sidebar onNavigate={() => setDrawer(false)} />
+              </DialogPrimitive.Content>
+            </DialogPortal>
+          </Dialog>
+        </>
+      )}
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</main>
     </div>
@@ -108,13 +136,12 @@ export const WorkspaceLayout = observer(function WorkspaceLayout() {
   const workspace = session?.workspaces.find((w) => w.slug === slug);
   const handlers: RuntimeHandlers = {
     onSignedOut: () => {
-      clearMe();
-      closeWorkspace();
-      void navigate({ to: "/sign-in" });
+      // No rows or outbox survive for the next user of this browser.
+      void endLocalSession().then(() => navigate({ to: "/sign-in" }));
     },
     onRemoved: (w) => {
       toast(`You're no longer a member of ${w.name}`);
-      closeWorkspace();
+      void closeWorkspace();
       void loadMe(true);
       void navigate({ to: "/" });
     },

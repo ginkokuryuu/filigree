@@ -1,6 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
+@import "./styles/shadcn-tailwind.css";
 
 /*
  * Starter visuals (UI layout spec §8, until DESIGN.md in Task 2.0): shadcn/ui's neutral palette, light

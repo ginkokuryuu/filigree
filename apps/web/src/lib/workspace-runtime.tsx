@@ -1,13 +1,15 @@
 // One open workspace: its local store (loaded from IndexedDB) and its sync client. Routes under
 // `/w/:slug` read everything from the store; nothing here waits for the network before rendering
 // (`SyncClient.start()` is never awaited: it does not resolve while first-load pages are retried).
+// Also the session's lifecycle: `loadMe`, `signOut` and `endLocalSession`, which close the open
+// workspace and delete every local database so the next user of the browser finds none of them.
 import { workspaceObjectName, type RejectCode } from "@filigree/sync";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { openPersistence, type Persistence } from "@/store/persist";
+import { deleteLocalDatabases, openPersistence, type Persistence } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
 import { SyncClient } from "@/sync/sync-client";
-import type { SessionUser, WorkspaceSummary } from "./session";
+import { currentUserId, fetchMe, me, meConfirmed, setMe, type SessionUser, type WorkspaceSummary } from "./session";
 
 export interface WorkspaceRuntime {
   workspace: WorkspaceSummary;
@@ -47,7 +49,7 @@ interface Open {
 let current: { key: string; opening: Promise<Open> } | null = null;
 
 async function open(workspace: WorkspaceSummary, user: SessionUser, handlers: RuntimeHandlers): Promise<Open> {
-  const persistence = await openPersistence(workspace.id);
+  const persistence = await openPersistence({ userId: user.id, workspaceId: workspace.id });
   const store = new WorkspaceStore(persistence, { userId: user.id });
   await store.load();
   const client = new SyncClient({
@@ -70,23 +72,77 @@ export function openWorkspace(
 ): Promise<WorkspaceRuntime> {
   const key = `${user.id}\u0000${workspace.id}`;
   if (current?.key !== key) {
-    closeWorkspace();
+    void closeWorkspace();
     current = { key, opening: open(workspace, user, handlers) };
   }
   return current.opening.then((o) => o.runtime);
 }
 
 /** Stops sync and closes the database of the open workspace, if any. */
-export function closeWorkspace(): void {
+export async function closeWorkspace(): Promise<void> {
   const closing = current;
   current = null;
-  void closing?.opening.then(
-    ({ runtime, persistence }) => {
-      runtime.client.stop();
-      persistence.close();
-    },
-    () => undefined,
-  );
+  if (closing === null) return;
+  try {
+    const { runtime, persistence } = await closing.opening;
+    runtime.client.stop();
+    persistence.close();
+  } catch {
+    // It never opened.
+  }
+}
+
+// --- session ---
+
+/**
+ * The session is over on this browser (signed out, or the server said 401): closes the open
+ * workspace, deletes every local database (rows and outbox) and forgets the cached user.
+ */
+export async function endLocalSession(): Promise<void> {
+  await closeWorkspace();
+  try {
+    await deleteLocalDatabases();
+  } catch (e) {
+    console.error("filigree: could not delete the local databases", e);
+  }
+  setMe(null);
+}
+
+/** Signs out on the server, then ends the session locally (whether or not the server answered). */
+export async function signOut(): Promise<void> {
+  // A same-origin fetch sends `Origin`, which requireSameOrigin checks on every POST.
+  const res = await fetch("/api/auth/sign-out", { method: "POST" }).catch(() => null);
+  if (res === null || !res.ok) toast.error("Filigree couldn't reach the server, so you may still be signed in there");
+  await endLocalSession();
+}
+
+let inflight: Promise<void> | null = null;
+
+/**
+ * Asks the server who is signed in (`GET /api/me`) unless it already answered on this page load or
+ * is being asked; `force` asks again. Until it answers, the cached user (if any) stands, so a reload
+ * renders from the local store at once. A 401, or another user than the cached one, ends the local
+ * session first (every local database is deleted). A failed request keeps the cached user.
+ */
+export function loadMe(force = false): Promise<void> {
+  if (inflight !== null) return force ? inflight.then(() => loadMe(true)) : inflight;
+  if (!force && meConfirmed()) return Promise.resolve();
+  const request = (async () => {
+    const next = await fetchMe();
+    if (next === "error") {
+      if (me() === undefined) setMe("error");
+      return;
+    }
+    const known = currentUserId();
+    if (next === null) await endLocalSession();
+    else if (known !== undefined && known !== next.user.id) await endLocalSession();
+    setMe(next);
+  })();
+  inflight = request;
+  void request.finally(() => {
+    if (inflight === request) inflight = null;
+  });
+  return request;
 }
 
 const RuntimeContext = createContext<WorkspaceRuntime | null>(null);

@@ -25,8 +25,9 @@ export function PageHeader({
         <span className="rounded-sm border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{projectKey}</span>
       )}
       {count !== undefined && (
-        <span className="text-sm text-muted-foreground tabular-nums" aria-label={`${count} ${count === 1 ? "issue" : "issues"}`}>
+        <span className="text-sm text-muted-foreground tabular-nums">
           {count}
+          <span className="sr-only"> {count === 1 ? "issue" : "issues"}</span>
         </span>
       )}
       <div className="ml-auto flex items-center gap-2">

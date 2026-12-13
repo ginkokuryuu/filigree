@@ -171,7 +171,8 @@ const syncLogQuery = z.union([
 
 /**
  * The `sync_log` changes of one transaction (`txId`) or of one entity (`entityId`), oldest first, for
- * e2e tests that check what a client sent (an offline edit's `txId` is unknown to the test).
+ * e2e tests that check what a client sent (an offline edit's `txId` is unknown to the test). At most
+ * 1000; `truncated: true` says there were more.
  */
 devRoutes.get("/sync-log", async (c) => {
   const query = syncLogQuery.safeParse(c.req.query());
@@ -179,5 +180,5 @@ devRoutes.get("/sync-log", async (c) => {
   const { workspaceId } = query.data;
   if (!(await workspaceExists(c.env, workspaceId))) return c.json({ error: "not_found" }, 404);
   const filter = "txId" in query.data ? { txId: query.data.txId } : { entityId: query.data.entityId };
-  return c.json({ changes: await workspaceStub(c.env, workspaceId).devSyncLog(filter) });
+  return c.json(await workspaceStub(c.env, workspaceId).devSyncLog(filter));
 });

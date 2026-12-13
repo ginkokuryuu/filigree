@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 // apps/worker has its own vitest.config.ts (workers pool).
@@ -24,6 +25,8 @@ export default defineConfig({
       },
       {
         // Unit tests only: the Playwright specs in apps/web/e2e run through `pnpm e2e`.
+        // `@/` is apps/web/src, as in apps/web/vite.config.ts.
+        resolve: { alias: { "@": fileURLToPath(new URL("./apps/web/src", import.meta.url)) } },
         test: {
           name: "web",
           root: "apps/web",

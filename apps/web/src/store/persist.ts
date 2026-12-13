@@ -1,8 +1,10 @@
 // IndexedDB persistence for the workspace store (decision 0001): confirmed entity rows and sync
-// cursors on a 200 ms debounce, the outbox immediately. One database per workspace, shared by every
-// tab of it, so the outbox is written one transaction at a time and never cleared and rewritten.
+// cursors on a 200 ms debounce, the outbox immediately. One database per user and workspace, shared by
+// every tab of it, so the outbox is written one transaction at a time and never cleared and rewritten.
+// Another user of the same browser never opens it, and sign-out deletes them all
+// (`deleteLocalDatabases`).
 import type { EntityName, ObjectName, SyncId, Transaction, TxId } from "@filigree/sync";
-import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
 
 export const SAVE_DEBOUNCE_MS = 200;
 
@@ -74,8 +76,21 @@ interface FiligreeDB extends DBSchema {
 
 export const DB_VERSION = 2;
 
-export async function openPersistence(workspaceId: string): Promise<Persistence> {
-  const db = await openDB<FiligreeDB>(`filigree:${workspaceId}`, DB_VERSION, {
+/** Every Filigree database name starts with this. */
+const DB_PREFIX = "filigree:";
+
+/** The database of one user's copy of one workspace. */
+export function databaseName(userId: string, workspaceId: string): string {
+  return `${DB_PREFIX}${encodeURIComponent(userId)}:${encodeURIComponent(workspaceId)}`;
+}
+
+export async function openPersistence({ userId, workspaceId }: { userId: string; workspaceId: string }): Promise<Persistence> {
+  const db = await openDB<FiligreeDB>(databaseName(userId, workspaceId), DB_VERSION, {
+    // Another connection wants to delete or upgrade the database (sign-out in another tab): let it.
+    // This tab's later writes fail and are logged; its session has ended.
+    blocking(_current, _blocked, event) {
+      (event.target as IDBDatabase).close();
+    },
     async upgrade(db, oldVersion, _newVersion, transaction) {
       if (oldVersion < 1) {
         db.createObjectStore("entities", { keyPath: ["entity", "id"] });
@@ -219,4 +234,22 @@ class IdbPersistence implements Persistence {
   close(): void {
     this.db.close();
   }
+}
+
+/**
+ * Deletes every Filigree database in this browser (every user's, every workspace's): sign-out and an
+ * ended session leave no rows and no outbox for the next user. Close this tab's connections first;
+ * other tabs close theirs when asked (`blocking`). Resolves once each deletion has succeeded or is
+ * waiting only on a connection that has not closed yet.
+ */
+export async function deleteLocalDatabases(): Promise<void> {
+  const names = (await indexedDB.databases()).map((d) => d.name).filter((n): n is string => n?.startsWith(DB_PREFIX) ?? false);
+  await Promise.all(
+    names.map(
+      (name) =>
+        new Promise<void>((resolve, reject) => {
+          deleteDB(name, { blocked: () => resolve() }).then(() => resolve(), reject);
+        }),
+    ),
+  );
 }

@@ -3,7 +3,7 @@ import type { Issue, Member, Project, ProjectMember, WorkflowState } from "@fili
 import type { AckMessage, Change, EntityName, SnapshotPage, Transaction } from "@filigree/sync";
 import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DB_VERSION, openPersistence, type Persistence } from "./persist";
+import { DB_VERSION, databaseName, openPersistence, type Persistence } from "./persist";
 import { WorkspaceStore } from "./workspace-store";
 
 const W = "w1";
@@ -101,7 +101,7 @@ let seq = 0;
 const open: Persistence[] = [];
 
 async function newStore(): Promise<{ store: WorkspaceStore; persistence: Tracked }> {
-  const persistence = track(await openPersistence(workspaceId));
+  const persistence = track(await openPersistence({ userId: ME, workspaceId }));
   open.push(persistence);
   const store = new WorkspaceStore(persistence, { userId: ME });
   await store.load();
@@ -109,7 +109,7 @@ async function newStore(): Promise<{ store: WorkspaceStore; persistence: Tracked
 }
 
 async function outboxInDb(): Promise<Transaction[]> {
-  const db = await openDB(`filigree:${workspaceId}`);
+  const db = await openDB(databaseName(ME, workspaceId));
   const outbox = (await db.getAll("outbox")) as Transaction[];
   db.close();
   return outbox;
@@ -295,7 +295,7 @@ describe("workspace store", () => {
     store.applyLocal(tx);
     await Promise.all(persistence.outboxWrites); // timers not advanced
 
-    const db = await openDB(`filigree:${workspaceId}`);
+    const db = await openDB(databaseName(ME, workspaceId));
     const outbox = await db.getAll("outbox");
     const entities = await db.count("entities");
     db.close();
@@ -604,7 +604,7 @@ describe("workspace store", () => {
   it("a version 1 outbox is carried into version 2", async () => {
     const tx1 = update("i1", { title: "One" }, "tx-1");
     const tx2 = update("i1", { title: "Two" }, "tx-2");
-    const v1 = await openDB(`filigree:${workspaceId}`, 1, {
+    const v1 = await openDB(databaseName(ME, workspaceId), 1, {
       upgrade(db) {
         db.createObjectStore("entities", { keyPath: ["entity", "id"] });
         db.createObjectStore("outbox");

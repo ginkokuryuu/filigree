@@ -4,7 +4,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Check, ChevronsUpDown, LayoutList, LogOut, Plus, SquarePen } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { MemberAvatar } from "@/components/member-avatar";
 import {
@@ -15,8 +15,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { displayName, me, signOut } from "@/lib/session";
-import { closeWorkspace, useWorkspace } from "@/lib/workspace-runtime";
+import { displayName, me } from "@/lib/session";
+import { signOut, useWorkspace } from "@/lib/workspace-runtime";
 import { cn, initialOf } from "@/lib/utils";
 import { SyncStatus } from "./sync-status";
 
@@ -35,10 +35,10 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
   const state = me();
   const workspaces = typeof state === "object" && state !== null ? state.workspaces : [workspace];
   const projects = activeProjects(store);
+  const projectsHeading = useId();
 
   const leave = async () => {
     await signOut();
-    closeWorkspace();
     await navigate({ to: "/sign-in" });
   };
 
@@ -109,8 +109,8 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
           </Link>
         </div>
 
-        <section aria-labelledby="sidebar-projects" className="flex flex-col gap-0.5">
-          <h2 id="sidebar-projects" className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+        <section aria-labelledby={projectsHeading} className="flex flex-col gap-0.5">
+          <h2 id={projectsHeading} className="px-2 pb-1 text-xs font-medium text-muted-foreground">
             Projects
           </h2>
           {projects.map((p) => (

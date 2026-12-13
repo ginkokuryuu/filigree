@@ -13,6 +13,7 @@ import {
   recordStatus,
   renameOpenIssue,
   restoreSocket,
+  routeSockets,
   syncStatus,
   test,
 } from "./fixtures";
@@ -32,6 +33,7 @@ test("two browsers see each other's edits", async ({ team }) => {
 
 test("dropped connection catches up", async ({ team }) => {
   const { a, b } = team;
+  await routeSockets(b);
   await Promise.all([openLive(a.page, team.issuesUrl), openLive(b.page, team.issuesUrl)]);
   const titles = ["Catch-up one", "Catch-up two", "Catch-up three"];
   for (const title of titles) await createIssue(a.page, title);
@@ -56,6 +58,7 @@ test("dropped connection catches up", async ({ team }) => {
 
 test("edit made offline is sent once on reconnect", async ({ team, request }) => {
   const { a, b } = team;
+  await routeSockets(b);
   await Promise.all([openLive(a.page, team.issuesUrl), openLive(b.page, team.issuesUrl)]);
   // A fresh issue, so no other edit of it shows up in the log.
   const title = `Offline target ${randomUUID().slice(0, 6)}`;
@@ -71,7 +74,7 @@ test("edit made offline is sent once on reconnect", async ({ team, request }) =>
   await dropSocket(b);
   await renameOpenIssue(b.page, `${title}, edited offline`);
   await expect(issueTitle(b.page)).toHaveText(`${title}, edited offline`);
-  await expect(syncStatus(b.page)).toContainText("1 change waiting");
+  await expect(syncStatus(b.page)).toContainText("1 issue with unsent changes");
 
   restoreSocket(b);
   await expectReconnected(b.page);
@@ -135,4 +138,25 @@ test("added to a private project, B sees its existing issues without reload", as
   for (const issue of issues) await expect(issueRow(b.page, issue.title)).toBeVisible({ timeout: 3000 });
   await expect(b.page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: /Private/ })).toBeVisible();
   expect(reloaded).toBe(false);
+});
+
+test("a reload renders the cached workspace before /api/me answers", async ({ team }) => {
+  const { a } = team;
+  await openLive(a.page, team.issuesUrl);
+  await createIssue(a.page, "Cached across reloads");
+  await expect(issueRow(a.page, "Cached across reloads")).toBeVisible();
+  // The store writes rows on a 200 ms debounce (SAVE_DEBOUNCE_MS): let that write land first.
+  await a.page.waitForTimeout(500);
+
+  // `/api/me` never answers on the reload: the issues come from the local store alone.
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await a.page.route("**/api/me", async (route) => {
+    await held;
+    await route.continue().catch(() => undefined);
+  });
+  await a.page.reload();
+  await expect(issueRow(a.page, "Cached across reloads")).toBeVisible();
+  release();
+  await a.page.unroute("**/api/me");
 });
