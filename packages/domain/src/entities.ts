@@ -77,7 +77,9 @@ export interface Issue {
   priority: Priority;
   /**
    * The board's manual order within a column (Task 2.5): a midpoint between the neighbours of a drop.
-   * null until the issue is first placed by hand; null sorts after placed issues, by `number`.
+   * null until the issue is first placed by hand; null sorts after placed issues, by `number`, as the
+   * implicit key `NULL_ORDER_BASE + number` (order.ts, the one contract; `MANUAL_ORDER_SQL` in SQL). A card
+   * dropped between two unplaced issues stores an explicit key in that band, between their implicit ones.
    */
   sortOrder: number | null;
 }

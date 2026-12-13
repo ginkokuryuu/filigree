@@ -155,17 +155,52 @@ function FilterBox({ value, onChange, className, autoFocus }: { value: string; o
   );
 }
 
-export const IssuesPage = observer(function IssuesPage() {
-  return <IssueListPage mine={false} />;
-});
+/** The search params without the filter, plus `clauses` when there are any. */
+function withClauses<S extends IssuesSearch>(prev: S, clauses: FilterClause[]): S {
+  const rest = { ...prev };
+  delete rest.filter;
+  return clauses.length === 0 ? rest : { ...rest, filter: clauses };
+}
 
-export const MyIssuesPage = observer(function MyIssuesPage() {
-  return <IssueListPage mine />;
-});
+export function IssuesPage() {
+  const search = useSearch({ from: "/w/$slug/issues" });
+  const navigate = useNavigate({ from: "/w/$slug/issues" });
+  return (
+    <IssueListPage
+      mine={false}
+      projectKey={search.project}
+      clauses={search.filter ?? []}
+      onClauses={(clauses) => void navigate({ search: (prev) => withClauses(prev, clauses), replace: true })}
+    />
+  );
+}
 
-const IssueListPage = observer(function IssueListPage({ mine }: { mine: boolean }) {
-  const search = useSearch({ strict: false }) as IssuesSearch;
-  const navigate = useNavigate();
+export function MyIssuesPage() {
+  const search = useSearch({ from: "/w/$slug/my-issues" });
+  const navigate = useNavigate({ from: "/w/$slug/my-issues" });
+  return (
+    <IssueListPage
+      mine
+      projectKey={undefined}
+      clauses={search.filter ?? []}
+      onClauses={(clauses) => void navigate({ search: (prev) => withClauses(prev, clauses), replace: true })}
+    />
+  );
+}
+
+const IssueListPage = observer(function IssueListPage({
+  mine,
+  projectKey,
+  clauses,
+  onClauses,
+}: {
+  mine: boolean;
+  projectKey: string | undefined;
+  /** The filter's clauses, from the URL. */
+  clauses: FilterClause[];
+  /** Writes new clauses to the URL (a replace, not a new history entry). */
+  onClauses: (clauses: FilterClause[]) => void;
+}) {
   const { workspace, user, store, display: displays } = useWorkspace();
   const createIssue = useCreateIssue();
   const listHandle = useRef<VirtualIssueListHandle>(null);
@@ -176,7 +211,6 @@ const IssueListPage = observer(function IssueListPage({ mine }: { mine: boolean 
   const [jump, setJump] = useState<{ groupId: string; clauses: string } | null>(null);
   useEffect(() => registerSelection(selection), [selection]);
 
-  const projectKey = mine ? undefined : search.project;
   const project = projectKey === undefined ? undefined : [...store.projects.values()].find((p) => p.key === projectKey);
   const unknownProject = projectKey !== undefined && project === undefined;
   const firstLoad = store.lastSyncIds[workspaceObjectName(workspace.id)] === undefined;
@@ -185,19 +219,9 @@ const IssueListPage = observer(function IssueListPage({ mine }: { mine: boolean 
   const display = displays.get(page);
   const setDisplay = (next: IssueDisplay) => displays.set(page, next);
 
-  const clauses = search.filter ?? [];
   const filter: IssueFilter = clauses.length === 0 && text === "" ? EMPTY_FILTER : { text, clauses };
   const clausesKey = JSON.stringify(clauses);
-  const setClauses = (next: FilterClause[]) =>
-    void navigate({
-      to: ".",
-      search: (prev: IssuesSearch) => {
-        const rest = { ...prev };
-        delete rest.filter;
-        return next.length === 0 ? rest : { ...rest, filter: next };
-      },
-      replace: true,
-    } as never);
+  const setClauses = onClauses;
   const setFilter = (next: IssueFilter) => {
     if (next.text !== text) setText(next.text);
     if (JSON.stringify(next.clauses) !== clausesKey) setClauses(next.clauses);
@@ -219,7 +243,8 @@ const IssueListPage = observer(function IssueListPage({ mine }: { mine: boolean 
   const onLegend = (entry: StateEntry) => {
     const next = toggleFilterValue(filter, "state", entry.id);
     setClauses(next.clauses);
-    if (!board) setJump({ groupId: entry.id, clauses: JSON.stringify(next.clauses) });
+    // The list jumps to the state's group only when it groups by state (another grouping has no such band).
+    if (!board && display.groupBy === "state") setJump({ groupId: entry.id, clauses: JSON.stringify(next.clauses) });
   };
   // The jump waits for the list to show the new filter (the URL update re-renders the page).
   useEffect(() => {

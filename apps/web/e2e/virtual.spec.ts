@@ -164,3 +164,25 @@ test("My issues lists only issues assigned to me", async ({ browser, request }) 
     await a.context.close();
   }
 });
+
+test("keyboard focus on a selected row shows the focus ring", async ({ browser, request }) => {
+  const seed = perfSeed();
+  const a = await personAs(browser, request, seed.ownerUserId);
+  try {
+    await openPerf(a.page, listUrl());
+    const row = rows(a.page).nth(4);
+    const ring = () => row.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { style: s.outlineStyle, width: s.outlineWidth };
+    });
+    await row.getByRole("checkbox").click();
+    await expect(row).toHaveAttribute("data-selected", "true");
+    expect((await ring()).style).toBe("none"); // selected: the tint, no ring
+    // Tab from the checkbox: priority, status, then the row's link.
+    for (let i = 0; i < 3; i++) await a.page.keyboard.press("Tab");
+    await expect(row.getByRole("link")).toBeFocused();
+    expect(await ring()).toEqual({ style: "solid", width: "2px" });
+  } finally {
+    await a.context.close();
+  }
+});

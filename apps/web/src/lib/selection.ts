@@ -6,8 +6,10 @@
 import { action, computed, makeObservable, observable, observableRef, type ObservableMap } from "mobx";
 
 export class Selection {
-  /** The page's issue ids in display order (rows and cards as shown, collapsed groups left out). */
+  /** The page's issue ids in display order (rows and cards as shown, collapsed groups left out): J/K's path. */
   private order: readonly string[] = [];
+  /** Every issue the page's filter holds, in display order, collapsed groups included: what a selection may keep. */
+  private present: readonly string[] = [];
   private focused: string | null = null;
   private anchor: string | null = null;
   private readonly chosen: ObservableMap<string, true> = observable.map(undefined, { deep: false });
@@ -15,9 +17,10 @@ export class Selection {
   private readonly focusMarks: ObservableMap<string, true> = observable.map(undefined, { deep: false });
 
   constructor() {
-    makeObservable<Selection, "focused" | "order">(this, {
+    makeObservable<Selection, "focused" | "order" | "present">(this, {
       focused: observableRef,
       order: observableRef,
+      present: observableRef,
       size: computed,
       setOrder: action,
       focus: action,
@@ -33,9 +36,9 @@ export class Selection {
     return this.focused;
   }
 
-  /** The selected ids, in display order. */
+  /** The selected ids, in display order (an issue in a collapsed group included). */
   get ids(): string[] {
-    return this.order.filter((id) => this.chosen.has(id));
+    return this.present.filter((id) => this.chosen.has(id));
   }
 
   get size(): number {
@@ -51,14 +54,17 @@ export class Selection {
   }
 
   /**
-   * The ids the page now shows, in order. Selected issues it no longer shows (filtered out, or gone) are
-   * dropped, so a bulk change never reaches an issue the user cannot see.
+   * The ids the page now shows, in order (`ids`), and every id its filter holds (`present`, by default the
+   * same: a collapsed group's issues are present but not shown). Selected issues that are no longer present
+   * (filtered out, or gone) are dropped, so a bulk change never reaches an issue the filter hides; collapsing
+   * a group keeps its selected issues selected (the bar still counts them). The focus stays on shown issues.
    */
-  setOrder(ids: readonly string[]): void {
+  setOrder(ids: readonly string[], present: readonly string[] = ids): void {
     this.order = ids;
+    this.present = present;
     if (this.chosen.size > 0) {
-      const shown = new Set(ids);
-      for (const id of [...this.chosen.keys()]) if (!shown.has(id)) this.chosen.delete(id);
+      const kept = new Set(present);
+      for (const id of [...this.chosen.keys()]) if (!kept.has(id)) this.chosen.delete(id);
     }
     if (this.focused !== null && !ids.includes(this.focused)) this.focus(null);
   }

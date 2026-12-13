@@ -18,7 +18,8 @@ import {
   DEFAULT_DISPLAY,
   GROUP_BYS,
   isDefaultDisplay,
-  ORDER_BYS,
+  effectiveOrder,
+  ordersFor,
   PROPERTIES,
   type DisplayProperty,
   type IssueDisplay,
@@ -88,8 +89,8 @@ export function DisplayMenu({ display, onChange }: { display: IssueDisplay; onCh
         {board && <p className="px-2 pb-1 text-xs text-ink-2">The board has one column per status.</p>}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Order by</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={display.orderBy} onValueChange={(v) => onChange({ ...display, orderBy: v as IssueDisplay["orderBy"] })}>
-          {ORDER_BYS.map((o) => (
+        <DropdownMenuRadioGroup value={effectiveOrder(display)} onValueChange={(v) => onChange({ ...display, orderBy: v as IssueDisplay["orderBy"] })}>
+          {ordersFor(display.layout).map((o) => (
             <DropdownMenuRadioItem key={o} value={o} onSelect={(e) => e.preventDefault()}>
               {ORDER_NAMES[o]}
             </DropdownMenuRadioItem>

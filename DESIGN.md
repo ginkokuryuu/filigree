@@ -394,7 +394,7 @@ Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16
 ### List rows and interaction states
 - **Row:** 40px (44px on touch), hairline below, whole row is a link.
 - **Hover:** the hover tint.
-- **Keyboard focus (J/K):** the selected tint plus a full 2px water outline inset on the row. Never a one-sided bar.
+- **Keyboard focus (J/K, or Tab onto the row's link):** the selected tint plus a full 2px water outline inset on the row. A selected row keeps its tint and gains the outline, so focus always shows. Never a one-sided bar.
 - **X selection:** the selected tint plus a checked box at the row's start; the box appears on hover or focus (always on coarse pointers, and on every row while anything is selected). A selected row keeps its tint under the pointer.
 - **Sticky group header:** the opaque group band with a hairline below, on the rows' grid: collapse button, the group's symbol (a state's or priority's shape, an assignee's avatar, a label's swatch), name and count, and a "+" at the end for a state group.
 - **In-place pickers:** the priority and status symbols, the label chips and the avatar are buttons over the row's link (a hover tint with a 2px radius, a hit area 4px past the symbol, 12px on coarse pointers). A row without labels shows a 14px ink-2 tag icon in their place on hover or focus.
@@ -411,7 +411,9 @@ Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16
 - **Card** (`board-card`): field ground, hairline, 3px radius, no shadow (it sits on the sheet), 10px by 12px padding, 6px between its lines: status symbol, key in `key-ref` ink-2 and the 20px avatar at the end; the title in at most two lines; priority and label chips. Hover takes an ink-3 edge; keyboard focus a 2px water outline inside its edge; a selected card a 10% water mix on the field.
 
 ### Drag (board)
-The source drops to 0.4 opacity; the overlay is the card on the field ground with an ink-3 edge and the overlay shadow, not rotated, with no drop animation; the drop indicator is a 2px water line between the cards (`--drag-source`, `--drop`, `--overlay-shadow`). Within a column, cards move only in manual order; across columns, a drop changes the state.
+The source drops to 0.4 opacity; the overlay is the card on the field ground with an ink-3 edge and the overlay shadow, not rotated, with no drop animation; the drop indicator is a 2px water line between the cards (`--drag-source`, `--drop`, `--overlay-shadow`). The whole column takes a drop, its empty space included (at its end). Within a column, cards move only in manual order (offered on the board only); outside it, a drag over its own column shows one ink-2 line under the header, "Order by Manual (Display) to place cards by hand", instead of a drop line. Across columns, a drop changes the state.
+
+**Moving without dragging** (manual order): each card has a Move menu behind a 20px ellipsis button before the avatar (shown on hover or focus, always on coarse pointers): Move to top, Move up, Move down, Move to bottom, with their keys (Alt Home, Alt ↑, Alt ↓, Alt End) as menu shortcuts; moves that change nothing are disabled. The same keys work while the card's link has focus, which stays on the card; a polite live region says what moved.
 
 ### Bulk bar
 With a selection, a toolbar floats 16px above the bottom of the list, centred (`bulk-bar`, a floating overlay: popover ground, hairline, overlay shadow): the count in 600 tabular numerals, a hairline divider, Status, Priority, Assignee and Labels as 32px outline pickers (44px on touch), and Clear. It wraps on a phone. It never offers delete.

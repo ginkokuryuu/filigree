@@ -2,8 +2,36 @@
 // filter model (the Filter menu, the legend strip and, from Phase 3, the query bar write the same clauses),
 // the grouping and the order, and the board's manual order. Pure functions over store rows, unit-tested
 // without rendering. Grouping returns issue ids: each row reads its own issue from the store, so a MobX
-// row observes only that issue and one edit re-renders one row, not the list.
-import type { Label, Member, Priority, WorkflowState, WorkflowStateCategory } from "@filigree/domain";
+// row observes only that issue and one edit re-renders one row, not the list. The board's manual order
+// (`compareManual`, `planDrop`) is in @filigree/domain, the one contract a server-side order shares.
+//
+// The grouping, filter and sort rules here were written for Filigree, after reading bolt-issues'
+// apps/web/src/components/issue-rows.ts (https://github.com/peculiarnewbie/bolt-issues), whose test cases
+// display.test.ts adapts; a few short idioms are shared (`priority || 5`, the 1-2-3-4-0 priority order, a
+// group of ids). bolt-issues is used under its MIT licence:
+//
+//   MIT License
+//
+//   Copyright (c) 2026 the bolt-issues authors
+//
+//   Permission is hereby granted, free of charge, to any person obtaining a copy
+//   of this software and associated documentation files (the "Software"), to deal
+//   in the Software without restriction, including without limitation the rights
+//   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//   copies of the Software, and to permit persons to whom the Software is
+//   furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all
+//   copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//   SOFTWARE.
+import { compareManual, type Label, type Member, type Priority, type WorkflowState, type WorkflowStateCategory } from "@filigree/domain";
 import { observable, runInAction, type ObservableMap } from "mobx";
 import type { IssueView } from "@/store/workspace-store";
 import { byOrder, GROUP_ORDER, legendOf, UNKNOWN_STATE, WORKFLOW } from "./issue-groups";
@@ -51,6 +79,16 @@ export function parseDisplay(value: unknown): IssueDisplay {
     orderBy: oneOf(ORDER_BYS, v.orderBy, DEFAULT_DISPLAY.orderBy),
     properties,
   };
+}
+
+/** The order a layout uses: manual order is the board's only (layout §2), so the list takes priority instead. */
+export function effectiveOrder(d: IssueDisplay): IssueDisplay["orderBy"] {
+  return d.orderBy === "manual" && d.layout !== "board" ? "priority" : d.orderBy;
+}
+
+/** The orders the Display menu offers for a layout. */
+export function ordersFor(layout: IssueDisplay["layout"]): readonly IssueDisplay["orderBy"][] {
+  return layout === "board" ? ORDER_BYS : ORDER_BYS.filter((o) => o !== "manual");
 }
 
 /** Whether `d` is the default (the Display button shows a dot when it is not). */
@@ -159,19 +197,6 @@ export const PRIORITY_LABELS: Record<Priority, string> = { 0: "No priority", 1: 
 /** Priority groups and pickers: the most urgent first, no priority last. */
 export const PRIORITY_ORDER: readonly Priority[] = [1, 2, 3, 4, 0];
 
-/**
- * The board's manual order key: the issue's `sortOrder`, else this base plus its number, so issues never
- * placed by hand sort after every placed one, by number (Task 2.5), and a card can be dropped between two
- * of them without placing them. Placements made by drags stay far below it.
- */
-export const NULL_ORDER_BASE = 2 ** 20;
-
-/** The manual order key of an issue (a pending create, with no number yet, sorts last). */
-export function manualKey(issue: { sortOrder: number | null; number: number | null }): number {
-  if (issue.sortOrder !== null) return issue.sortOrder;
-  return issue.number === null ? Infinity : NULL_ORDER_BASE + issue.number;
-}
-
 /** Newer first: by number (creation order in a project), a pending create (no number yet) first. */
 const byNumberDesc = (a: IssueView, b: IssueView) => (b.number ?? Infinity) - (a.number ?? Infinity) || a.id.localeCompare(b.id);
 
@@ -185,7 +210,7 @@ function comparator(orderBy: IssueDisplay["orderBy"]): (a: IssueView, b: IssueVi
     case "created":
       return (a, b) => b.createdAt - a.createdAt || byNumberDesc(a, b);
     case "manual":
-      return (a, b) => manualKey(a) - manualKey(b) || (a.number ?? Infinity) - (b.number ?? Infinity) || a.id.localeCompare(b.id);
+      return compareManual;
   }
 }
 
@@ -228,7 +253,7 @@ export function filterIssues(issues: readonly IssueView[], filter: IssueFilter, 
  * groups out. An issue with two labels is in both label groups.
  */
 export function groupIssues(issues: readonly IssueView[], d: IssueDisplay, ctx: DisplayContext): IssueGroup[] {
-  const sorted = [...issues].sort(comparator(d.orderBy));
+  const sorted = [...issues].sort(comparator(effectiveOrder(d)));
   const board = d.layout === "board";
   const groupBy = board ? "state" : d.groupBy;
   let groups: IssueGroup[];
@@ -290,64 +315,6 @@ export function groupIssues(issues: readonly IssueView[], d: IssueDisplay, ctx: 
       break;
   }
   return groups.filter((g) => g.issueIds.length > 0);
-}
-
-// --- manual order (board drag within a column) ---
-
-/** A card as the drop planner reads it. */
-export interface Placeable {
-  id: string;
-  number: number | null;
-  sortOrder: number | null;
-}
-
-/** Below this gap a midpoint loses precision (about 30 bisections of a gap of 1): rebalance instead. */
-export const MIN_ORDER_GAP = 1e-9;
-/** The most issues a rebalance places, the dropped one included: one transaction (50 ops). */
-export const REBALANCE_MAX = 50;
-
-/**
- * The `sortOrder` patches that put the dragged card at `index` of `column` (the column's cards in manual
- * order, without the dragged one): usually the midpoint between its neighbours' keys, or one step past
- * the only neighbour. When the gap falls under `MIN_ORDER_GAP`, the neighbours around the drop are spaced
- * out again (at most `REBALANCE_MAX` cards, the dragged one included), keeping the column's order.
- */
-export function planDrop(column: readonly Placeable[], index: number, draggedId: string): { id: string; sortOrder: number }[] {
-  const at = Math.max(0, Math.min(index, column.length));
-  const keyAt = (i: number): number | undefined => {
-    const card = column[i];
-    if (card === undefined) return undefined;
-    const key = manualKey(card);
-    return Number.isFinite(key) ? key : undefined;
-  };
-  const prev = keyAt(at - 1);
-  const next = keyAt(at);
-  if (prev !== undefined && next !== undefined) {
-    if (next - prev >= MIN_ORDER_GAP) return [{ id: draggedId, sortOrder: prev + (next - prev) / 2 }];
-  } else if (prev !== undefined) {
-    return [{ id: draggedId, sortOrder: prev + 1 }];
-  } else if (next !== undefined) {
-    return [{ id: draggedId, sortOrder: next - 1 }];
-  } else {
-    return [{ id: draggedId, sortOrder: 0 }];
-  }
-
-  // Rebalance: a window of neighbours around the drop, spaced evenly between the keys just outside it.
-  const neighbours = REBALANCE_MAX - 1;
-  let start = Math.max(0, at - Math.floor(neighbours / 2));
-  const end = Math.min(column.length, start + neighbours);
-  start = Math.max(0, end - neighbours);
-  const ids = [...column.slice(start, at).map((c) => c.id), draggedId, ...column.slice(at, end).map((c) => c.id)];
-  const low = keyAt(start - 1);
-  const high = keyAt(end);
-  const n = ids.length;
-  const keyOf = (i: number): number => {
-    if (low !== undefined && high !== undefined) return low + ((high - low) * (i + 1)) / (n + 1);
-    if (low !== undefined) return low + i + 1;
-    if (high !== undefined) return high - (n - i);
-    return i;
-  };
-  return ids.map((id, i) => ({ id, sortOrder: keyOf(i) }));
 }
 
 // --- saved per page ---

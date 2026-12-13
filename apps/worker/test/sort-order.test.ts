@@ -3,7 +3,7 @@
 // lists or fills the activity feed.
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import type { WorkflowStateCategory } from "@filigree/domain";
+import { compareManual, MANUAL_ORDER_SQL, NULL_ORDER_BASE, type WorkflowStateCategory } from "@filigree/domain";
 import {
   ISSUE_UPDATE_ALL_FIELDS_BUDGET,
   ISSUE_UPDATE_SORT_ORDER_BUDGET,
@@ -142,6 +142,33 @@ describe("sort_order", () => {
     }
     const issue = rows.find((row) => row.id === issueId);
     expect(issue?.sortOrder).toBe(7);
+  });
+
+  it("MANUAL_ORDER_SQL orders issues as the client's compareManual does", async () => {
+    const ws = await setup();
+    const keys: (number | null)[] = [null, 5, -1, null, NULL_ORDER_BASE + 2.5, 0.5, null];
+    const rows = await runInDurableObject(ws.stub, async (_instance, state) => {
+      const sql = state.storage.sql;
+      keys.forEach((sortOrder, i) =>
+        sql.exec(
+          "INSERT INTO issues (id, project_id, number, title, sort_order) VALUES (?, ?, ?, 't', ?)",
+          `i${i}`,
+          ws.projectId,
+          i + 1,
+          sortOrder,
+        ),
+      );
+      return sql
+        .exec<{ id: string; number: number; sort_order: number | null }>(
+          `SELECT id, number, sort_order FROM issues WHERE project_id = ? ORDER BY ${MANUAL_ORDER_SQL}`,
+          ws.projectId,
+        )
+        .toArray();
+    });
+    const client = rows.map((r) => ({ id: r.id, number: r.number, sortOrder: r.sort_order })).sort(compareManual);
+    expect(rows.map((r) => r.id)).toEqual(client.map((r) => r.id));
+    // Placed ones first; the explicit key in the band sits between issues 2 and 3's implicit keys.
+    expect(rows.map((r) => r.id)).toEqual(["i2", "i5", "i1", "i0", "i4", "i3", "i6"]);
   });
 
   it("migration v6 only adds the column: existing issues keep NULL, no row is rewritten", async () => {

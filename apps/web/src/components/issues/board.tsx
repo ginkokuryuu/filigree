@@ -1,7 +1,11 @@
 // The board (UI layout spec §4): one 320px column per workflow state, in workflow order, 16px apart; the
 // board scrolls sideways and each column scrolls (virtualized) on its own. Dragging a card to another
 // column changes its state (one `issue.update`); in manual order, a drop also places it between its new
-// neighbours (`sortOrder`, the midpoint; a rebalance of at most 50 neighbours when the gap runs out).
+// neighbours (`sortOrder`, the midpoint; a rebalance of at most 50 neighbours when the gap runs out). In
+// manual order a card also moves from its menu (Move to top, up, down, to bottom) and with Alt+↑/↓ (Alt+Home,
+// Alt+End) on the focused card, the keyboard and single-pointer alternative to dragging (WCAG 2.1.1, 2.5.7),
+// writing the same `sortOrder`. Placements are planned against the whole column, so cards a filter hides
+// keep their places relative to the others.
 import {
   DndContext,
   DragOverlay,
@@ -17,7 +21,7 @@ import {
   type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import type { WorkflowState } from "@filigree/domain";
+import { compareManual, moveIndex, planDrop, type CardMove, type WorkflowState } from "@filigree/domain";
 import type { Op } from "@filigree/sync";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Plus } from "lucide-react";
@@ -25,7 +29,7 @@ import { observer } from "mobx-react-lite";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { planDrop, type IssueDisplay, type IssueGroup } from "@/lib/display";
+import type { IssueDisplay, IssueGroup } from "@/lib/display";
 import type { Selection } from "@/lib/selection";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
@@ -60,12 +64,17 @@ const DraggableCard = observer(function DraggableCard({
   display,
   selection,
   disabled,
+  onMove,
+  canMove,
 }: {
   issueId: string;
   groupId: string;
   display: IssueDisplay;
   selection: Selection;
   disabled: boolean;
+  /** Manual order: the card's moves within its column (its menu and Alt+arrows), with what is possible. */
+  onMove?: ((move: CardMove) => void) | undefined;
+  canMove?: { up: boolean; down: boolean } | undefined;
 }) {
   const drag = useDraggable({ id: issueId, data: { groupId }, disabled });
   const drop = useDroppable({ id: `${CARD_PREFIX}${issueId}`, data: { groupId, issueId } });
@@ -78,7 +87,7 @@ const DraggableCard = observer(function DraggableCard({
       {...drag.listeners}
       className={cn("touch-manipulation", drag.isDragging && "opacity-(--drag-source)")}
     >
-      <BoardCard issueId={issueId} properties={display.properties} selection={selection} />
+      <BoardCard issueId={issueId} properties={display.properties} selection={selection} onMove={onMove} canMove={canMove} />
     </div>
   );
 });
@@ -91,6 +100,8 @@ const Column = observer(function Column({
   draggingId,
   canEdit,
   onNewIssue,
+  onMove,
+  hint,
 }: {
   group: IssueGroup;
   display: IssueDisplay;
@@ -99,6 +110,10 @@ const Column = observer(function Column({
   draggingId: string | null;
   canEdit: boolean;
   onNewIssue?: (group: IssueGroup) => void;
+  /** Manual order: moves a card of this column. */
+  onMove?: ((issueId: string, move: CardMove) => void) | undefined;
+  /** While a drag in its own column can change nothing (not manual order): say how to place cards by hand. */
+  hint: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const { setNodeRef, isOver } = useDroppable({ id: `${COLUMN_PREFIX}${group.groupId}`, data: { groupId: group.groupId } });
@@ -118,6 +133,7 @@ const Column = observer(function Column({
 
   return (
     <section
+      ref={setNodeRef}
       aria-labelledby={headingId}
       data-column-id={group.groupId}
       className={cn("flex w-column shrink-0 flex-col rounded-md bg-group", isOver && "outline-1 -outline-offset-1 outline-rule")}
@@ -134,8 +150,9 @@ const Column = observer(function Column({
           </Button>
         )}
       </header>
+      {hint && <p className="-mt-1 px-3 pb-2 text-xs text-ink-2">Order by Manual (Display) to place cards by hand.</p>}
       <div ref={scroller} role="list" aria-labelledby={headingId} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        <div ref={setNodeRef} className="relative w-full" style={{ height: Math.max(virtualizer.getTotalSize(), 48) }}>
+        <div className="relative w-full" style={{ height: Math.max(virtualizer.getTotalSize(), 48) }}>
           {virtualizer.getVirtualItems().map((v) => {
             const id = ids[v.index]!;
             return (
@@ -148,7 +165,15 @@ const Column = observer(function Column({
                 style={{ transform: `translateY(${v.start}px)` }}
               >
                 {lineBefore === id && <div aria-hidden className="absolute -top-[5px] right-0 left-0 h-0.5 rounded-full bg-(--drop)" />}
-                <DraggableCard issueId={id} groupId={group.groupId} display={display} selection={selection} disabled={!canEdit} />
+                <DraggableCard
+                  issueId={id}
+                  groupId={group.groupId}
+                  display={display}
+                  selection={selection}
+                  disabled={!canEdit}
+                  onMove={onMove === undefined ? undefined : (move) => onMove(id, move)}
+                  canMove={onMove === undefined ? undefined : { up: v.index > 0, down: v.index < ids.length - 1 }}
+                />
               </div>
             );
           })}
@@ -183,6 +208,11 @@ export const Board = observer(function Board({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [target, setTarget] = useState<DropTarget | null>(null);
+  /** The column a drag hovers that it cannot reorder (its own, outside manual order). */
+  const [hintColumn, setHintColumn] = useState<string | null>(null);
+  /** What the last keyboard or menu move did, for assistive tech. */
+  const [announcement, setAnnouncement] = useState("");
+  const manual = display.orderBy === "manual";
   const columnOf = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of columns) for (const id of c.issueIds) map.set(id, c.groupId);
@@ -214,18 +244,50 @@ export const Board = observer(function Board({
   const onDragStart = (e: DragStartEvent) => setDraggingId(String(e.active.id));
   const onDragOver = (e: DragOverEvent) => {
     const next = targetOf(e);
-    // Outside manual order a drop in its own column changes nothing: no line there.
-    const shown = next !== null && (display.orderBy === "manual" || next.groupId !== columnOf.get(String(e.active.id))) ? next : null;
+    // Outside manual order a drop in its own column changes nothing: no line there, and a hint instead.
+    const own = next !== null && next.groupId === columnOf.get(String(e.active.id));
+    const shown = next !== null && (manual || !own) ? next : null;
     setTarget((t) => (t?.groupId === shown?.groupId && t?.index === shown?.index ? t : shown));
+    setHintColumn(own && !manual && next !== null ? next.groupId : null);
   };
   const onDragEnd = (e: DragEndEvent) => {
     const drop = targetOf(e);
     setDraggingId(null);
     setTarget(null);
+    setHintColumn(null);
     if (drop === null) return;
     const issue = store.issues.get(String(e.active.id));
     if (issue === undefined) return;
     moveCard(issue, drop);
+  };
+
+  /**
+   * The column's cards in manual order, filtered out ones included (every issue of the store in its states),
+   * without `draggedId`, and the index among them that `index` among the shown ones means: before the shown
+   * card at `index`, or just after the last shown card. A rebalance then never moves a hidden card across a
+   * shown one.
+   */
+  const wholeColumn = (column: IssueGroup, index: number, draggedId: string): { cards: IssueView[]; index: number } => {
+    const stateIds = new Set(states.filter((s) => `${s.category}:${s.name}` === column.groupId).map((s) => s.id));
+    const cards = [...store.issues.values()].filter((i) => stateIds.has(i.stateId) && i.id !== draggedId).sort(compareManual);
+    const shown = column.issueIds.filter((id) => id !== draggedId);
+    const position = (id: string) => cards.findIndex((c) => c.id === id);
+    if (index < shown.length) return { cards, index: Math.max(0, position(shown[index]!)) };
+    const last = shown.at(-1);
+    return { cards, index: last === undefined ? cards.length : position(last) + 1 };
+  };
+
+  /** A card's move within its column (its menu, or Alt+arrows), as a drop at its new place. */
+  const move = (issueId: string, where: CardMove) => {
+    const groupId = columnOf.get(issueId);
+    const column = columns.find((c) => c.groupId === groupId);
+    const issue = store.issues.get(issueId);
+    if (column === undefined || issue === undefined) return;
+    const index = moveIndex(column.issueIds, issueId, where);
+    if (index === null) return;
+    moveCard(issue, { groupId: column.groupId, index });
+    const name = { top: "to the top", up: "up", down: "down", bottom: "to the bottom" }[where];
+    setAnnouncement(`Moved ${issue.key ?? "the issue"} ${name}`);
   };
 
   /** Moves `issue` to `drop`: a state change across columns, a placement in manual order. */
@@ -250,12 +312,9 @@ export const Board = observer(function Board({
       if (ops === undefined) byProject.set(projectId, (ops = []));
       ops.push(op);
     };
-    if (display.orderBy === "manual") {
-      const cards = column.issueIds
-        .filter((id) => id !== issue.id)
-        .map((id) => store.issues.get(id))
-        .filter((i): i is IssueView => i !== undefined);
-      for (const { id, sortOrder } of planDrop(cards, drop.index, issue.id)) {
+    if (manual) {
+      const { cards, index } = wholeColumn(column, drop.index, issue.id);
+      for (const { id, sortOrder } of planDrop(cards, index, issue.id)) {
         const card = id === issue.id ? issue : store.issues.get(id);
         if (card === undefined) continue;
         const patch = id === issue.id && stateId !== undefined ? { stateId, sortOrder } : { sortOrder };
@@ -281,6 +340,7 @@ export const Board = observer(function Board({
       onDragCancel={() => {
         setDraggingId(null);
         setTarget(null);
+        setHintColumn(null);
       }}
     >
       <div role="region" aria-label={label} className="flex min-h-0 flex-1 gap-4 overflow-x-auto p-4">
@@ -294,9 +354,14 @@ export const Board = observer(function Board({
             draggingId={draggingId}
             canEdit={canEdit}
             {...(onNewIssue === undefined ? {} : { onNewIssue })}
+            onMove={manual && canEdit ? move : undefined}
+            hint={hintColumn === group.groupId}
           />
         ))}
       </div>
+      <p aria-live="polite" className="sr-only">
+        {announcement}
+      </p>
       <DragOverlay dropAnimation={null}>
         {draggingId !== null && <BoardCard issueId={draggingId} properties={display.properties} overlay />}
       </DragOverlay>

@@ -109,6 +109,8 @@ export const IssueRow = observer(function IssueRow({
         ROW_GRID,
         "group/row relative h-row items-center border-b text-sm pointer-coarse:h-touch not-data-selected:not-data-focused:hover:bg-hover",
         "has-[a:focus-visible]:bg-selected data-selected:bg-selected data-focused:bg-selected",
+        // Keyboard focus on the row's link: the 2px water ring inside the row (DESIGN.md), distinct from the selection tint.
+        "has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-ring",
         "data-focused:outline-2 data-focused:-outline-offset-2 data-focused:outline-ring",
       )}
     >

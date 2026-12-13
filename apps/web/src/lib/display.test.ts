@@ -1,5 +1,5 @@
 // The grouping, filter and sort cases of "team views" are adapted from bolt-issues
-// (apps/web/test/views.test.ts, https://github.com/bolt-issues), used under its MIT licence:
+// (apps/web/test/views.test.ts, https://github.com/peculiarnewbie/bolt-issues), used under its MIT licence:
 //
 //   MIT License
 //
@@ -30,16 +30,15 @@ import type { IssueView } from "@/store/workspace-store";
 import {
   DEFAULT_DISPLAY,
   EMPTY_FILTER,
-  NULL_ORDER_BASE,
   displayKey,
+  effectiveOrder,
   filterIssues,
   groupIssues,
   hasFilterValue,
   isDefaultDisplay,
-  manualKey,
+  ordersFor,
   parseDisplay,
   parseFilter,
-  planDrop,
   toggleFilterValue,
   type DisplayContext,
   type IssueDisplay,
@@ -196,9 +195,18 @@ describe("groupIssues", () => {
     expect(groups({ groupBy: "none", orderBy: "updated" }, list).flatMap((g) => g.issueIds)).toEqual(["3", "2", "1"]);
   });
 
-  it("manual order: placed issues by sortOrder, then the rest by number; a pending create last", () => {
+  it("manual order on the board: placed issues by sortOrder, then the rest by number; a pending create last", () => {
     const list = [row(1), row(2, { sortOrder: 5 }), row(3, { sortOrder: -1 }), row(4), { ...row(5), number: null, key: null }];
-    expect(groups({ groupBy: "none", orderBy: "manual" }, list).flatMap((g) => g.issueIds)).toEqual(["3", "2", "1", "4", "5"]);
+    expect(groups({ layout: "board", orderBy: "manual" }, list).flatMap((g) => g.issueIds)).toEqual(["3", "2", "1", "4", "5"]);
+  });
+
+  it("the list never orders by hand (layout §2): a saved manual order shows by priority there", () => {
+    const list = [row(1, { sortOrder: 1, priority: 4 }), row(2, { sortOrder: 2, priority: 1 })];
+    expect(groups({ groupBy: "none", orderBy: "manual" }, list).flatMap((g) => g.issueIds)).toEqual(["2", "1"]);
+    expect(ordersFor("list")).toEqual(["priority", "updated", "created"]);
+    expect(ordersFor("board")).toEqual(["priority", "updated", "created", "manual"]);
+    expect(effectiveOrder(display({ orderBy: "manual" }))).toBe("priority");
+    expect(effectiveOrder(display({ layout: "board", orderBy: "manual" }))).toBe("manual");
   });
 
   it("an issue whose state is not loaded yet still shows, in an Unknown state group", () => {
@@ -242,67 +250,6 @@ describe("display settings", () => {
     expect(isDefaultDisplay({ ...DEFAULT_DISPLAY, properties: [...DEFAULT_DISPLAY.properties].reverse() })).toBe(true);
     expect(isDefaultDisplay({ ...DEFAULT_DISPLAY, layout: "board" })).toBe(false);
     expect(isDefaultDisplay({ ...DEFAULT_DISPLAY, properties: ["key"] })).toBe(false);
-  });
-});
-
-describe("planDrop (manual order)", () => {
-  const card = (id: string, number: number, sortOrder: number | null) => ({ id, number, sortOrder, projectId: "web" });
-
-  it("drops between two placed cards at their midpoint", () => {
-    const column = [card("a", 1, 1), card("b", 2, 2), card("c", 3, 3)];
-    expect(planDrop(column, 1, "x")).toEqual([{ id: "x", sortOrder: 1.5 }]);
-    expect(planDrop(column, 0, "x")).toEqual([{ id: "x", sortOrder: 0 }]);
-    expect(planDrop(column, 3, "x")).toEqual([{ id: "x", sortOrder: 4 }]);
-    expect(planDrop([], 0, "x")).toEqual([{ id: "x", sortOrder: 0 }]);
-  });
-
-  it("drops among unplaced cards without placing them: they keep their place by number", () => {
-    const column = [card("a", 1, 1), card("b", 7, null), card("c", 9, null)];
-    expect(manualKey(column[1]!)).toBe(NULL_ORDER_BASE + 7);
-    // Between b (7) and c (9): an explicit key between their implicit ones.
-    expect(planDrop(column, 2, "x")).toEqual([{ id: "x", sortOrder: NULL_ORDER_BASE + 8 }]);
-    // Between a placed card and the first unplaced one.
-    const between = planDrop(column, 1, "x")[0]!.sortOrder;
-    expect(between).toBeGreaterThan(1);
-    expect(between).toBeLessThan(NULL_ORDER_BASE + 7);
-  });
-
-  it("bisects until the gap falls under 1e-9, then rebalances only the neighbours around the drop", () => {
-    let column = [card("a", 1, 0), card("b", 2, 1)];
-    let drops = 0;
-    for (;;) {
-      const plan = planDrop(column, 1, `x${drops}`);
-      drops++;
-      if (plan.length > 1) {
-        // The rebalance: the dropped card and its neighbours, evenly spaced, in their order.
-        expect(plan.length).toBeLessThanOrEqual(50);
-        const keys = plan.map((p) => p.sortOrder);
-        expect([...keys].sort((x, y) => x - y)).toEqual(keys);
-        for (let i = 1; i < keys.length; i++) expect(keys[i]! - keys[i - 1]!).toBeGreaterThan(1e-9);
-        expect(plan.map((p) => p.id)).toContain(`x${drops - 1}`);
-        break;
-      }
-      const sortOrder = plan[0]!.sortOrder;
-      expect(sortOrder).toBeGreaterThan(manualKey(column[0]!));
-      expect(sortOrder).toBeLessThan(manualKey(column[1]!));
-      // The next drop goes between the first card and this one.
-      column = [column[0]!, card(`x${drops - 1}`, 100 + drops, sortOrder), ...column.slice(1)];
-      expect(drops).toBeLessThan(60);
-    }
-    expect(drops).toBeGreaterThan(25); // about 30 bisections of a gap of 1
-  });
-
-  it("a rebalance never takes more than 50 issues", () => {
-    const column = Array.from({ length: 300 }, (_, i) => card(`c${i}`, i + 1, 1 + i * 1e-10));
-    const plan = planDrop(column, 150, "x");
-    expect(plan.length).toBeLessThanOrEqual(50);
-    expect(plan.some((p) => p.id === "x")).toBe(true);
-    // The window keeps the column's order: everything outside it stays put.
-    const keys = new Map(column.map((c) => [c.id, manualKey(c)]));
-    for (const p of plan) keys.set(p.id, p.sortOrder);
-    const order = [...column.slice(0, 150).map((c) => c.id), "x", ...column.slice(150).map((c) => c.id)];
-    const sorted = [...order].sort((a, b) => keys.get(a)! - keys.get(b)!);
-    expect(sorted).toEqual(order);
   });
 });
 

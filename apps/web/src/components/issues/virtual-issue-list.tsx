@@ -130,18 +130,21 @@ export const VirtualIssueList = observer(function VirtualIssueList({
     return out;
   }, [groups, collapsed, headers]);
   const headerIndexes = useMemo(() => items.flatMap((item, i) => (item.kind === "group" ? [i] : [])), [items]);
+  /** Each row's position among the rows (bands left out), for `aria-posinset`; the rows' count. */
+  const { positions, rowCount } = useMemo(() => {
+    const at = new Map<number, number>();
+    items.forEach((item, i) => item.kind === "row" && at.set(i, at.size + 1));
+    return { positions: at, rowCount: at.size };
+  }, [items]);
 
-  // The issues as shown, for J/K and range selection; an issue in two label groups counts once.
+  // The issues as shown, for J/K and range selection, and every issue the filter holds (a collapsed group's
+  // too), which a selection keeps; an issue in two label groups counts once.
   useEffect(() => {
-    const seen = new Set<string>();
-    const order: string[] = [];
-    for (const item of items) {
-      if (item.kind !== "row" || seen.has(item.id)) continue;
-      seen.add(item.id);
-      order.push(item.id);
-    }
-    selection.setOrder(order);
-  }, [items, selection]);
+    const unique = (ids: Iterable<string>) => [...new Set(ids)];
+    const shown = unique(items.flatMap((item) => (item.kind === "row" ? [item.id] : [])));
+    const present = unique(groups.flatMap((g) => g.issueIds));
+    selection.setOrder(shown, present);
+  }, [items, groups, selection]);
 
   const activeHeader = useRef(0);
   const rangeExtractor = useCallback(
@@ -199,9 +202,11 @@ export const VirtualIssueList = observer(function VirtualIssueList({
   useEffect(() => {
     const groupId = pendingJump.current;
     if (groupId === null) return;
+    pendingJump.current = null;
+    // A group the list does not show (another grouping, or no issues under the other clauses): no jump, and
+    // none left pending to steal the focus when it appears later.
     const index = items.findIndex((item) => item.kind === "group" && item.group.groupId === groupId);
     if (index < 0) return;
-    pendingJump.current = null;
     // Instant: the jump is a state change, not motion.
     virtualizer.scrollToIndex(index, { align: "start" });
     const focus = (tries: number) => {
@@ -219,7 +224,7 @@ export const VirtualIssueList = observer(function VirtualIssueList({
 
   return (
     <div ref={scroller} role="region" aria-label={label} className="relative min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
-      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+      <div role="list" className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {virtualItems.map((v) => {
           const item = items[v.index];
           if (item === undefined) return null;
@@ -228,6 +233,7 @@ export const VirtualIssueList = observer(function VirtualIssueList({
             <div
               key={v.key}
               data-index={v.index}
+              {...(item.kind === "row" ? { role: "listitem", "aria-setsize": rowCount, "aria-posinset": positions.get(v.index) } : {})}
               className={cn("left-0 w-full", sticky ? "sticky top-0 z-20" : "absolute top-0", item.kind === "group" && !sticky && "z-10")}
               style={sticky ? { height: v.size } : { height: v.size, transform: `translateY(${v.start}px)` }}
             >

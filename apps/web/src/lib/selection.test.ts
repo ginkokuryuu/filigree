@@ -43,3 +43,22 @@ describe("Selection (the API Task 2.7's keymap drives)", () => {
     expect(s.focusedId).toBeNull();
   });
 });
+
+describe("Selection and collapsed groups (review minor 7)", () => {
+  it("collapsing a group keeps its selected issues selected; filtering them out drops them", () => {
+    const s = new Selection();
+    s.setOrder(["a", "b", "c"]);
+    s.toggle("b");
+    s.toggle("c");
+    // b's group collapses: b is no longer shown, but still in the filter.
+    s.setOrder(["a", "c"], ["a", "b", "c"]);
+    expect(s.ids).toEqual(["b", "c"]);
+    expect(s.size).toBe(2);
+    // J/K walk only what is shown.
+    expect(s.moveFocus(1)).toBe("a");
+    expect(s.moveFocus(1)).toBe("c");
+    // A filter that hides b drops it.
+    s.setOrder(["a", "c"], ["a", "c"]);
+    expect(s.ids).toEqual(["c"]);
+  });
+});
