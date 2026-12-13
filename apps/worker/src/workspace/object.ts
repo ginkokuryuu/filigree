@@ -24,7 +24,7 @@ export class WorkspaceObject extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage, WORKSPACE_MIGRATIONS);
     });
-    this.hub = new Hub(ctx);
+    this.hub = new Hub(ctx, env);
   }
 
   /**
@@ -34,12 +34,14 @@ export class WorkspaceObject extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname.endsWith("/snapshot")) {
-      markRoute("object GET /api/w/:workspaceId/snapshot");
+      markRoute(this.env, "object GET /api/w/:workspaceId/snapshot");
       const actor = parseActorHeader(request.headers.get(ACTOR_HEADER));
       if (!actor) return Response.json({ error: "bad_actor" }, { status: 400 });
       return snapshotResponse(this.ctx.storage.sql, actor.userId, url);
     }
-    markRoute("object GET /api/w/:workspaceId/sync");
+    // Only upgrades are served past this point (hub.accept answers anything else 426).
+    const upgrade = request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
+    markRoute(this.env, upgrade ? "object GET /api/w/:workspaceId/sync" : `object ${request.method} (not an upgrade)`);
     return this.hub.accept(request);
   }
 
@@ -61,7 +63,7 @@ export class WorkspaceObject extends DurableObject<Env> {
    * same serialized path as a socket `tx`. The transaction is validated here, at the object's boundary.
    */
   async submit(actor: Actor, tx: Transaction): Promise<ApplyResult> {
-    markRoute("rpc submit", typeof tx?.id === "string" ? tx.id : undefined);
+    markRoute(this.env, "rpc submit", typeof tx?.id === "string" ? tx.id : undefined);
     const parsed = transaction.safeParse(tx);
     if (!parsed.success) return { ok: false, code: "invalid", message: parsed.error.issues[0]?.message ?? "invalid" };
     return this.hub.commit(actor, parsed.data);

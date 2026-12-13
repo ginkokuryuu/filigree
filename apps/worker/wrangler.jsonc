@@ -44,7 +44,8 @@
     "staging": {
       "account_id": "f0f44e6c65a1566581cdd413e87cb650",
       "workers_dev": true,
-      "vars": { "ENVIRONMENT": "staging" },
+      // TRACE_ROUTES: route marks for the Tail Worker (src/tail/trace.ts); staging only.
+      "vars": { "ENVIRONMENT": "staging", "TRACE_ROUTES": "1" },
       "durable_objects": {
         "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]
       },

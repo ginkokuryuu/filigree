@@ -3,7 +3,9 @@ import { workspaceObjectName } from "@filigree/sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
 import { ROUTE_MARK_PREFIX, dataPoints, type RouteMark, type TraceInput } from "../src/tail/trace";
-import { ORIGIN, createWorkspace, openSocket, signIn } from "./helpers";
+import type { Env } from "../src/env";
+import { workspaceStub } from "../src/workspace/cross-project";
+import { ORIGIN, createWorkspace, openSocket, signIn, submit } from "./helpers";
 
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -35,6 +37,15 @@ const item = (over: Partial<TraceInput> = {}): TraceInput => ({
 const log = (message: unknown[]): TraceLog => ({ timestamp: 0, level: "log", message });
 
 describe("route marks", () => {
+  it("nothing is marked without TRACE_ROUTES", async () => {
+    const marks = captureMarks();
+    const off: Record<string, unknown> = { ...env };
+    delete off.TRACE_ROUTES;
+    const res = await app.fetch(new Request(`${ORIGIN}/api/health`), off as unknown as Env);
+    expect(res.status).toBe(200);
+    expect(marks()).toEqual([]);
+  });
+
   it("a Worker request is marked with its matched Hono route pattern", async () => {
     const marks = captureMarks();
     const workspaceId = crypto.randomUUID();
@@ -71,6 +82,19 @@ describe("route marks", () => {
     await sock.next((m) => m.t === "ack");
     sock.close();
 
+    // A frame that does not parse, on a second socket (the hub closes it with 1007).
+    const bad = await openSocket(ws.workspaceId, cookie);
+    bad.sendRaw("not json");
+    expect((await bad.closed).code).toBe(1007);
+
+    const rpcTxId = "x".repeat(100);
+    const rpcResult = await submit(workspaceStub(env, ws.workspaceId), { userId: owner, via: null }, {
+      id: rpcTxId,
+      projectId: ws.projectId,
+      ops: [{ kind: "issue.create", issueId: crypto.randomUUID(), projectId: ws.projectId, title: "rpc" }],
+    });
+    expect(rpcResult.ok).toBe(true);
+
     expect(marks()).toEqual(
       expect.arrayContaining([
         { route: "GET /api/w/:workspaceId/snapshot" },
@@ -79,6 +103,9 @@ describe("route marks", () => {
         { route: "object GET /api/w/:workspaceId/sync" },
         { route: "ws hello" },
         { route: "ws tx", txId },
+        { route: "ws invalid" },
+        // The transaction id is capped at 64 characters.
+        { route: "rpc submit", txId: "x".repeat(64) },
       ]),
     );
   });
@@ -91,6 +118,13 @@ describe("tail data points", () => {
     expect(points).toEqual([
       { blobs: ["ws tx", "ok", "tx-1"], doubles: [10, 40, 1_700_000_000_000], indexes: ["filigree-staging"] },
     ]);
+  });
+
+  it("caps the transaction id and falls back to the tail's time", () => {
+    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "ws tx", txId: "y".repeat(500) })}`;
+    const [point] = dataPoints(item({ logs: [log([mark])], eventTimestamp: null }), 42);
+    expect(point!.blobs![2]).toBe("y".repeat(64));
+    expect(point!.doubles![2]).toBe(42);
   });
 
   it("an over-budget invocation also gets a point under its own index", () => {

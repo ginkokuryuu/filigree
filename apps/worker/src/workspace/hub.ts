@@ -17,7 +17,7 @@ import {
   type ServerMessage,
   type Transaction,
 } from "@filigree/sync";
-import { markRoute } from "../tail/trace";
+import { markRoute, type TraceEnv } from "../tail/trace";
 import { applyTransaction, type ApplyResult, type MirrorRow } from "./apply";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
@@ -62,7 +62,11 @@ const byteLength = (s: string): number => encoder.encode(s).byteLength;
 const ENVELOPE_MAX_BYTES = byteLength(`{"t":"changes","changes":[],"more":false,"upTo":${Number.MAX_SAFE_INTEGER}}`);
 
 export class Hub {
-  constructor(private readonly ctx: DurableObjectState) {
+  /** `traceEnv`: the object's env, read for `TRACE_ROUTES` (tail/trace.ts). */
+  constructor(
+    private readonly ctx: DurableObjectState,
+    private readonly traceEnv: TraceEnv,
+  ) {
     // Keep-alives are answered without waking the object (1.11 sends them).
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE_PING, KEEPALIVE_PONG));
   }
@@ -106,12 +110,12 @@ export class Hub {
       if (typeof raw !== "string") throw new Error("binary frame");
       msg = parseClientMessage(raw);
     } catch {
-      markRoute("ws invalid");
+      markRoute(this.traceEnv, "ws invalid");
       close(ws, CLOSE_INVALID_FRAME, "invalid frame");
       return;
     }
     // The Tail Worker's label for this invocation (tail/trace.ts).
-    markRoute(`ws ${msg.t}`, msg.t === "tx" ? msg.tx.id : undefined);
+    markRoute(this.traceEnv, `ws ${msg.t}`, msg.t === "tx" ? msg.tx.id : undefined);
     const att = attachmentOf(ws);
     if (Date.now() >= att.sessionExpiresAt) {
       close(ws, CLOSE_SESSION_EXPIRED, "session expired");

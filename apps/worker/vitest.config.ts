@@ -25,6 +25,8 @@ export default defineConfig({
             GOOGLE_CLIENT_SECRET: "test-google-client-secret",
             GITHUB_CLIENT_ID: "test-github-client-id",
             GITHUB_CLIENT_SECRET: "test-github-client-secret",
+            // Route marks on, as on staging, so test/tail.test.ts sees the workspace object's marks.
+            TRACE_ROUTES: "1",
           },
         },
       };

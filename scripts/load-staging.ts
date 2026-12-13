@@ -7,20 +7,31 @@
 // 1. Setup: mints the sessions (excluded from the check).
 // 2. Warm-up: one request per measured route, because the first request after a deploy can exceed 10 ms
 //    (decision 0002).
-// 3. Takes the timestamp the check starts from, then the measured load: the full snapshot walk, 50
-//    `GET /api/me` on one session, 50 `POST /api/auth/sign-out` each on its own session, and one sync
-//    socket (`hello`, then 50 one-field edits, each awaiting its ack).
+// 3. Takes the timestamp the check starts from, then the measured load. The routes that write no object
+//    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts):
+//    - full snapshot walks until at least 100 pages are measured (5 walks of the 21-page loadtest);
+//    - 100 `GET /api/me` on one session;
+//    - 100 `POST /api/auth/sign-out`, each on its own session (then the main session's own sign-out);
+//    - one sync socket: `hello`, then 50 one-field edits, each awaiting its ack. Edits stay at 50 (decision
+//      0003's rows-written reserve), so `ws tx` is gated by the 10 ms rule only.
 //
-// Prints `{"since":"<iso>","requests":<n>}` on stdout: `since` is the timestamp for
-// `check-cpu-budget.ts --since`, and `requests` the number of measured HTTP requests (each is at least one
-// Worker invocation), for its `--min-invocations`. Progress goes to stderr.
+// Prints `{"since":"<iso>","invocations":<n>}` on stdout: `since` is the timestamp for
+// `check-cpu-budget.ts --since`, and `invocations` the Worker plus object invocations the measured load
+// caused (socket close events, whose tracing is not certain, left out), for its `--min-invocations`.
+// Progress goes to stderr.
 //
-// Rows written per run: 51 edits (about 7 object rows each) and 52 sessions plus 51 sign-outs in D1.
+// Fails when the walk sees fewer issues than the loadtest preset has: a partially seeded workspace would
+// silently measure less than the worst case (delete the workspace and let CI seed it again).
+//
+// Rows written per run: 51 edits (about 7 object rows each); 102 sessions created and signed out in D1.
 import { parseArgs } from "node:util";
 
 const EDITS = 50;
-const ME_REQUESTS = 50;
-const SIGN_OUTS = 50;
+const ME_REQUESTS = 100;
+const SIGN_OUTS = 100;
+const SNAPSHOT_PAGES_MIN = 100;
+/** Issues in the `loadtest` preset (tools/seed PRESETS.loadtest). */
+const LOADTEST_ISSUES = 5_000;
 const SESSION_COOKIE = "__Host-filigree_session";
 const WAIT_MS = 30_000;
 
@@ -47,8 +58,8 @@ const origin = new URL(values.url).origin;
 const workspaceId = values.workspace;
 const userId = values.user;
 
-/** Measured HTTP requests sent so far (reset after the warm-up). */
-let requests = 0;
+/** Worker plus object invocations caused so far (reset after the warm-up). */
+let invocations = 0;
 
 async function call(path: string, init: { method?: string; token?: string; body?: unknown; dev?: boolean } = {}): Promise<Response> {
   const method = init.method ?? "GET";
@@ -58,7 +69,7 @@ async function call(path: string, init: { method?: string; token?: string; body?
   if (init.token !== undefined) headers.cookie = `${SESSION_COOKIE}=${init.token}`;
   if (init.dev) headers["x-filigree-dev-key"] = devKey!;
   if (init.body !== undefined) headers["content-type"] = "application/json";
-  requests++;
+  invocations++;
   const res = await fetch(`${origin}${path}`, {
     method,
     headers,
@@ -93,6 +104,7 @@ async function walkSnapshot(token: string, maxPages = Infinity): Promise<Walk> {
   do {
     const query: string = cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`;
     const page = (await (await call(`/api/w/${workspaceId}/snapshot${query}`, { token })).json()) as SnapshotPage;
+    invocations++; // the object's invocation behind the Worker's
     if (pages === 0) {
       object = page.object ?? "";
       syncId = page.syncId ?? 0;
@@ -113,7 +125,7 @@ type ServerMessage = { t: string; txId?: string; code?: string; message?: string
 async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: string): Promise<void> {
   const url = new URL(`/api/w/${workspaceId}/sync`, origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  requests++;
+  invocations += 2; // the Worker's upgrade and the object's
   // Node's WebSocket (undici) takes headers; the upgrade's Origin must equal the Worker's own.
   const ws = new WebSocket(url, { headers: { cookie: `${SESSION_COOKIE}=${token}`, origin } });
   const inbox: ServerMessage[] = [];
@@ -157,12 +169,14 @@ async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: 
   }
 
   ws.send(JSON.stringify({ t: "hello", object: walk.object, lastSyncId: walk.syncId }));
+  invocations++;
   // `resnapshot` (the log moved past the catch-up limit) is fine here: transactions need no hello.
   await next((m) => m.t === "caught-up" || m.t === "resnapshot", "caught-up");
   for (const [i, issue] of edits.entries()) {
     const txId = crypto.randomUUID();
     const patch = { title: `Load test ${stamp} edit ${i + 1}` };
     ws.send(JSON.stringify({ t: "tx", tx: { id: txId, projectId: issue.projectId, ops: [{ kind: "issue.update", issueId: issue.id, patch }] } }));
+    invocations++;
     const reply = await next((m) => (m.t === "ack" || m.t === "reject") && m.txId === txId, `ack of ${txId}`);
     if (reply.t === "reject") fail(`edit ${i + 1} rejected: ${reply.code} ${reply.message}`);
   }
@@ -177,7 +191,7 @@ const mainToken = await devSession();
 const warmUpSignOut = await devSession();
 const signOutTokens: string[] = [];
 for (let i = 0; i < SIGN_OUTS; i++) signOutTokens.push(await devSession());
-console.error(`setup: ${requests} sessions`);
+console.error(`setup: ${invocations} sessions`);
 
 // 2. Warm-up: one request per route (and one socket message of each kind).
 await call("/api/me", { token: mainToken });
@@ -190,14 +204,24 @@ console.error("warm-up: done");
 
 // 3. Measured load, from here.
 const since = new Date().toISOString();
-requests = 0;
+invocations = 0;
 const walk = await walkSnapshot(mainToken);
-console.error(`snapshot: ${walk.pages} pages, ${walk.issues.length} issues`);
-if (walk.issues.length < EDITS) fail(`only ${walk.issues.length} issues; need ${EDITS}`);
+if (walk.issues.length < LOADTEST_ISSUES) {
+  fail(`the snapshot has ${walk.issues.length} issues, the loadtest preset ${LOADTEST_ISSUES}: a partial seed? Delete the workspace and let CI seed it again.`);
+}
+let pages = walk.pages;
+let walks = 1;
+while (pages < SNAPSHOT_PAGES_MIN) {
+  pages += (await walkSnapshot(mainToken)).pages;
+  walks++;
+}
+console.error(`snapshot: ${walks} walks, ${pages} pages, ${walk.issues.length} issues each`);
 for (let i = 0; i < ME_REQUESTS; i++) await call("/api/me", { token: mainToken });
 for (const token of signOutTokens) await call("/api/auth/sign-out", { method: "POST", token });
 console.error(`me: ${ME_REQUESTS}, sign-out: ${SIGN_OUTS}`);
 await syncSession(mainToken, walk, walk.issues.slice(0, EDITS), stamp);
 console.error(`edits: ${EDITS}`);
+// Leave no session behind.
+await call("/api/auth/sign-out", { method: "POST", token: mainToken });
 
-console.log(JSON.stringify({ since, requests }));
+console.log(JSON.stringify({ since, invocations }));

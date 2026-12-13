@@ -119,10 +119,13 @@ jobs:
           # The loader's JSON is the last line; pnpm's script banners come before it.
           ids="$(printf '%s\n' "$out" | tail -n 1)"
           echo "loader: $ids"
-          echo "workspace=$(jq -er .workspaceId <<< "$ids")" >> "$GITHUB_OUTPUT"
-          echo "owner=$(jq -er .ownerUserId <<< "$ids")" >> "$GITHUB_OUTPUT"
-      # Warm-ups, then the measured load (snapshot walk, sign-in routes, 50 edits). Prints the timestamp
-      # taken after the warm-ups and the number of measured requests.
+          # Assigned first, so a jq failure fails the step (an echo's status would hide it).
+          workspace="$(jq -er .workspaceId <<< "$ids")"
+          owner="$(jq -er .ownerUserId <<< "$ids")"
+          echo "workspace=$workspace" >> "$GITHUB_OUTPUT"
+          echo "owner=$owner" >> "$GITHUB_OUTPUT"
+      # Warm-ups, then the measured load (snapshot walks, sign-in routes, 50 edits). Prints the timestamp
+      # taken after the warm-ups and the number of Worker plus object invocations the load caused.
       - name: Load (staging)
         id: load
         env:
@@ -132,8 +135,10 @@ jobs:
         run: |
           out="$(node scripts/load-staging.ts --url "$STAGING_ORIGIN" --workspace "$WORKSPACE_ID" --user "$OWNER_USER_ID")"
           echo "load: $out"
-          echo "since=$(jq -er .since <<< "$out")" >> "$GITHUB_OUTPUT"
-          echo "requests=$(jq -er .requests <<< "$out")" >> "$GITHUB_OUTPUT"
+          since="$(jq -er .since <<< "$out")"
+          invocations="$(jq -er .invocations <<< "$out")"
+          echo "since=$since" >> "$GITHUB_OUTPUT"
+          echo "invocations=$invocations" >> "$GITHUB_OUTPUT"
       # The Analytics Engine SQL API needs Account Analytics Read: set CLOUDFLARE_ANALYTICS_TOKEN when
       # the deploy token lacks it.
       - name: CPU budget check (staging)
@@ -141,5 +146,5 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SINCE: ${{ steps.load.outputs.since }}
-          REQUESTS: ${{ steps.load.outputs.requests }}
-        run: node scripts/check-cpu-budget.ts --since "$SINCE" --min-invocations "$REQUESTS"
+          INVOCATIONS: ${{ steps.load.outputs.invocations }}
+        run: node scripts/check-cpu-budget.ts --since "$SINCE" --min-invocations "$INVOCATIONS"

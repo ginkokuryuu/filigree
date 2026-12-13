@@ -12,11 +12,15 @@ import { markRoute } from "./tail/trace";
 
 export const app = new Hono<{ Bindings: Env }>();
 
-// The route mark the Tail Worker labels this invocation with (tail/trace.ts): the method and the pattern
-// of the last route the request matched, which is its handler's (`/api/w/:workspaceId/snapshot`, never
-// the raw path), or the last middleware's when no handler matched (`*`, `/api/dev/*`).
+// The route mark the Tail Worker labels this invocation with (tail/trace.ts; staging only, TRACE_ROUTES).
+// `routePath(c, -1)` is the pattern of the LAST route registered that matches the request, in registration
+// order, middleware included. Today that is the handler's (`/api/w/:workspaceId/snapshot`, never the raw
+// path), or the last middleware's when no handler matched (`*`, `/api/dev/*`). It drifts if a wildcard
+// middleware is registered after a handler it matches (a later `app.route`, or a sub-router's trailing
+// `use`): that route would then be labelled with the middleware's pattern. test/tail.test.ts pins the labels.
+// Read before `next()`: Hono restores `routeIndex` when `next()` returns, so only the index -1 is stable.
 app.use("*", async (c, next) => {
-  markRoute(`${c.req.method} ${routePath(c, -1)}`);
+  markRoute(c.env, `${c.req.method} ${routePath(c, -1)}`);
   await next();
 });
 

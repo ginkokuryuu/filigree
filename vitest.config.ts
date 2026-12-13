@@ -10,6 +10,10 @@ export default defineConfig({
         test: { name: "seed", root: "tools/seed", passWithNoTests: true },
       },
       {
+        // Root scripts/ (CI tools such as the CPU budget gate).
+        test: { name: "scripts", root: "scripts", passWithNoTests: true },
+      },
+      {
         test: { name: "domain", root: "packages/domain", passWithNoTests: true },
       },
       {

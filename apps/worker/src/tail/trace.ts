@@ -7,15 +7,26 @@
 // requests the Worker forwards, `ws <message type>` for a socket message (with the transaction id for
 // `ws tx`), `rpc submit` (with the transaction id). Anything without a mark (other RPC methods, alarms,
 // socket close, queue) is labelled from the trace item's event info, so no invocation goes unlabelled.
+//
+// Marks are written only where the var `TRACE_ROUTES` is "1", which only `env.staging` sets (the only
+// tailed deployment), so a self-hosted deploy writes no extra log line per invocation.
 
 /** The log line's prefix; the rest of the line is the mark as JSON. */
 export const ROUTE_MARK_PREFIX = "filigree.route ";
 
 export type RouteMark = { route: string; txId?: string };
 
-/** Writes this invocation's route mark. Call once per invocation. */
-export function markRoute(route: string, txId?: string): void {
-  const mark: RouteMark = txId === undefined ? { route } : { route, txId };
+/** The binding that switches route marks on. */
+export type TraceEnv = { TRACE_ROUTES?: string };
+
+/** Longest route label and transaction id kept (`txId` has no protocol maximum; a blob has a size limit). */
+const ROUTE_MAX = 128;
+const TX_ID_MAX = 64;
+
+/** Writes this invocation's route mark when `env.TRACE_ROUTES` is "1". Call once per invocation. */
+export function markRoute(env: TraceEnv, route: string, txId?: string): void {
+  if (env.TRACE_ROUTES !== "1") return;
+  const mark: RouteMark = txId === undefined ? { route } : { route, txId: txId.slice(0, TX_ID_MAX) };
   console.log(ROUTE_MARK_PREFIX + JSON.stringify(mark));
 }
 
@@ -35,7 +46,8 @@ function findMark(logs: readonly TraceLog[]): RouteMark | null {
     try {
       const mark = JSON.parse(first.slice(ROUTE_MARK_PREFIX.length)) as Partial<RouteMark>;
       if (typeof mark.route !== "string") continue;
-      return typeof mark.txId === "string" ? { route: mark.route, txId: mark.txId } : { route: mark.route };
+      const route = mark.route.slice(0, ROUTE_MAX);
+      return typeof mark.txId === "string" ? { route, txId: mark.txId.slice(0, TX_ID_MAX) } : { route };
     } catch {
       continue;
     }
@@ -60,13 +72,14 @@ function eventLabel(event: TraceItem["event"]): string {
  * (`blobs: [route, outcome, txId ?? ""]`, `doubles: [cpuTime, wallTime, eventTimestamp]`,
  * `indexes: [scriptName]`), plus the same point under `indexes: ["over-budget"]` when
  * `cpuTime > CPU_LIMIT_MS`. `eventTimestamp` (ms) lets the check exclude warm-ups by invocation time
- * rather than by the time the point was written.
+ * rather than by the time the point was written; an item without one gets `now` (the tail's own time,
+ * shortly after the invocation), so it still falls inside the check's window.
  */
-export function dataPoints(item: TraceInput): AnalyticsEngineDataPoint[] {
+export function dataPoints(item: TraceInput, now: number = Date.now()): AnalyticsEngineDataPoint[] {
   const mark = findMark(item.logs);
   const route = mark?.route ?? eventLabel(item.event);
   const blobs = [route, item.outcome, mark?.txId ?? ""];
-  const doubles = [item.cpuTime, item.wallTime, item.eventTimestamp ?? 0];
+  const doubles = [item.cpuTime, item.wallTime, item.eventTimestamp ?? now];
   const points: AnalyticsEngineDataPoint[] = [{ blobs, doubles, indexes: [item.scriptName ?? ""] }];
   if (item.cpuTime > CPU_LIMIT_MS) points.push({ blobs, doubles, indexes: [OVER_BUDGET_INDEX] });
   return points;
