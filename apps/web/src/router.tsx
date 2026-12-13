@@ -4,6 +4,7 @@ import { createRootRoute, createRoute, createRouter, Outlet, useNavigate } from 
 import { useEffect } from "react";
 import { WorkspaceLayout } from "@/components/shell/app-shell";
 import { Toaster } from "@/components/ui/sonner";
+import { useMediaQuery, WIDE } from "@/lib/use-media-query";
 import { installSessionListener, startSession } from "@/lib/workspace-runtime";
 import { IssuePage } from "@/routes/issue.$key";
 import { IssuesPage, validateIssuesSearch } from "@/routes/issues";
@@ -14,10 +15,12 @@ function Root() {
   const navigate = useNavigate();
   // Another tab signed out or signed in as someone else: this tab stops syncing and goes to sign-in.
   useEffect(() => installSessionListener(() => void navigate({ to: "/sign-in" })), [navigate]);
+  // Toasts sit bottom-right; on phones, bottom-centre (UI layout spec §6).
+  const wide = useMediaQuery(WIDE);
   return (
     <>
       <Outlet />
-      <Toaster position="bottom-right" />
+      <Toaster position={wide ? "bottom-right" : "bottom-center"} />
     </>
   );
 }

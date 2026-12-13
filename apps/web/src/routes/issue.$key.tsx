@@ -22,7 +22,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
-import { formatFullDate, formatRelative } from "@/lib/utils";
+import { projectSwatch } from "@/lib/legend";
+import { cn, formatFullDate, formatRelative } from "@/lib/utils";
 import type { IssueView } from "@/store/workspace-store";
 
 const UNASSIGNED = "";
@@ -46,12 +47,12 @@ function TitleEditor({ title, onSave }: { title: string; onSave: (title: string)
     if (save && next !== "" && next !== title) onSave(next);
   };
   return (
-    <h1 className="text-xl font-semibold tracking-tight text-balance">
+    <h1 className="text-xl font-bold text-balance">
       {draft === null ? (
         <button
           type="button"
           onClick={() => setDraft(title)}
-          className="-mx-2 w-[calc(100%+1rem)] rounded-md px-2 py-1 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="-mx-2 w-[calc(100%+1rem)] rounded-md px-2 py-1 text-left outline-none transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
         >
           {title}
         </button>
@@ -72,7 +73,7 @@ function TitleEditor({ title, onSave }: { title: string; onSave: (title: string)
               finish(false);
             }
           }}
-          className="-mx-2 h-auto w-[calc(100%+1rem)] px-2 py-1 text-xl font-semibold tracking-tight md:text-xl"
+          className="-mx-2 h-auto w-[calc(100%+1rem)] px-2 py-1 text-xl font-bold md:text-xl"
         />
       )}
     </h1>
@@ -92,9 +93,9 @@ function DescriptionEditor({ description, onSave }: { description: string; onSav
         type="button"
         aria-label={description === "" ? "Add a description" : "Edit description"}
         onClick={() => setDraft(description)}
-        className="-mx-2 min-h-16 w-[calc(100%+1rem)] rounded-md px-2 py-1.5 text-left text-sm leading-relaxed whitespace-pre-wrap outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/60"
+        className="-mx-2 min-h-16 w-[calc(100%+1rem)] rounded-md px-2 py-1.5 text-left text-base leading-relaxed whitespace-pre-wrap outline-none transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
       >
-        {description === "" ? <span className="text-muted-foreground">Add a description…</span> : description}
+        {description === "" ? <span className="text-ink-2">Add a description…</span> : description}
       </button>
     );
   }
@@ -114,7 +115,7 @@ function DescriptionEditor({ description, onSave }: { description: string; onSav
             setDraft(null);
           }
         }}
-        className="min-h-32 leading-relaxed"
+        className="min-h-32 leading-relaxed md:text-base"
       />
       <div className="flex items-center justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>
@@ -131,14 +132,14 @@ function DescriptionEditor({ description, onSave }: { description: string; onSav
 function Property({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-2">
-      <span className="text-xs text-muted-foreground">{label}</span>
+      <span className="text-xs text-ink-2">{label}</span>
       <div className="min-w-0">{children}</div>
     </div>
   );
 }
 
 const PICKER =
-  "-mx-2 h-8 w-[calc(100%+1rem)] justify-start gap-2 px-2 font-normal data-[state=open]:bg-muted [&_svg]:text-current";
+  "-mx-2 h-8 w-[calc(100%+1rem)] justify-start gap-2 px-2 font-normal pointer-coarse:h-11 hover:bg-hover data-[state=open]:bg-muted";
 
 const Properties = observer(function Properties({ issue }: { issue: IssueView }) {
   const { store, client } = useWorkspace();
@@ -182,7 +183,7 @@ const Properties = observer(function Properties({ issue }: { issue: IssueView })
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" className={PICKER} aria-label={`Assignee: ${assignee?.name ?? "unassigned"}`}>
               <MemberAvatar name={assignee?.name ?? null} image={assignee?.image ?? null} className="size-5" />
-              <span className={assignee ? "truncate" : "truncate text-muted-foreground"}>{assignee?.name ?? "Unassigned"}</span>
+              <span className={assignee ? "truncate" : "truncate text-ink-2"}>{assignee?.name ?? "Unassigned"}</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent className="w-60" align="end">
@@ -204,7 +205,7 @@ const Properties = observer(function Properties({ issue }: { issue: IssueView })
           </DropdownMenuContent>
         </DropdownMenu>
       </Property>
-      <dl className="mt-4 flex flex-col gap-2 border-t pt-4 text-xs sm:col-span-2">
+      <dl className="mt-4 flex flex-col gap-2 border-t pt-4 text-xs sm:col-span-2 lg:mt-5">
         <Meta label="Created by">{creator?.name ?? "Unknown"}</Meta>
         <Meta label="Created">
           <TimeAgo ms={issue.createdAt} />
@@ -220,7 +221,7 @@ const Properties = observer(function Properties({ issue }: { issue: IssueView })
 function Meta({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
-      <dt className="text-muted-foreground">{label}</dt>
+      <dt className="text-ink-2">{label}</dt>
       <dd className="truncate">{children}</dd>
     </div>
   );
@@ -250,10 +251,10 @@ export const IssuePage = observer(function IssuePage() {
   if (issue === undefined) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="h-14 shrink-0 border-b" />
+        <div className="h-header shrink-0 border-b" />
         {client.loadProgress.done && (
-          <div className="flex flex-col items-start gap-3 px-6 py-10">
-            <p className="text-sm text-muted-foreground">There is no issue {key}, or you can't see it.</p>
+          <div className="flex flex-col items-start gap-3 px-4 py-10">
+            <p className="text-sm text-ink-2">There is no issue {key}, or you can't see it.</p>
             <Button variant="outline" size="sm" asChild>
               <Link to="/w/$slug/issues" params={{ slug: workspace.slug }}>
                 All issues
@@ -270,32 +271,39 @@ export const IssuePage = observer(function IssuePage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-14 shrink-0 items-center border-b px-4 md:px-6">
+      <header className="flex h-header shrink-0 items-center border-b px-4">
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
+          {project && (
+            <span
+              aria-hidden
+              className="mr-1 size-2.5 shrink-0 rounded-[1px]"
+              style={{ background: `var(--label-${projectSwatch(project.id)})` }}
+            />
+          )}
           <Link
             to="/w/$slug/issues"
             params={{ slug: workspace.slug }}
             search={project ? { project: project.key } : {}}
-            className="truncate text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+            className="truncate rounded-sm text-ink-2 outline-none transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-ring"
           >
             {project?.name ?? "Issues"}
           </Link>
-          <ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <span aria-current="page" className="font-mono text-xs tabular-nums">
+          <ChevronRight aria-hidden className="size-3.5 shrink-0 text-ink-3" />
+          <span aria-current="page" className={cn("key-ref text-sm", issue.key === null && "unconfirmed")}>
             {issueKeyLabel(issue, project?.key)}
           </span>
         </nav>
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         <article className="min-w-0 lg:flex-1 lg:overflow-y-auto">
-          <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-8 md:px-8">
+          <div className="mx-auto flex max-w-text flex-col gap-4 px-4 py-8 md:px-8">
             <TitleEditor title={issue.title} onSave={(title) => save({ title })} />
             <DescriptionEditor description={issue.description} onSave={(description) => save({ description })} />
           </div>
         </article>
         <aside
           aria-label="Properties"
-          className="shrink-0 border-t px-4 py-6 md:px-8 lg:w-72 lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5"
+          className="shrink-0 border-t px-4 py-6 md:px-8 lg:w-panel lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5"
         >
           <Properties issue={issue} />
         </aside>

@@ -1,6 +1,6 @@
-// The sidebar (UI layout spec §1): workspace switcher, primary nav, Projects, and the footer with the
-// user and the sync status. Rows for screens that arrive later (Search, Inbox, My issues, Settings,
-// Views) are left out until their phases.
+// The sidebar, the legend panel (UI layout spec §1): workspace switcher, primary nav, Projects as
+// legend entries (swatch, key, name), and the footer with the user and the sync status. Rows for
+// screens that arrive later (Search, Inbox, My issues, Settings, Views) are left out until their phases.
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Check, ChevronsUpDown, LayoutList, LogOut, Plus, SquarePen } from "lucide-react";
 import { observer } from "mobx-react-lite";
@@ -15,17 +15,19 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { projectSwatch } from "@/lib/legend";
 import { displayName, me } from "@/lib/session";
 import { signOut, useWorkspace } from "@/lib/workspace-runtime";
 import { cn, initialOf } from "@/lib/utils";
 import { SyncStatus } from "./sync-status";
 
+// 32px rows on a fine pointer; 44px in the drawer and on touch screens (B-M6).
 const ROW =
-  "flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm text-sidebar-foreground/80 outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring";
-const ACTIVE = "bg-sidebar-accent font-medium text-sidebar-accent-foreground";
+  "flex w-full items-center gap-2.5 rounded-md px-2 text-sm text-sidebar-foreground outline-none transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sidebar-ring";
+const ACTIVE = "bg-sidebar-accent font-semibold";
 
 function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="ml-auto font-sans text-xs text-muted-foreground">{children}</kbd>;
+  return <kbd className="ml-auto font-sans text-xs text-ink-2 tabular-nums">{children}</kbd>;
 }
 
 export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
@@ -36,6 +38,8 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
   const workspaces = typeof state === "object" && state !== null ? state.workspaces : [workspace];
   const projects = activeProjects(store);
   const projectsHeading = useId();
+  // Rendered in the drawer (phones and narrow windows): every row is a 44px target.
+  const row = cn(ROW, onNavigate !== undefined ? "h-touch" : "h-nav pointer-coarse:h-touch");
 
   const leave = async () => {
     await signOut();
@@ -44,20 +48,20 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
 
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <div className="p-2">
+      <div className="px-2 pt-2 pb-1">
         <DropdownMenu>
-          <DropdownMenuTrigger className={cn(ROW, "h-10 font-medium text-sidebar-foreground")}>
+          <DropdownMenuTrigger className={cn(ROW, "h-11 px-1.5 text-[0.9375rem] font-semibold")}>
             <span
               aria-hidden
-              className="flex size-6 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-xs font-semibold text-sidebar-primary-foreground"
+              className="flex size-[22px] shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-xs font-bold text-sidebar-primary-foreground"
             >
               {initialOf(workspace.name)}
             </span>
             <span className="min-w-0 flex-1 truncate text-left">{workspace.name}</span>
-            <ChevronsUpDown aria-hidden className="size-4 text-muted-foreground" />
+            <ChevronsUpDown aria-hidden className="size-3.5 text-ink-2" />
           </DropdownMenuTrigger>
           <DropdownMenuContent className="w-60">
-            <DropdownMenuLabel className="text-xs text-muted-foreground">Workspaces</DropdownMenuLabel>
+            <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
             {workspaces.map((w) => (
               <DropdownMenuItem key={w.id} asChild>
                 <Link to="/w/$slug/issues" params={{ slug: w.slug }} onClick={onNavigate}>
@@ -81,17 +85,17 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
         </DropdownMenu>
       </div>
 
-      <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-2 pb-4">
-        <div className="flex flex-col gap-0.5">
+      <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-2 pb-4">
+        <div className="flex flex-col">
           <button
             type="button"
-            className={ROW}
+            className={row}
             onClick={() => {
               onNavigate?.();
               createIssue.open();
             }}
           >
-            <SquarePen aria-hidden className="size-4" />
+            <SquarePen aria-hidden className="size-4 text-ink-2" />
             New issue
             <Kbd>C</Kbd>
           </button>
@@ -100,17 +104,17 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
             params={{ slug: workspace.slug }}
             search={{}}
             activeOptions={{ exact: true, includeSearch: true }}
-            className={ROW}
+            className={row}
             activeProps={{ className: ACTIVE, "aria-current": "page" }}
             onClick={onNavigate}
           >
-            <LayoutList aria-hidden className="size-4" />
+            <LayoutList aria-hidden className="size-4 text-ink-2" />
             All issues
           </Link>
         </div>
 
-        <section aria-labelledby={projectsHeading} className="flex flex-col gap-0.5">
-          <h2 id={projectsHeading} className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+        <section aria-labelledby={projectsHeading} className="flex flex-col">
+          <h2 id={projectsHeading} className="caps flex h-7 items-center px-2">
             Projects
           </h2>
           {projects.map((p) => (
@@ -120,21 +124,28 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
               params={{ slug: workspace.slug }}
               search={{ project: p.key }}
               activeOptions={{ exact: true, includeSearch: true }}
-              className={ROW}
+              className={cn(row, "group/project")}
               activeProps={{ className: ACTIVE, "aria-current": "page" }}
               onClick={onNavigate}
             >
-              <span className="w-9 shrink-0 font-mono text-xs text-muted-foreground">{p.key}</span>
+              <span
+                aria-hidden
+                className="mx-[3px] size-2.5 shrink-0 rounded-[1px]"
+                style={{ background: `var(--label-${projectSwatch(p.id)})` }}
+              />
+              <span className="w-key-sm shrink-0 key-ref text-xs text-ink-2 group-aria-[current=page]/project:text-ink">
+                {p.key}
+              </span>
               <span className="min-w-0 truncate">{p.name}</span>
             </Link>
           ))}
         </section>
       </nav>
 
-      <div className="flex items-center gap-2 border-t border-sidebar-border px-3 py-3">
+      <div className="flex h-[52px] shrink-0 items-center gap-2.5 border-t border-sidebar-border mx-2 px-1">
         <MemberAvatar name={displayName(user)} image={user.image} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium">{displayName(user)}</span>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-sm leading-tight font-semibold">{displayName(user)}</span>
           <SyncStatus />
         </div>
       </div>

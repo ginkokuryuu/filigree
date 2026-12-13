@@ -143,9 +143,9 @@ Operate surface: people come to finish a task. Familiar tracker patterns beat no
 - **Trash:** list of deleted issues with Restore.
 - **Empty states:** one sentence + the one action that fills the screen ("No issues in Website yet · New issue").
 
-## 8. Starter visual defaults (until DESIGN.md)
+## 8. Visual identity
 
-shadcn/ui on Tailwind v4 with its neutral palette, light and dark from `prefers-color-scheme`, radius 0.5rem, `lucide-react` icons, system UI font stack. Status, priority and label colours are the only colours in the starter. These are placeholders to build against; Task 2.0 replaces them with Filigree's own identity.
+The look is set in [`DESIGN.md`](../../../DESIGN.md) (repo root): the Survey Sheet, Filigree's own visual world (plan Task 2.0). Its tokens live in `apps/web/src/index.css`; light and dark still follow `prefers-color-scheme`. The starter defaults that stood here (shadcn/ui's neutral palette, radius 0.5rem, the system font stack) are retired. The structure in §1–§7 is unchanged.
 
 ## 9. Accessibility floor (applies now)
 

@@ -53,7 +53,7 @@ function Field({
   const describedBy = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-sm font-medium">
+      <label htmlFor={id} className="text-sm font-semibold">
         {label}
       </label>
       {children({ id, "aria-invalid": error !== undefined, ...(describedBy ? { "aria-describedby": describedBy } : {}) })}
@@ -62,7 +62,7 @@ function Field({
           {error}
         </p>
       ) : hint ? (
-        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+        <p id={`${id}-hint`} className="text-xs text-ink-2">
           {hint}
         </p>
       ) : null}
@@ -159,7 +159,7 @@ function CreateWorkspaceForm() {
               onChange={(e) => setKey(e.target.value.toUpperCase())}
               placeholder="WEB"
               maxLength={10}
-              className="font-mono uppercase"
+              className="key-ref uppercase"
               autoCapitalize="characters"
               spellCheck={false}
             />
@@ -189,7 +189,7 @@ export const WorkspacesPage = observer(function WorkspacesPage() {
     return (
       <div className="grid min-h-dvh place-items-center p-4">
         <div className="flex flex-col items-start gap-3">
-          <h1 className="text-base font-semibold">Filigree can't reach the server</h1>
+          <h1 className="text-lg font-bold">Filigree can't reach the server</h1>
           <Button variant="outline" onClick={() => void loadMe(true)}>
             Try again
           </Button>
@@ -205,11 +205,12 @@ export const WorkspacesPage = observer(function WorkspacesPage() {
   const hasWorkspaces = state.workspaces.length > 0;
 
   return (
-    <div className="min-h-dvh bg-muted/40">
-      <div className="mx-auto flex max-w-lg flex-col gap-8 px-4 py-12">
+    <div className="min-h-dvh bg-background">
+      <div aria-hidden className="neat-line" />
+      <div className="mx-auto flex max-w-lg flex-col gap-8 px-4 pt-6 pb-12">
         <header className="flex items-center justify-between gap-4 text-sm">
-          <span className="font-semibold tracking-tight">Filigree</span>
-          <span className="flex min-w-0 items-center gap-3 text-muted-foreground">
+          <span className="text-[0.9375rem] font-bold">Filigree</span>
+          <span className="flex min-w-0 items-center gap-1 text-ink-2">
             <span className="truncate">{displayName(state.user)}</span>
             <Button variant="ghost" size="sm" onClick={() => void leave()}>
               Sign out
@@ -219,26 +220,26 @@ export const WorkspacesPage = observer(function WorkspacesPage() {
 
         {hasWorkspaces && (
           <main className="flex flex-col gap-3">
-            <h1 className="text-xl font-semibold tracking-tight">Your workspaces</h1>
-            <ul className="flex flex-col overflow-hidden rounded-xl border bg-card">
+            <h1 className="text-xl font-bold">Your workspaces</h1>
+            <ul className="flex flex-col overflow-hidden rounded-md border bg-card">
               {state.workspaces.map((w) => (
                 <li key={w.id} className="border-b last:border-b-0">
                   <Link
                     to="/w/$slug/issues"
                     params={{ slug: w.slug }}
-                    className="flex h-14 items-center gap-3 px-4 outline-none hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+                    className="flex h-14 items-center gap-3 px-4 outline-none transition-colors hover:bg-hover focus-visible:bg-selected focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   >
                     <span
                       aria-hidden
-                      className="flex size-8 items-center justify-center rounded-md bg-primary text-sm font-semibold text-primary-foreground"
+                      className="flex size-8 items-center justify-center rounded-md bg-ink text-sm font-bold text-background"
                     >
                       {initialOf(w.name)}
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-sm font-medium">{w.name}</span>
-                      <span className="truncate text-xs text-muted-foreground">/w/{w.slug}</span>
+                      <span className="truncate text-sm font-semibold">{w.name}</span>
+                      <span className="truncate text-xs text-ink-2">/w/{w.slug}</span>
                     </span>
-                    <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
+                    <ChevronRight aria-hidden className="size-4 text-ink-2" />
                   </Link>
                 </li>
               ))}
@@ -246,17 +247,17 @@ export const WorkspacesPage = observer(function WorkspacesPage() {
           </main>
         )}
 
-        <section aria-labelledby="create-workspace" className="flex flex-col gap-4 rounded-xl border bg-card p-6">
+        <section aria-labelledby="create-workspace" className="flex flex-col gap-4 rounded-md border bg-card p-6">
           {hasWorkspaces ? (
-            <h2 id="create-workspace" className="text-base font-semibold">
+            <h2 id="create-workspace" className="text-lg font-bold">
               Create another workspace
             </h2>
           ) : (
             <div className="flex flex-col gap-1">
-              <h1 id="create-workspace" className="text-xl font-semibold tracking-tight">
+              <h1 id="create-workspace" className="text-xl font-bold">
                 Create your workspace
               </h1>
-              <p className="text-sm text-muted-foreground">A workspace holds your team's projects and their issues.</p>
+              <p className="text-sm text-ink-2">A workspace holds your team's projects and their issues.</p>
             </div>
           )}
           <CreateWorkspaceForm />

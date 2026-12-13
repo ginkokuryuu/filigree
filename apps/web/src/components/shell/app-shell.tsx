@@ -5,12 +5,13 @@ import { Link, Navigate, Outlet, useNavigate, useParams } from "@tanstack/react-
 import { Menu } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { CreateIssueProvider, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
 import { me } from "@/lib/session";
+import { useMediaQuery, WIDE } from "@/lib/use-media-query";
 import {
   closeWorkspace,
   endLocalSession,
@@ -44,46 +45,32 @@ function useShortcuts() {
   }, [createIssue]);
 }
 
-/** The sidebar is static from 768px up (Tailwind's `md`), a drawer below. */
-const WIDE = "(min-width: 768px)";
-
-/** Whether the viewport is at least 768px wide, kept current as it resizes. */
-function useWide(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      const query = window.matchMedia(WIDE);
-      query.addEventListener("change", onChange);
-      return () => query.removeEventListener("change", onChange);
-    },
-    () => window.matchMedia(WIDE).matches,
-  );
-}
-
 function Shell({ workspaceName, children }: { workspaceName: string; children: ReactNode }) {
   const [drawer, setDrawer] = useState(false);
-  const wide = useWide();
+  // The sidebar is static from 768px up (Tailwind's `md`), a drawer below.
+  const wide = useMediaQuery(WIDE);
   useShortcuts();
   // Exactly one Sidebar is mounted, so its landmarks, ids and sync status are never duplicated.
   return (
     <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
       {wide ? (
-        <aside className="w-60 shrink-0 border-r border-sidebar-border">
+        <aside className="w-sidebar shrink-0 border-r border-sidebar-border">
           <Sidebar />
         </aside>
       ) : (
         <>
-          <div className="flex h-12 shrink-0 items-center gap-2 border-b px-2">
-            <Button variant="ghost" size="icon" aria-label="Open navigation" onClick={() => setDrawer(true)}>
+          <div className="flex h-topbar shrink-0 items-center gap-1 bg-sidebar px-1 text-sidebar-foreground">
+            <Button variant="ghost" size="icon-touch" aria-label="Open navigation" onClick={() => setDrawer(true)}>
               <Menu />
             </Button>
-            <span className="truncate text-sm font-medium">{workspaceName}</span>
+            <span className="truncate text-[0.9375rem] font-semibold">{workspaceName}</span>
           </div>
           <Dialog open={drawer} onOpenChange={setDrawer}>
             <DialogPortal>
               <DialogOverlay />
               <DialogPrimitive.Content
                 aria-describedby={undefined}
-                className="fixed inset-y-0 left-0 z-50 w-64 border-r border-sidebar-border shadow-lg outline-none data-open:animate-in data-open:slide-in-from-left data-closed:animate-out data-closed:slide-out-to-left"
+                className="fixed inset-y-0 left-0 z-50 w-drawer border-r border-sidebar-border shadow-overlay outline-none duration-200 ease-out data-open:animate-in data-open:slide-in-from-left data-closed:animate-out data-closed:slide-out-to-left"
               >
                 <DialogTitle className="sr-only">Navigation</DialogTitle>
                 <Sidebar onNavigate={() => setDrawer(false)} />
@@ -93,7 +80,10 @@ function Shell({ workspaceName, children }: { workspaceName: string; children: R
         </>
       )}
 
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</main>
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div aria-hidden className="neat-line shrink-0" />
+        {children}
+      </main>
     </div>
   );
 }
@@ -102,13 +92,14 @@ function Shell({ workspaceName, children }: { workspaceName: string; children: R
 function ShellSkeleton() {
   return (
     <div className="flex h-dvh overflow-hidden" aria-busy="true">
-      <div className="hidden w-60 shrink-0 flex-col gap-3 border-r border-sidebar-border bg-sidebar p-4 md:flex">
+      <div className="hidden w-sidebar shrink-0 flex-col gap-3 border-r border-sidebar-border bg-sidebar p-4 md:flex">
         <div className="h-6 w-32 rounded-md bg-sidebar-accent" />
         <div className="h-4 w-24 rounded-md bg-sidebar-accent" />
         <div className="h-4 w-28 rounded-md bg-sidebar-accent" />
       </div>
       <div className="flex-1">
-        <div className="h-14 border-b" />
+        <div className="neat-line" />
+        <div className="h-header border-b" />
       </div>
     </div>
   );
@@ -118,7 +109,7 @@ function Message({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="grid h-dvh place-items-center p-4">
       <div className="flex max-w-sm flex-col items-start gap-3">
-        <h1 className="text-base font-semibold">{title}</h1>
+        <h1 className="text-lg font-bold">{title}</h1>
         {children}
       </div>
     </div>

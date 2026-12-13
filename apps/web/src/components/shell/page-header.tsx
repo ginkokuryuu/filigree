@@ -19,13 +19,15 @@ export function PageHeader({
   children?: ReactNode;
 }) {
   return (
-    <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4 md:px-6">
-      <h1 className="truncate text-sm font-semibold">{title}</h1>
+    <header className="flex h-header shrink-0 items-center gap-2.5 border-b px-4">
+      <h1 className="truncate text-lg font-bold">{title}</h1>
       {projectKey !== undefined && (
-        <span className="rounded-sm border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{projectKey}</span>
+        <span className="rounded-md border px-1.5 py-px text-[11px] leading-4 font-bold tracking-[0.08em] text-ink-2">
+          {projectKey}
+        </span>
       )}
       {count !== undefined && (
-        <span className="text-sm text-muted-foreground tabular-nums">
+        <span className="text-[0.9375rem] text-ink-2 tabular-nums">
           {count}
           <span className="sr-only"> {count === 1 ? "issue" : "issues"}</span>
         </span>

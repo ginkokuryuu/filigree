@@ -104,14 +104,28 @@ const MESSAGES: Record<SignInError, string> = {
   sign_in_failed: "Sign-in failed. Please try again.",
 };
 
+/**
+ * The refusal page's look: the Survey Sheet values from DESIGN.md (apps/web/src/index.css holds the
+ * tokens), hard-coded because this page is rendered by the Worker, outside the web app's stylesheet.
+ * The sheet ground, a card with the double neat-line on top, ink text, water-blue link. The face falls
+ * is Source Sans 3 where the system has it, else the system stack: this page fetches no font file and no font CDN.
+ */
+const REFUSE_CSS =
+  "body{font:16px/1.5 \"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#fafaf6;color:#1e1e1c;-webkit-font-smoothing:antialiased}" +
+  "main{box-sizing:border-box;width:100%;max-width:24rem;margin:1rem;background:#fff;border:1px solid rgb(30 30 28/.12);border-top:0;border-radius:3px;overflow:hidden}" +
+  ".neat{height:4px;box-sizing:border-box;border-block:1px solid rgb(30 30 28/.5)}.body{padding:2rem}" +
+  "h1{font-size:1.1875rem;line-height:1.5rem;font-weight:700;margin:0 0 .5rem}p{margin:0 0 .75rem;color:#686864}p:last-child{margin:0}" +
+  "a{color:#24699f;font-weight:600;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}a:focus-visible{outline:2px solid #2b7bb9;outline-offset:2px;border-radius:2px}" +
+  "@media (prefers-color-scheme:dark){body{background:#15181b;color:#ecece6}main{background:#1c2024;border-color:rgb(236 236 230/.12)}.neat{border-color:rgb(236 236 230/.5)}p{color:#a3a6a4}a{color:#5aa3db}a:focus-visible{outline-color:#5aa3db}}";
+
 /** A small friendly page; the code is in `data-error` on the root element. Never shows the allowlist. */
 function refuse(c: C, code: SignInError): Response {
   return c.html(
     `<!doctype html>
 <html lang="en" data-error="${code}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign-in failed · Filigree</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#fafafa;color:#18181b}main{max-width:28rem;padding:1.5rem}h1{font-size:1.25rem;margin:0 0 .5rem}a{color:#2563eb}@media (prefers-color-scheme:dark){body{background:#18181b;color:#f4f4f5}a{color:#93c5fd}}</style></head>
-<body><main><h1>We couldn't sign you in</h1><p>${MESSAGES[code]}</p><p><a href="/sign-in">Back to sign-in</a></p></main></body>
+<style>${REFUSE_CSS}</style></head>
+<body><main><div class="neat"></div><div class="body"><h1>We couldn't sign you in</h1><p>${MESSAGES[code]}</p><p><a href="/sign-in">Back to sign-in</a></p></div></main></body>
 </html>`,
     400,
   );

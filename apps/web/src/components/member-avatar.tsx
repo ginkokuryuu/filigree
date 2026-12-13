@@ -1,8 +1,7 @@
-import { UserRound } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { cn, initialOf } from "@/lib/utils";
 
-/** A person's avatar: their image, else their initial. With no person, a muted "unassigned" mark. */
+/** A person's avatar: their image, else their initial. With no person, an empty dashed circle ("unassigned"). */
 export function MemberAvatar({
   name,
   image,
@@ -23,19 +22,17 @@ export function MemberAvatar({
       <span
         {...a11y}
         className={cn(
-          "flex shrink-0 items-center justify-center rounded-full border border-dashed border-muted-foreground/50 text-muted-foreground",
+          "shrink-0 rounded-full border-[1.5px] border-dashed border-ink-3",
           size === "sm" ? "size-6" : "size-8",
           className,
         )}
-      >
-        <UserRound className="size-3.5" />
-      </span>
+      />
     );
   }
   return (
     <Avatar {...a11y} size={size} className={className}>
       {image ? <AvatarImage src={image} alt="" /> : null}
-      <AvatarFallback className="font-medium">{initialOf(name)}</AvatarFallback>
+      <AvatarFallback className="bg-accent text-[10px] font-bold text-ink group-data-[size=sm]/avatar:text-[10px]">{initialOf(name)}</AvatarFallback>
     </Avatar>
   );
 }

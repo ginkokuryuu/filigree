@@ -1,19 +1,95 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "./styles/shadcn-tailwind.css";
+/* Source Sans 3, variable weight, self-hosted: the files are bundled with the app (no font CDN). */
+@import "@fontsource-variable/source-sans-3";
 
 /*
- * Starter visuals (UI layout spec §8, until DESIGN.md in Task 2.0): shadcn/ui's neutral palette, light
- * and dark from `prefers-color-scheme`, radius 0.5rem, the system UI font stack. Status colours are
- * the only colours.
+ * Filigree's visual world: the Survey Sheet. The workspace reads like a survey sheet: one legend gives
+ * every state, priority, label and project one colour and one symbol. Light is the sheet; dark is the
+ * night edition. Both follow `prefers-color-scheme`. DESIGN.md records the rules; the values live here.
+ *
+ * Token layers: the world's own names (sheet, legend, ink, water, ...) first, then the shadcn/ui
+ * semantic names mapped onto them, so the vendored primitives take the world without forking them.
  */
 
 @custom-variant dark (@media (prefers-color-scheme: dark));
 
 @theme inline {
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* One face. Monospace is for code in markdown only; issue keys use the sans in tabular numerals. */
+  --font-sans: "Source Sans 3 Variable", "Source Sans 3", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
   --font-heading: var(--font-sans);
+
+  /* Type scale: fixed rem, about 1.15 between steps. */
+  --text-caps: 0.65625rem; /* 10.5px: section labels, letter-spaced capitals (see `caps`) */
+  --text-caps--line-height: 1rem;
+  --text-xs: 0.75rem; /* 12px: keys, meta, chips, sync status */
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem; /* 14px: body, rows, controls */
+  --text-sm--line-height: 1.25rem;
+  --text-base: 1rem; /* 16px: inputs on phones (no zoom), markdown body on the issue page */
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.1875rem; /* 19px: page titles */
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.5rem; /* 24px: the issue title, sign-in and workspace headings */
+  --text-xl--line-height: 1.875rem;
+
+  /* Density (UI layout spec §1–§6). `h-row`, `w-sidebar`, `max-w-text`, ... */
+  --spacing-row: 2.5rem; /* 40px list row */
+  --spacing-nav: 2rem; /* 32px sidebar row */
+  --spacing-touch: 2.75rem; /* 44px: rows in the drawer and on coarse pointers */
+  --spacing-header: 3.5rem; /* 56px page header */
+  --spacing-topbar: 3rem; /* 48px mobile top bar */
+  --spacing-strip: 2.5rem; /* 40px legend strip */
+  --spacing-group: 2.125rem; /* 34px group header row */
+  --spacing-sidebar: 15rem; /* 240px legend panel */
+  --spacing-drawer: 16rem; /* 256px drawer */
+  --spacing-panel: 18rem; /* 288px issue properties panel */
+  --spacing-column: 20rem; /* 320px board column */
+  --spacing-palette: 40rem; /* 640px command palette */
+  --spacing-text: 48rem; /* 768px text column */
+  --spacing-key: 4rem; /* 64px key column in list rows */
+  --spacing-key-sm: 2.25rem; /* 36px key column in the sidebar */
+
+  /* Radius 3px everywhere (2px on the smallest marks); avatars are the only circles. */
+  --radius-xs: 2px;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 3px;
+  --radius-xl: 3px;
+  --radius-2xl: 3px;
+  --radius-3xl: 3px;
+  --radius-4xl: 3px;
+
+  /* Shadows only on floating overlays (menus, popovers, dialogs, the drawer, toasts, a drag overlay). */
+  --shadow-md: var(--overlay-shadow);
+  --shadow-lg: var(--overlay-shadow);
+  --shadow-overlay: var(--overlay-shadow);
+
+  /* Motion: state changes only, 150–200 ms, ease-out. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --default-transition-duration: 160ms;
+  --default-transition-timing-function: var(--ease-out);
+
+  --color-sheet: var(--sheet);
+  --color-legend: var(--legend);
+  --color-field: var(--field);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-rule: var(--rule);
+  --color-water: var(--water);
+  --color-water-text: var(--water-text);
+  --color-wood: var(--wood);
+  --color-contour: var(--contour);
+  --color-urgent: var(--urgent);
+  --color-ochre: var(--ochre);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-group: var(--group);
+  --color-scrim: var(--scrim);
+
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -40,96 +116,344 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
-  /* Workflow state categories and the sync status dots. */
+
+  /* Workflow state categories: always a symbol and a colour (StatusIcon). */
   --color-status-backlog: var(--status-backlog);
   --color-status-unstarted: var(--status-unstarted);
   --color-status-started: var(--status-started);
   --color-status-completed: var(--status-completed);
   --color-status-canceled: var(--status-canceled);
+  /* Priority: always a shape and a colour (PriorityIcon). */
+  --color-priority-urgent: var(--priority-urgent);
+  --color-priority-high: var(--priority-high);
+  --color-priority-medium: var(--priority-medium);
+  --color-priority-low: var(--priority-low);
+  --color-priority-none: var(--priority-none);
+  /* Sync status dots. */
   --color-live: var(--live);
   --color-waiting: var(--waiting);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  /* Label keys (LABEL_COLORS in @filigree/domain from Task 2.1); also the project swatches. */
+  --color-label-grey: var(--label-grey);
+  --color-label-red: var(--label-red);
+  --color-label-orange: var(--label-orange);
+  --color-label-amber: var(--label-amber);
+  --color-label-olive: var(--label-olive);
+  --color-label-green: var(--label-green);
+  --color-label-teal: var(--label-teal);
+  --color-label-blue: var(--label-blue);
+  --color-label-brown: var(--label-brown);
+  --color-label-rose: var(--label-rose);
 }
 
+/* ---- Light: the sheet ---------------------------------------------------------------------------- */
 :root {
-  color-scheme: light dark;
-  --radius: 0.5rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.5 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.945 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-  --status-backlog: oklch(0.6 0 0);
-  --status-unstarted: oklch(0.45 0 0);
-  --status-started: oklch(0.66 0.15 70);
-  --status-completed: oklch(0.55 0.15 150);
-  --status-canceled: oklch(0.6 0 0);
-  --live: oklch(0.62 0.17 150);
-  --waiting: oklch(0.7 0.16 70);
+  color-scheme: light;
+
+  /* Grounds */
+  --sheet: #fafaf6; /* the work area */
+  --legend: #efefe8; /* the legend panel (sidebar) and other panels */
+  --field: #ffffff; /* raised fields: inputs, the legend key, chips, secondary buttons, menus */
+  /* Inks. ink-2 is secondary text (≥4.5:1 on sheet and legend); ink-3 is for symbols and rules only (≥3:1). */
+  --ink: #1e1e1c;
+  --ink-2: #686864;
+  --ink-3: #85857f;
+  --rule: rgb(30 30 28 / 0.12); /* hairlines */
+  --control: rgb(30 30 28 / 0.3); /* input and checkbox boundaries */
+  /* The legend's inks */
+  --water: #2b7bb9; /* selection, focus, links, the primary action (white text on it: 4.53:1) */
+  --water-text: #24699f; /* water as small text: links, the selected key (5.6:1 on sheet) */
+  --wood: #4e8f3a; /* done, Live */
+  --contour: #b5652a; /* high priority */
+  --urgent: #b0361f; /* urgent priority, destructive, errors */
+  --ochre: #9a6f0a; /* in progress, waiting */
+
+  /* Interaction */
+  --hover: rgb(30 30 28 / 0.04);
+  --selected: rgb(43 123 185 / 0.1); /* X-selected rows and cards: tint + a checked box */
+  --group: #f2f2ed; /* sticky group header (ink 4% on sheet, opaque) */
+  --scrim: rgb(30 30 28 / 0.32); /* behind dialogs and the drawer; no blur */
+  --overlay-shadow: 0 10px 28px -8px rgb(30 30 28 / 0.22), 0 2px 6px -2px rgb(30 30 28 / 0.1);
+  --drop: var(--water); /* drop indicator: a 2px line */
+  --drag-source: 0.4; /* opacity of a card or row while its overlay is dragged */
+
+  /* Status categories */
+  --status-backlog: var(--ink-3); /* dashed circle */
+  --status-unstarted: var(--ink-2); /* open circle */
+  --status-started: var(--ochre); /* half-filled circle */
+  --status-completed: var(--wood); /* circle with a check */
+  --status-canceled: #8c8c87; /* circle with a cross */
+
+  /* Priority */
+  --priority-urgent: var(--urgent); /* filled square with an exclamation mark */
+  --priority-high: var(--contour); /* three bars */
+  --priority-medium: var(--ink-2); /* two of three bars */
+  --priority-low: var(--ink-2); /* one of three bars */
+  --priority-none: var(--ink-3); /* three dashes */
+
+  /* Sync status */
+  --live: var(--wood);
+  --waiting: var(--ochre);
+
+  /* Label keys: the swatch colour only, never text or a fill behind text (see `label-chip`). */
+  --label-grey: #76766f;
+  --label-red: #c0402b;
+  --label-orange: #c2611a;
+  --label-amber: #a07400;
+  --label-olive: #6b7720;
+  --label-green: #3e8838;
+  --label-teal: #1c7f76;
+  --label-blue: #35598f;
+  --label-brown: #8e5b34;
+  --label-rose: #be416c;
+
+  /* shadcn/ui semantic names */
+  --radius: 3px;
+  --background: var(--sheet);
+  --foreground: var(--ink);
+  --card: var(--field);
+  --card-foreground: var(--ink);
+  --popover: var(--field);
+  --popover-foreground: var(--ink);
+  --primary: var(--water);
+  --primary-foreground: #ffffff;
+  --secondary: var(--legend);
+  --secondary-foreground: var(--ink);
+  --muted: rgb(30 30 28 / 0.06);
+  --muted-foreground: var(--ink-2);
+  --accent: rgb(30 30 28 / 0.07);
+  --accent-foreground: var(--ink);
+  --destructive: var(--urgent);
+  --border: var(--rule);
+  --input: var(--control);
+  --ring: var(--water);
+  --sidebar: var(--legend);
+  --sidebar-foreground: var(--ink);
+  --sidebar-primary: var(--ink);
+  --sidebar-primary-foreground: var(--sheet);
+  --sidebar-accent: rgb(30 30 28 / 0.07);
+  --sidebar-accent-foreground: var(--ink);
+  --sidebar-border: var(--rule);
+  --sidebar-ring: var(--water);
 }
 
+/* ---- Dark: the night edition --------------------------------------------------------------------- */
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.72 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
-    --sidebar: oklch(0.18 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.922 0 0);
-    --sidebar-primary-foreground: oklch(0.205 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
-    --status-backlog: oklch(0.6 0 0);
-    --status-unstarted: oklch(0.78 0 0);
-    --status-started: oklch(0.8 0.15 80);
-    --status-completed: oklch(0.72 0.15 150);
-    --status-canceled: oklch(0.6 0 0);
-    --live: oklch(0.72 0.17 150);
-    --waiting: oklch(0.8 0.15 75);
+    color-scheme: dark;
+
+    --sheet: #15181b;
+    --legend: #1c2024;
+    --field: #15181b; /* fields sit on the ground in dark, separated by their rule */
+    --ink: #ecece6;
+    --ink-2: #a3a6a4;
+    --ink-3: #868a89;
+    --rule: rgb(236 236 230 / 0.12);
+    --control: rgb(236 236 230 / 0.28);
+    --water: #5aa3db; /* sheet-coloured text on it: 6.5:1 */
+    --water-text: #5aa3db;
+    --wood: #6fb35a;
+    --contour: #d08a4e;
+    --urgent: #e0614a;
+    --ochre: #d8ae4a;
+
+    --hover: rgb(236 236 230 / 0.04);
+    --selected: rgb(90 163 219 / 0.15);
+    --group: #1b1e21;
+    --scrim: rgb(0 0 0 / 0.55);
+    --overlay-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.6), 0 2px 6px -2px rgb(0 0 0 / 0.4);
+
+    --status-unstarted: #b4b7b4;
+    --status-canceled: #6f7474;
+
+    --label-grey: #a3a39b;
+    --label-red: #ec6a55;
+    --label-orange: #ee8a45;
+    --label-amber: #ddb03a;
+    --label-olive: #b0bd52;
+    --label-green: #72bc64;
+    --label-teal: #4dbcaf;
+    --label-blue: #86a6da;
+    --label-brown: #c49068;
+    --label-rose: #ea7ba0;
+
+    --card: var(--legend);
+    --popover: var(--legend);
+    --primary-foreground: var(--sheet);
+    --muted: rgb(236 236 230 / 0.06);
+    --accent: rgb(236 236 230 / 0.08);
+    --sidebar-accent: rgb(236 236 230 / 0.07);
+  }
+}
+
+/* ---- The world's own utilities -------------------------------------------------------------------- */
+
+/* Section labels: letter-spaced capitals, like a map's marginalia. */
+@utility caps {
+  font-size: var(--text-caps);
+  line-height: var(--text-caps--line-height);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+/* An issue or project key, set as a grid reference: the sans in tabular numerals, slightly tracked. */
+@utility key-ref {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+}
+
+/* The double neat-line along the top of the work area: two hairlines 2px apart. */
+@utility neat-line {
+  height: 4px;
+  border-block: 1px solid color-mix(in srgb, var(--ink) 50%, transparent);
+}
+
+/*
+ * A change the server has not confirmed yet: the pending key (`WEB-?`) and an unconfirmed field value.
+ * No spinner: a dotted underline in ink-3, removed when the change is acknowledged.
+ */
+@utility unconfirmed {
+  text-decoration: underline dotted var(--ink-3);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+/*
+ * A label chip: 20px tall, field ground, hairline border, ink text, and the label's colour only in an
+ * 8px square swatch before the name. The chip contrast rule: the label colour never carries text or
+ * sits behind it, so the text is ink on field (≥15:1) whatever the key; each swatch is ≥3:1 on sheet,
+ * legend and field in both editions. At most two chips per row, then `+n` in the same chip.
+ */
+@utility label-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding-inline: 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--field);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* The agent badge after an actor's name ("Ana Ruiz (via Claude Code)"): a small outlined tag. */
+@utility agent-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding-inline: 5px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Markdown in descriptions and comments, inside the 768px text column. */
+@utility markdown {
+  font-size: var(--text-base);
+  line-height: 1.6;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+
+  & > * + * {
+    margin-top: 0.75em;
+  }
+  & :is(h1, h2, h3, h4) {
+    font-weight: 700;
+    line-height: 1.25;
+    margin-top: 1.5em;
+    text-wrap: balance;
+  }
+  & > :first-child {
+    margin-top: 0;
+  }
+  & h1 {
+    font-size: 1.1875rem;
+  }
+  & h2 {
+    font-size: 1.0625rem;
+  }
+  & :is(h3, h4) {
+    font-size: var(--text-caps);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  & a {
+    color: var(--water-text);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+  }
+  & :is(ul, ol) {
+    padding-left: 1.375em;
+  }
+  & ul {
+    list-style: disc;
+  }
+  & ol {
+    list-style: decimal;
+  }
+  & li + li {
+    margin-top: 0.25em;
+  }
+  & li::marker {
+    color: var(--ink-2);
+  }
+  & code {
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    padding: 0.1em 0.3em;
+    border-radius: var(--radius-sm);
+    background: var(--muted);
+  }
+  & pre {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.55;
+    padding: 0.75rem 0.875rem;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+    background: var(--field);
+    overflow-x: auto;
+  }
+  & pre code {
+    padding: 0;
+    background: none;
+    font-size: inherit;
+  }
+  & blockquote {
+    padding-left: 1em;
+    color: var(--ink-2);
+    font-style: italic;
+  }
+  & hr {
+    border: 0;
+    border-top: 1px solid var(--rule);
+  }
+  & table {
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  & :is(th, td) {
+    border-bottom: 1px solid var(--rule);
+    padding: 0.375rem 0.75rem 0.375rem 0;
+    text-align: left;
+  }
+  & img {
+    max-width: 100%;
+    border-radius: var(--radius-md);
   }
 }
 
@@ -139,15 +463,40 @@
   }
   html {
     @apply font-sans antialiased;
+    font-optical-sizing: auto;
   }
   body {
     @apply bg-background text-foreground;
+    caret-color: var(--water);
   }
   ::selection {
-    background: color-mix(in oklch, var(--foreground) 18%, transparent);
+    background: color-mix(in srgb, var(--water) 24%, transparent);
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklch, var(--foreground) 22%, transparent) transparent;
+    scrollbar-color: color-mix(in srgb, var(--ink) 22%, transparent) transparent;
+  }
+  /* Line-symbol icons: one 1.5px stroke at every size (lucide and our own symbols). */
+  svg.lucide,
+  svg[data-symbol] {
+    stroke-width: 1.5;
+  }
+  svg.lucide :is(path, circle, rect, line, polyline, polygon, ellipse),
+  svg[data-symbol] :is(path, circle, rect, line, polyline, polygon, ellipse) {
+    vector-effect: non-scaling-stroke;
+  }
+  :focus-visible {
+    outline-color: var(--ring);
+  }
+  /* Reduced motion: every transition and animation swaps instantly. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }

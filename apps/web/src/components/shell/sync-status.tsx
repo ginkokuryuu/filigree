@@ -15,8 +15,8 @@ function issuesWithUnsentChanges(store: WorkspaceStore): number {
 
 const DOT: Record<Status, string> = {
   live: "bg-live",
-  syncing: "bg-muted-foreground animate-pulse motion-reduce:animate-none",
-  connecting: "bg-muted-foreground animate-pulse motion-reduce:animate-none",
+  syncing: "bg-ink-3 animate-pulse motion-reduce:animate-none",
+  connecting: "bg-ink-3 animate-pulse motion-reduce:animate-none",
   offline: "bg-waiting",
 };
 
@@ -52,10 +52,10 @@ export const SyncStatus = observer(function SyncStatus({ className }: { classNam
       role="status"
       data-testid="sync-status"
       data-status={status}
-      className={cn("flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground", className)}
+      className={cn("flex min-w-0 items-center gap-1.5 text-xs text-ink-2", className)}
     >
-      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT[status])} />
-      <span className={cn("shrink-0", status === "offline" && "text-foreground")}>{label}</span>
+      <span aria-hidden className={cn("size-[7px] shrink-0 rounded-full", DOT[status])} />
+      <span className={cn("shrink-0", status === "offline" && "font-semibold text-ink")}>{label}</span>
       {detail !== null && <span className="truncate">— {detail}</span>}
     </div>
   );

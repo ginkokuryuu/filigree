@@ -32,27 +32,30 @@ export const SignInPage = observer(function SignInPage() {
   if (meConfirmed() && typeof state === "object" && state !== null) return <Navigate to="/" />;
 
   return (
-    <div className="grid min-h-dvh place-items-center bg-muted/40 p-4">
-      <main className="flex w-full max-w-sm flex-col gap-6 rounded-xl border bg-card p-8 text-card-foreground shadow-sm">
-        <h1 className="text-center text-xl font-semibold tracking-tight">Filigree</h1>
-        <div className="flex min-h-20 flex-col gap-2">
-          {providers === "error" && (
-            <p role="alert" className="text-center text-sm text-muted-foreground">
-              Sign-in options couldn't load. Reload the page to try again.
-            </p>
-          )}
-          {Array.isArray(providers) && providers.length === 0 && (
-            <p className="text-center text-sm text-muted-foreground">
-              No sign-in provider is set up on this server yet. Its owner adds Google or GitHub credentials to enable
-              sign-in.
-            </p>
-          )}
-          {Array.isArray(providers) &&
-            providers.map((p) => (
-              <Button key={p} variant="outline" size="lg" className="w-full" asChild>
-                <a href={`/api/auth/${p}`}>{LABELS[p]}</a>
-              </Button>
-            ))}
+    <div className="grid min-h-dvh place-items-center bg-background p-4">
+      <main className="flex w-full max-w-sm flex-col overflow-hidden rounded-md border border-t-0 bg-card text-card-foreground">
+        <div aria-hidden className="neat-line" />
+        <div className="flex flex-col gap-6 p-8">
+          <h1 className="text-center text-xl font-bold">Filigree</h1>
+          <div className="flex min-h-20 flex-col gap-2">
+            {providers === "error" && (
+              <p role="alert" className="text-center text-sm text-ink-2">
+                Sign-in options couldn't load. Reload the page to try again.
+              </p>
+            )}
+            {Array.isArray(providers) && providers.length === 0 && (
+              <p className="text-center text-sm text-ink-2">
+                No sign-in provider is set up on this server yet. Its owner adds Google or GitHub credentials to enable
+                sign-in.
+              </p>
+            )}
+            {Array.isArray(providers) &&
+              providers.map((p) => (
+                <Button key={p} variant="outline" size="lg" className="w-full" asChild>
+                  <a href={`/api/auth/${p}`}>{LABELS[p]}</a>
+                </Button>
+              ))}
+          </div>
         </div>
       </main>
     </div>

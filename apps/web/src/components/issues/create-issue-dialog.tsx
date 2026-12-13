@@ -15,14 +15,15 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { projectSwatch } from "@/lib/legend";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { uuidv7 } from "@/sync/sync-client";
 import type { WorkspaceStore } from "@/store/workspace-store";
 import { StatusIcon } from "./status-icon";
 
 interface CreateIssue {
-  /** Opens the dialog, with this project preselected when given. */
-  open: (projectId?: string) => void;
+  /** Opens the dialog, with this project (and this state of it) preselected when given. */
+  open: (projectId?: string, stateId?: string) => void;
 }
 
 const CreateIssueContext = createContext<CreateIssue | null>(null);
@@ -45,15 +46,25 @@ export function statesOf(store: WorkspaceStore, projectId: string) {
 
 export function CreateIssueProvider({ children }: { children: ReactNode }) {
   // A new key per opening resets the form.
-  const [session, setSession] = useState<{ key: number; projectId: string | undefined } | null>(null);
-  const open = useCallback((projectId?: string) => setSession((s) => ({ key: (s?.key ?? 0) + 1, projectId })), []);
+  const [session, setSession] = useState<{ key: number; projectId: string | undefined; stateId: string | undefined } | null>(
+    null,
+  );
+  const open = useCallback(
+    (projectId?: string, stateId?: string) => setSession((s) => ({ key: (s?.key ?? 0) + 1, projectId, stateId })),
+    [],
+  );
   const value = useMemo(() => ({ open }), [open]);
   return (
     <CreateIssueContext.Provider value={value}>
       {children}
       <Dialog open={session !== null} onOpenChange={(o) => !o && setSession(null)}>
         {session !== null && (
-          <CreateIssueForm key={session.key} initialProjectId={session.projectId} onDone={() => setSession(null)} />
+          <CreateIssueForm
+            key={session.key}
+            initialProjectId={session.projectId}
+            initialStateId={session.stateId}
+            onDone={() => setSession(null)}
+          />
         )}
       </Dialog>
     </CreateIssueContext.Provider>
@@ -62,9 +73,11 @@ export function CreateIssueProvider({ children }: { children: ReactNode }) {
 
 const CreateIssueForm = observer(function CreateIssueForm({
   initialProjectId,
+  initialStateId,
   onDone,
 }: {
   initialProjectId: string | undefined;
+  initialStateId: string | undefined;
   onDone: () => void;
 }) {
   const { store, client } = useWorkspace();
@@ -72,7 +85,7 @@ const CreateIssueForm = observer(function CreateIssueForm({
   const [pickedProjectId, setProjectId] = useState(initialProjectId);
   // Derived at render, so a dialog opened before the projects have loaded gets one when they arrive.
   const projectId = pickedProjectId ?? projects[0]?.id;
-  const [stateId, setStateId] = useState<string | undefined>(undefined);
+  const [stateId, setStateId] = useState<string | undefined>(initialStateId);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -122,7 +135,7 @@ const CreateIssueForm = observer(function CreateIssueForm({
     >
       <form onSubmit={submit} noValidate>
         <div className="flex flex-col gap-1 px-5 pt-5">
-          <DialogTitle className="text-xs font-medium text-muted-foreground">New issue</DialogTitle>
+          <DialogTitle className="caps">New issue</DialogTitle>
           <DialogDescription className="sr-only">Title, description, project and status of the new issue.</DialogDescription>
           <Input
             aria-label="Title"
@@ -134,23 +147,30 @@ const CreateIssueForm = observer(function CreateIssueForm({
               setError(null);
             }}
             aria-invalid={error !== null && title.trim() === ""}
-            className="h-auto border-0 bg-transparent px-0 py-2 text-lg font-medium shadow-none focus-visible:ring-0 md:text-lg dark:bg-transparent"
+            className="h-auto border-0 bg-transparent px-0 py-2 text-lg font-semibold focus-visible:ring-0 md:text-lg"
           />
           <Textarea
             aria-label="Description"
             placeholder="Add a description…"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            className="min-h-24 resize-none border-0 bg-transparent px-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
+            className="min-h-24 resize-none border-0 bg-transparent px-0 focus-visible:ring-0"
           />
         </div>
         <div className="flex flex-wrap items-center gap-2 px-5 pt-2 pb-4">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button type="button" variant="outline" size="sm" aria-label={`Project: ${project?.name ?? "none"}`}>
-                <span className="font-mono text-xs text-muted-foreground">{project?.key}</span>
+                {project && (
+                  <span
+                    aria-hidden
+                    className="size-2.5 shrink-0 rounded-[1px]"
+                    style={{ background: `var(--label-${projectSwatch(project.id)})` }}
+                  />
+                )}
+                <span className="key-ref text-xs text-ink-2">{project?.key}</span>
                 {project?.name ?? "Project"}
-                <ChevronDown className="text-muted-foreground" />
+                <ChevronDown className="text-ink-2" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent className="w-56">
@@ -163,7 +183,12 @@ const CreateIssueForm = observer(function CreateIssueForm({
               >
                 {projects.map((p) => (
                   <DropdownMenuRadioItem key={p.id} value={p.id}>
-                    <span className="w-9 font-mono text-xs text-muted-foreground">{p.key}</span>
+                    <span
+                      aria-hidden
+                      className="size-2.5 shrink-0 rounded-[1px]"
+                      style={{ background: `var(--label-${projectSwatch(p.id)})` }}
+                    />
+                    <span className="w-key-sm key-ref text-xs text-ink-2">{p.key}</span>
                     {p.name}
                   </DropdownMenuRadioItem>
                 ))}
@@ -196,7 +221,7 @@ const CreateIssueForm = observer(function CreateIssueForm({
             {error}
           </p>
           <div className="flex items-center gap-3">
-            <span className="hidden text-xs text-muted-foreground sm:inline">
+            <span className="hidden text-xs text-ink-2 sm:inline">
               <kbd className="font-sans">Ctrl</kbd> + <kbd className="font-sans">Enter</kbd>
             </span>
             <Button type="submit">Create issue</Button>
