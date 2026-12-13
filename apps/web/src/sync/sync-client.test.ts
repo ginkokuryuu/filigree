@@ -963,19 +963,85 @@ describe("sync client", () => {
       expect(sockets).toHaveLength(1);
     });
 
-    it("stop removes the listeners", async () => {
+    it("stop removes the listeners it added", async () => {
+      const { store } = await loadedStore();
+      const added = vi.spyOn(window, "addEventListener");
+      const removed = vi.spyOn(window, "removeEventListener");
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+      const listener = (type: string) => added.mock.calls.find((c) => c[0] === type)?.[1];
+      expect(listener("online")).toBeTypeOf("function");
+      expect(listener("offline")).toBeTypeOf("function");
+
+      client.stop();
+
+      expect(removed).toHaveBeenCalledWith("online", listener("online"));
+      expect(removed).toHaveBeenCalledWith("offline", listener("offline"));
+      fire("online");
+      expect(sockets).toHaveLength(1);
+    });
+
+    it("the rate-limit retry resend is under the deadline too", async () => {
       const { store } = await loadedStore();
       const { client, sockets, socket } = newClient(store);
       await client.start();
       await goLive(socket(), 10);
+      const txId = client.mutate([updateOp("i-p1", "Slow down")]);
+      socket().receive({ t: "reject", txId, code: "rate_limited", message: "slow down" }); // the reply clears the deadline
+      await vi.advanceTimersByTimeAsync(250);
+      expect(socket().txIds()).toEqual([txId, txId]);
+      expect(client.status).toBe("live");
 
-      client.stop();
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS);
+
+      expect(client.status).toBe("offline");
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it("online during the first-load retry wait starts no second attempt", async () => {
+      const { store } = await newStore();
+      let failed = false;
+      const { client, server, sockets, socket } = newClient(
+        store,
+        new FakeServer((q) => {
+          if (!failed) {
+            failed = true;
+            return 503;
+          }
+          return q.cursor === null
+            ? page([{ entity: "member", rows: [member] }, ...projectRows("p1", "WEB")], { object: W, syncId: 10 })
+            : 404;
+        }),
+      );
+      void client.start();
+      await flush();
+      expect(client.status).toBe("offline"); // waiting out the backoff, the attempt still running
+
       fire("online");
-      fire("offline");
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await flush();
+
+      expect(server.requests.map((r) => r.cursor)).toEqual([null, null]); // the failed one, then one load
+      expect(sockets).toHaveLength(1);
+      expect(client.loadProgress).toEqual({ pages: 1, done: true });
+      expect(store.lastSyncIds).toEqual({ [W]: 10 });
+      await goLive(socket(), 10);
+      expect(client.status).toBe("live");
+      fire("online"); // a duplicate while open
+      expect(sockets).toHaveLength(1);
+    });
+
+    it("a duplicate online while the socket is connecting is a no-op", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets } = newClient(store);
+      await client.start();
+      expect(client.status).toBe("connecting");
+
       fire("online");
 
       expect(sockets).toHaveLength(1);
-      expect(client.status).toBe("offline");
     });
   });
 

@@ -405,6 +405,8 @@ export class SyncClient {
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
+    // A first-load retry wait also reads `offline` while its `connect()` still runs; end it first.
+    this.teardown();
     void this.connect();
   };
 
