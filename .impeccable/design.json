@@ -574,7 +574,7 @@
       },
       {
         "name": "The Chip Contrast Rule",
-        "body": "A label colour never carries text and never sits behind text. It appears only as an 8px square swatch before ink text on the field ground, so text contrast is ink on field whatever the key, and every swatch holds at least 3:1 against sheet, legend and field in both editions (measured at least 4.0:1 light, 5.3:1 night).",
+        "body": "A label colour never carries text and never sits behind text. It appears only as an 8px square swatch before ink text on the field ground, so text contrast is ink on field whatever the key, and every swatch holds at least 3:1 against sheet, legend and field in both editions (measured at least 3.6:1 light, 5.3:1 night).",
         "section": "colors"
       },
       {

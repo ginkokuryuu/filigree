@@ -4,11 +4,11 @@ export const LABEL_KEYS = ["grey", "red", "orange", "amber", "olive", "green", "
 
 export type LabelKey = (typeof LABEL_KEYS)[number];
 
-/** Swatches a project can take: every key but grey, which reads as "no colour" in the legend panel. */
+/** Swatches a project can take: every key but grey, which reads as "no colour" in the sidebar. */
 const PROJECT_KEYS = LABEL_KEYS.filter((k) => k !== "grey");
 
 /**
- * A project's swatch in the legend panel: one label key, derived from the project's id so it is the
+ * A project's swatch in the sidebar: one label key, derived from the project's id so it is the
  * same on every device and never changes. Projects carry no colour field yet; when one arrives, it
  * replaces this.
  */

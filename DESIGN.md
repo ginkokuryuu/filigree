@@ -19,7 +19,7 @@ colors:
   selected: "rgb(43 123 185 / 0.1)"
   group: "#f2f2ed"
   scrim: "rgb(30 30 28 / 0.32)"
-  status-canceled: "#8c8c87"
+  status-canceled: "#7d7d78"
   label-grey: "#76766f"
   label-red: "#c0402b"
   label-orange: "#c2611a"
@@ -46,7 +46,7 @@ colors:
   night-group: "#1b1e21"
   night-scrim: "rgb(0 0 0 / 0.55)"
   night-status-unstarted: "#b4b7b4"
-  night-status-canceled: "#6f7474"
+  night-status-canceled: "#787d7d"
   night-label-grey: "#a3a39b"
   night-label-red: "#ec6a55"
   night-label-orange: "#ee8a45"
@@ -267,7 +267,7 @@ Five levels (0 none, 1 urgent, 2 high, 3 medium, 4 low), always a 16px shape and
 | low | three rising bars, the first strong, the other two at 28% opacity | ink-2 |
 | medium | three rising bars, the first two strong | ink-2 |
 | high | all three bars strong | contour |
-| urgent | its own mark: a filled 12px square (2px radius) with an exclamation mark cut out in the ground colour | urgent |
+| urgent | its own mark: a filled 12px square (2px radius) with an exclamation mark cut out (an SVG mask), so whatever lies beneath shows through | urgent |
 
 ### Labels
 Ten label keys, in this order: `grey red orange amber olive green teal blue brown rose`. `LABEL_KEYS` in `apps/web/src/lib/legend.ts` holds the list; Task 2.1 mirrors it as `LABEL_COLORS` in `@filigree/domain`. Light values are the `label-*` tokens and night values the `night-label-*` tokens. Project swatches draw from the same keys minus grey (`projectSwatch`, a stable hash of the project id) until projects carry a stored colour.
@@ -277,7 +277,7 @@ Ten label keys, in this order: `grey red orange amber olive green teal blue brow
 
 **The Shape-and-Colour Rule.** A state, priority or label is never colour alone: states and priorities carry their shape, labels carry their name beside the swatch.
 
-**The Chip Contrast Rule.** A label colour never carries text and never sits behind text. It appears only as an 8px square swatch before ink text on the field ground, so text contrast is ink on field whatever the key, and every swatch holds at least 3:1 against sheet, legend and field in both editions (measured at least 4.0:1 light, 5.3:1 night).
+**The Chip Contrast Rule.** A label colour never carries text and never sits behind text. It appears only as an 8px square swatch before ink text on the field ground, so text contrast is ink on field whatever the key, and every swatch holds at least 3:1 against sheet, legend and field in both editions (measured at least 3.6:1 light, 5.3:1 night).
 
 **The Water-Is-Rare Rule.** One water-blue fill per screen: the primary action. Everything else water touches is a ring, a tint, a 2px line or a link.
 
@@ -360,7 +360,7 @@ Semibold, compact, no lift.
 - **Key chip** (page header): 11px 700 +0.08em ink-2 in a hairline box.
 
 ### Navigation (the legend panel)
-Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16px ink-2 line icons; a caps "Projects" heading; project rows as legend entries: 10px swatch, 36px key column, name. The active row takes the sidebar tint and semibold text, and its key turns ink. Kbd hints in ink-2 tabular numerals. A 52px footer with the avatar and the sync status (a 7px dot: wood Live, ochre waiting, ink-3 pulsing while syncing; "Offline" in semibold ink).
+Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16px ink-2 line icons; a caps "Projects" heading; project rows as legend entries: 10px swatch, 36px key column, name. The active row takes the sidebar tint and semibold text, and its key turns ink. Kbd hints in ink-2 tabular numerals. On hover, the key and the kbd hint turn ink (ink-2 on the hover tint would fall under 4.5:1). A 52px footer with the avatar and the sync status (a 7px dot: wood Live, ochre waiting, ink-3 pulsing while syncing; "Offline" in semibold ink).
 
 ### List rows and interaction states
 - **Row:** 40px (44px on touch), hairline below, whole row is a link.
@@ -377,7 +377,7 @@ The source drops to 0.4 opacity; the overlay is a card on the field ground with 
 ### Overlays
 - **Dialog:** popover ground, hairline ring, overlay shadow, 3px radius, scrim behind with no blur; caps title.
 - **Menus and popovers:** popover ground, hairline ring; status icons keep their legend colour when focused; items 44px on coarse pointers; caps menu labels.
-- **Toasts:** popover ground, hairline, 3px radius, overlay shadow, 14px. Icons carry the meaning: error urgent, warning ochre, success wood, info ink-2; text stays ink. The rejected-change toast is the error toast. Bottom-right from 768px, bottom-centre on phones. Copy and duration are open for the task that ships rejection.
+- **Toasts:** popover ground, hairline, 3px radius, overlay shadow, 14px. Icons carry the meaning: error urgent, warning ochre, success wood, info ink-2; text stays ink. The rejected-change toast is the error toast. Bottom-right from 768px, bottom-centre on phones. Copy and duration are open for the task that ships rejection. Loading toasts are not used for pending changes (those show the `unconfirmed` underline); the toaster's `loading` icon override exists only so Sonner never falls back to its own spinner.
 - **Command palette:** 640px wide; opens with no entrance animation, within one frame. Rows, input and grouping are open for Task 2.7.
 
 ### Motion

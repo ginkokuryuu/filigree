@@ -1,5 +1,5 @@
-// The sidebar, the legend panel (UI layout spec §1): workspace switcher, primary nav, Projects as
-// legend entries (swatch, key, name), and the footer with the user and the sync status. Rows for
+// The sidebar (UI layout spec §1): workspace switcher, primary nav, the project rows (colour swatch,
+// key, name), and the footer with the user and the sync status. Rows for
 // screens that arrive later (Search, Inbox, My issues, Settings, Views) are left out until their phases.
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Check, ChevronsUpDown, LayoutList, LogOut, Plus, SquarePen } from "lucide-react";
@@ -23,11 +23,12 @@ import { SyncStatus } from "./sync-status";
 
 // 32px rows on a fine pointer; 44px in the drawer and on touch screens (B-M6).
 const ROW =
-  "flex w-full items-center gap-2.5 rounded-md px-2 text-sm text-sidebar-foreground outline-none transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sidebar-ring";
+  "group/row flex w-full items-center gap-2.5 rounded-md px-2 text-sm text-sidebar-foreground outline-none transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sidebar-ring";
 const ACTIVE = "bg-sidebar-accent font-semibold";
 
 function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="ml-auto font-sans text-xs text-ink-2 tabular-nums">{children}</kbd>;
+  // Ink on hover: ink-2 on the hover tint would fall under 4.5:1.
+  return <kbd className="ml-auto font-sans text-xs text-ink-2 tabular-nums group-hover/row:text-ink">{children}</kbd>;
 }
 
 export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
@@ -124,7 +125,7 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
               params={{ slug: workspace.slug }}
               search={{ project: p.key }}
               activeOptions={{ exact: true, includeSearch: true }}
-              className={cn(row, "group/project")}
+              className={row}
               activeProps={{ className: ACTIVE, "aria-current": "page" }}
               onClick={onNavigate}
             >
@@ -133,7 +134,7 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
                 className="mx-[3px] size-2.5 shrink-0 rounded-[1px]"
                 style={{ background: `var(--label-${projectSwatch(p.id)})` }}
               />
-              <span className="w-key-sm shrink-0 key-ref text-xs text-ink-2 group-aria-[current=page]/project:text-ink">
+              <span className="w-key-sm shrink-0 key-ref text-xs text-ink-2 group-hover/row:text-ink group-aria-[current=page]/row:text-ink">
                 {p.key}
               </span>
               <span className="min-w-0 truncate">{p.name}</span>

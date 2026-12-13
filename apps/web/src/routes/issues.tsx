@@ -1,20 +1,19 @@
 // `/w/:slug/issues`: every issue the user can see, or one project's (`?project=KEY`), grouped by
-// workflow state, newest first within a group. Under the page header, the legend strip: each state's
-// symbol, name and count; a state jumps to its group. A plain list (virtualized in Task 2.5), rendered
-// from the local store only.
-import type { WorkflowState, WorkflowStateCategory } from "@filigree/domain";
+// workflow state, newest first within a group. A strip under the page header lists the states with
+// their issue counts; clicking one scrolls to that group. A plain list (virtualized in Task 2.5),
+// rendered from the local store only.
 import { useSearch } from "@tanstack/react-router";
 import { ChevronDown, Plus } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useId, useRef, useState } from "react";
-import { useCreateIssue } from "@/components/issues/create-issue-dialog";
+import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { IssueRow, ROW_GRID } from "@/components/issues/issue-row";
 import { StatusIcon } from "@/components/issues/status-icon";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
+import { byOrder, GROUP_ORDER, legendOf, newIssueTarget, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
-import type { IssueView } from "@/store/workspace-store";
 
 export interface IssuesSearch {
   project?: string;
@@ -23,46 +22,6 @@ export interface IssuesSearch {
 export function validateIssuesSearch(search: Record<string, unknown>): IssuesSearch {
   return typeof search.project === "string" && search.project !== "" ? { project: search.project } : {};
 }
-
-/** The legend's order: the workflow, start to finish. */
-const WORKFLOW: WorkflowStateCategory[] = ["backlog", "unstarted", "started", "completed", "canceled"];
-/** The groups' order: work in hand first. */
-const GROUP_ORDER: WorkflowStateCategory[] = ["started", "unstarted", "backlog", "completed", "canceled"];
-
-/**
- * One state in the legend and one group in the list. Across projects ("All issues"), states with the
- * same name and category are one entry: `states` holds each project's state, in project order.
- */
-interface StateEntry {
-  id: string;
-  name: string;
-  category: WorkflowStateCategory;
-  position: number;
-  states: WorkflowState[];
-  issues: IssueView[];
-}
-
-function legendOf(states: WorkflowState[], issues: IssueView[]): StateEntry[] {
-  const entries = new Map<string, StateEntry>();
-  const byState = new Map<string, StateEntry>();
-  for (const s of [...states].sort((a, b) => a.position - b.position)) {
-    const id = `${s.category}:${s.name}`;
-    let entry = entries.get(id);
-    if (entry === undefined) {
-      entry = { id, name: s.name, category: s.category, position: s.position, states: [], issues: [] };
-      entries.set(id, entry);
-    }
-    entry.states.push(s);
-    byState.set(s.id, entry);
-  }
-  // An issue whose state is not in the store yet (first load) still shows, under its own group.
-  const orphans: StateEntry = { id: "unknown", name: "Unknown state", category: "backlog", position: Infinity, states: [], issues: [] };
-  for (const issue of issues) (byState.get(issue.stateId) ?? orphans).issues.push(issue);
-  return orphans.issues.length > 0 ? [...entries.values(), orphans] : [...entries.values()];
-}
-
-const byOrder = (order: WorkflowStateCategory[]) => (a: StateEntry, b: StateEntry) =>
-  order.indexOf(a.category) - order.indexOf(b.category) || a.position - b.position;
 
 /** The DOM id of a group, for the legend's jump. */
 const groupDomId = (listId: string, entry: StateEntry) => `${listId}-${entry.id.replace(/[^a-z0-9]+/gi, "-")}`;
@@ -111,7 +70,7 @@ function LegendKey({ entries, onJump }: { entries: StateEntry[]; onJump?: (entry
   );
 }
 
-/** The legend strip under the page header. */
+/** The strip of states under the page header. */
 function LegendStrip({ entries, onJump }: { entries: StateEntry[]; onJump: (entry: StateEntry) => void }) {
   return (
     <nav aria-label="States" className="flex h-strip shrink-0 items-center gap-3 border-b px-4 pointer-coarse:h-auto pointer-coarse:py-1.5">
@@ -224,7 +183,9 @@ export const IssuesPage = observer(function IssuesPage() {
     if (group !== null && scroller.current !== null) {
       // The scroller is the group's offset parent; instant, so the jump is a state change, not motion.
       scroller.current.scrollTop = group.offsetTop;
-      group.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+      // The first visible button: below 640px the header's first collapse button is display:none.
+      const target = [...group.querySelectorAll<HTMLElement>("button")].find((b) => b.offsetParent !== null);
+      target?.focus({ preventScroll: true });
     }
   };
   const toggle = (entry: StateEntry) =>
@@ -233,10 +194,14 @@ export const IssuesPage = observer(function IssuesPage() {
       if (!next.delete(entry.id)) next.add(entry.id);
       return next;
     });
-  /** "+" on a group: this project (or the group's first project, on All issues) and its state. */
+  /** "+" on a group: this project's state, or on All issues the first active project's (by key). */
   const newIn = (entry: StateEntry) => {
-    const state = (project && entry.states.find((s) => s.projectId === project.id)) ?? entry.states[0];
-    createIssue.open(state?.projectId, state?.id);
+    const state = newIssueTarget(
+      entry,
+      project?.id,
+      activeProjects(store).map((p) => p.id),
+    );
+    createIssue.open(state?.projectId ?? project?.id, state?.id);
   };
 
   const hasRows = !unknownProject && issues.length > 0;

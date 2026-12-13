@@ -13,4 +13,6 @@ seed.json
 
 # impeccable runtime output (screenshots, hook cache)
 .impeccable/hook.cache.json
+apps/web/.impeccable/hook.cache.json
+# apps/web/.impeccable/review/ has no self-ignore file (the root .impeccable/review/ does), so list it here.
 apps/web/.impeccable/review/

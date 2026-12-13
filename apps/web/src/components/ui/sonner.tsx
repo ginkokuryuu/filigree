@@ -3,8 +3,7 @@
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
 
-// Toasts are floating overlays: field ground, hairline border, 3px radius, the overlay shadow, the
-// app's face. Errors (rejected changes) carry the urgent colour on their icon only; the text stays ink.
+// Toasts: popover ground, hairline border, 3px radius, the overlay shadow, the app's font. Errors (rejected changes) carry the urgent colour on their icon only; the text stays ink.
 const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { cn } from "@/lib/utils";
 
 /** Issue priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low (the field arrives in Phase 2). */
@@ -17,18 +18,27 @@ const COLOUR: Record<Priority, string> = {
 const BARS: Record<2 | 3 | 4, number> = { 2: 3, 3: 2, 4: 1 };
 const BAR_PATHS = ["M3.5 13V10", "M8 13V7", "M12.5 13V3"];
 
+/** Urgent's own mark: a filled square with an exclamation mark cut out, so whatever lies beneath shows through. */
+function UrgentMark() {
+  // A mask id unique to this icon; React's ids contain characters a url(#...) reference can't use.
+  const mask = `urgent-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  return (
+    <>
+      <defs>
+        <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+          <rect x="0" y="0" width="16" height="16" fill="white" stroke="none" />
+          <path d="M8 4.8v4" stroke="black" />
+          <circle cx="8" cy="11.2" r="0.6" fill="black" stroke="black" />
+        </mask>
+      </defs>
+      <rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor" stroke="none" mask={`url(#${mask})`} />
+    </>
+  );
+}
+
 function Shape({ priority }: { priority: Priority }) {
   if (priority === 0) return <path d="M3 8h2M7 8h2M11 8h2" />;
-  if (priority === 1) {
-    // Its own mark: a filled square with an exclamation mark cut out in the ground colour.
-    return (
-      <>
-        <rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor" stroke="none" />
-        <path d="M8 4.8v4" style={{ stroke: "var(--background)" }} />
-        <circle cx="8" cy="11.2" r="0.6" style={{ stroke: "var(--background)", fill: "var(--background)" }} />
-      </>
-    );
-  }
+  if (priority === 1) return <UrgentMark />;
   const strong = BARS[priority];
   return (
     <>

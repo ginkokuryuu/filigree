@@ -48,7 +48,7 @@ Operate surface: people come to finish a task. Familiar tracker patterns beat no
 - **Sidebar: 240px** at ≥ 768px, with a right border. Below 768px it becomes a **256px drawer** over a dimmed backdrop, opened from a **48px top bar** (menu button + workspace name).
 - **Sidebar top:** workspace switcher (avatar initial + name + chevron → menu: other workspaces, create workspace, account settings, sign out).
 - **Primary nav** (32px rows, icon + label, shortcut hint right-aligned): Search (`Ctrl/⌘ K`, opens the command palette), New issue (`C`), Inbox (unread count), My issues, Settings. Active row: filled background, medium weight.
-- **Projects section:** heading + "+" (admins). Each row: key in monospace (fixed 36px column) + name. Only projects the user can see. Opening a project goes to its issue list.
+- **Projects section:** heading + "+" (admins). Each row: key in tabular numerals (fixed 36px column) + name. Only projects the user can see. Opening a project goes to its issue list.
 - **Views section** (Phase 3): saved searches, private ones first.
 - **Sidebar footer:** avatar + name + **sync status** (`Live` green dot · `Syncing` · `Offline — n changes waiting` amber · `Reconnecting`) + keyboard-shortcuts button (`?`).
 
@@ -74,7 +74,7 @@ Operate surface: people come to finish a task. Familiar tracker patterns beat no
   ▂▄ WEB-3   ◌  Add CSV export to the reports page                  ●Feat  Dec 1  (BC)
 ```
 
-- **Row: 40px**, one line, bottom border, virtualized (Task 2.5). Left to right: priority icon (click → picker) · key (mono, 64px, hidden < 640px) · status icon (click → picker) · title (truncates; the whole row links to the issue) · label chips (max 2, then `+n`; ≥ 1024px) · created date (≥ 768px) · assignee avatar (click → picker).
+- **Row: 40px**, one line, bottom border, virtualized (Task 2.5). Left to right: priority icon (click → picker) · key (tabular numerals, 64px, hidden < 640px) · status icon (click → picker) · title (truncates; the whole row links to the issue) · label chips (max 2, then `+n`; ≥ 1024px) · created date (≥ 768px) · assignee avatar (click → picker).
 - **Group header row** per group: collapse chevron, status icon + name, count, "+" to create in that group. Sticky while its rows scroll.
 - **Selection:** `J`/`K` move a focus ring; `X` toggles a checkbox that appears on hover/focus; `Shift`-click selects a range. With a selection, a **bulk bar** floats at the bottom: count, status, assignee, priority, labels, delete, clear. A bulk change of ≤ 50 issues is one transaction (spec limit per transaction); more goes through the bulk-edit Workflow (Task 4.6).
 - Pickers open on the row without navigating; changes are optimistic.
@@ -93,7 +93,7 @@ Operate surface: people come to finish a task. Familiar tracker patterns beat no
 
 - One column per workflow state, in state order: **fixed 320px wide**, 16px gap, horizontal scroll for the board, vertical scroll per column (virtualized).
 - Column header: status icon, name, count, "+" (create in that state).
-- **Card:** row 1 status icon + key (mono) + assignee avatar (right). Row 2 title, max 2 lines. Row 3 priority icon + label chips. Hidden properties follow the Display menu.
+- **Card:** row 1 status icon + key (tabular numerals) + assignee avatar (right). Row 2 title, max 2 lines. Row 3 priority icon + label chips. Hidden properties follow the Display menu.
 - **Drag and drop** between columns changes state (one `issue.update`); within a column it sets manual order (adds a `sort_order` field: plan Task 2.5). Keyboard alternative: focus a card, `S` to change state.
 
 ## 5. Issue page
@@ -118,7 +118,7 @@ Operate surface: people come to finish a task. Familiar tracker patterns beat no
 └─────────────────────────────────────────────────────┴──────────────────────────┘
 ```
 
-- **Header bar:** breadcrumb (project → key, key in mono), then actions right: Subscribe, overflow menu (copy link, copy key, archive), delete (soft, to trash).
+- **Header bar:** breadcrumb (project → key, key in tabular numerals), then actions right: Subscribe, overflow menu (copy link, copy key, archive), delete (soft, to trash).
 - **Main column:** max 768px of text width, centred in the remaining space. Title edits in place (Enter saves, Esc cancels). Description is markdown with edit-in-place; attachments listed under it. **Activity** interleaves field changes (one line each, icon + actor + change + relative time) with comments (cards with author, time, overflow menu: edit, copy link). Comment box at the bottom, `Ctrl/⌘ Enter` to send.
 - **Agent edits** show the actor as "Ana Ruiz (via Claude Code)" in activity and comments, with a small agent badge.
 - **Properties panel:** **288px**, left border, at ≥ 1024px; below that it moves above the activity as a two-column grid. Rows: label (muted, fixed column) + value control that opens a picker in place. Fields: Status, Priority, Assignee, Project, Labels. Then muted metadata: Created by, Created, Updated.

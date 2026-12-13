@@ -105,17 +105,17 @@ const MESSAGES: Record<SignInError, string> = {
 };
 
 /**
- * The refusal page's look: the Survey Sheet values from DESIGN.md (apps/web/src/index.css holds the
- * tokens), hard-coded because this page is rendered by the Worker, outside the web app's stylesheet.
- * The sheet ground with the double neat-line along the top of the page, a hairline card, ink text,
- * water-blue link. The face falls
- * is Source Sans 3 where the system has it, else the system stack: this page fetches no font file and no font CDN.
+ * The refusal page's styles: the token values from DESIGN.md (apps/web/src/index.css holds them),
+ * repeated here because the Worker renders this page outside the web app's stylesheet; keep the two in
+ * step. Page ground, the 4px double rule across the top, a hairline card, ink text, a blue link, and a
+ * dark set. The font is Source Sans 3 if the system has it, else the system stack: the page fetches no
+ * font file and uses no font CDN.
  */
 const REFUSE_CSS =
   "body{font:16px/1.5 \"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;margin:0;display:flex;flex-direction:column;min-height:100vh;background:#fafaf6;color:#1e1e1c;-webkit-font-smoothing:antialiased}" +
   ".page{flex:1;display:grid;place-items:center;padding:1rem}main{box-sizing:border-box;width:100%;max-width:24rem;background:#fff;border:1px solid rgb(30 30 28/.12);border-radius:3px}" +
   ".neat{height:4px;box-sizing:border-box;border-block:1px solid rgb(30 30 28/.5)}.body{padding:2rem}" +
-  "h1{font-size:1.1875rem;line-height:1.5rem;font-weight:700;margin:0 0 .5rem}p{margin:0 0 .75rem;color:#686864}p:last-child{margin:0}" +
+  "h1{font-size:1.5rem;line-height:1.875rem;font-weight:700;margin:0 0 .5rem}p{margin:0 0 .75rem;color:#686864}p:last-child{margin:0}" +
   "a{color:#24699f;font-weight:600;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}a:focus-visible{outline:2px solid #2b7bb9;outline-offset:2px;border-radius:2px}" +
   "@media (prefers-color-scheme:dark){body{background:#15181b;color:#ecece6}main{background:#1c2024;border-color:rgb(236 236 230/.12)}.neat{border-color:rgb(236 236 230/.5)}p{color:#a3a6a4}a{color:#5aa3db}a:focus-visible{outline-color:#5aa3db}}";
 

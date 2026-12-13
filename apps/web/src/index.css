@@ -5,12 +5,11 @@
 @import "@fontsource-variable/source-sans-3";
 
 /*
- * Filigree's visual world: the Survey Sheet. The workspace reads like a survey sheet: one legend gives
- * every state, priority, label and project one colour and one symbol. Light is the sheet; dark is the
- * night edition. Both follow `prefers-color-scheme`. DESIGN.md records the rules; the values live here.
+ * Design tokens for the web app; DESIGN.md documents them. A light and a dark set, chosen by
+ * `prefers-color-scheme`.
  *
- * Token layers: the world's own names (sheet, legend, ink, water, ...) first, then the shadcn/ui
- * semantic names mapped onto them, so the vendored primitives take the world without forking them.
+ * Two layers: Filigree's own token names (sheet, legend, ink, water, ...) first, then the shadcn/ui
+ * semantic names mapped onto them, so the vendored primitives pick up these values without being forked.
  */
 
 @custom-variant dark (@media (prefers-color-scheme: dark));
@@ -43,7 +42,7 @@
   --spacing-topbar: 3rem; /* 48px mobile top bar */
   --spacing-strip: 2.5rem; /* 40px legend strip */
   --spacing-group: 2.125rem; /* 34px group header row */
-  --spacing-sidebar: 15rem; /* 240px legend panel */
+  --spacing-sidebar: 15rem; /* 240px sidebar */
   --spacing-drawer: 16rem; /* 256px drawer */
   --spacing-panel: 18rem; /* 288px issue properties panel */
   --spacing-column: 20rem; /* 320px board column */
@@ -62,7 +61,7 @@
   --radius-3xl: 3px;
   --radius-4xl: 3px;
 
-  /* Shadows only on floating overlays (menus, popovers, dialogs, the drawer, toasts, a drag overlay). */
+  /* The md and lg shadows are the overlay shadow; menus, popovers, dialogs, the drawer and toasts use it. */
   --shadow-md: var(--overlay-shadow);
   --shadow-lg: var(--overlay-shadow);
   --shadow-overlay: var(--overlay-shadow);
@@ -145,13 +144,13 @@
   --color-label-rose: var(--label-rose);
 }
 
-/* ---- Light: the sheet ---------------------------------------------------------------------------- */
+/* ---- Light ---------------------------------------------------------------------------------------- */
 :root {
   color-scheme: light;
 
   /* Grounds */
   --sheet: #fafaf6; /* the work area */
-  --legend: #efefe8; /* the legend panel (sidebar) and other panels */
+  --legend: #efefe8; /* the sidebar and other side panels */
   --field: #ffffff; /* raised fields: inputs, the legend key, chips, secondary buttons, menus */
   /* Inks. ink-2 is secondary text (≥4.5:1 on sheet and legend); ink-3 is for symbols and rules only (≥3:1). */
   --ink: #1e1e1c;
@@ -181,7 +180,7 @@
   --status-unstarted: var(--ink-2); /* open circle */
   --status-started: var(--ochre); /* half-filled circle */
   --status-completed: var(--wood); /* circle with a check */
-  --status-canceled: #8c8c87; /* circle with a cross */
+  --status-canceled: #7d7d78; /* circle with a cross; ≥3.3:1 on every ground and row tint (both themes) */
 
   /* Priority */
   --priority-urgent: var(--urgent); /* filled square with an exclamation mark */
@@ -236,7 +235,7 @@
   --sidebar-ring: var(--water);
 }
 
-/* ---- Dark: the night edition --------------------------------------------------------------------- */
+/* ---- Dark ----------------------------------------------------------------------------------------- */
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
@@ -262,7 +261,7 @@
     --overlay-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.6), 0 2px 6px -2px rgb(0 0 0 / 0.4);
 
     --status-unstarted: #b4b7b4;
-    --status-canceled: #6f7474;
+    --status-canceled: #787d7d;
 
     --label-grey: #a3a39b;
     --label-red: #ec6a55;
@@ -284,9 +283,9 @@
   }
 }
 
-/* ---- The world's own utilities -------------------------------------------------------------------- */
+/* ---- Filigree utilities --------------------------------------------------------------------------- */
 
-/* Section labels: letter-spaced capitals, like a map's marginalia. */
+/* Small section labels: 10.5px bold capitals, widely tracked, in ink-2. */
 @utility caps {
   font-size: var(--text-caps);
   line-height: var(--text-caps--line-height);
@@ -296,7 +295,7 @@
   color: var(--ink-2);
 }
 
-/* An issue or project key, set as a grid reference: the sans in tabular numerals, slightly tracked. */
+/* Issue and project keys: the sans at 600 with tabular numerals and slight tracking, so keys line up. */
 @utility key-ref {
   font-family: var(--font-sans);
   font-weight: 600;
@@ -304,7 +303,7 @@
   letter-spacing: 0.03em;
 }
 
-/* The double neat-line along the top of the work area: two hairlines 2px apart. */
+/* A 4px band between two 1px lines at ink 50%, drawn across the top of the content area. */
 @utility neat-line {
   height: 4px;
   border-block: 1px solid color-mix(in srgb, var(--ink) 50%, transparent);
