@@ -8,30 +8,39 @@
 // 2. Warm-up: one request per measured route, because the first request after a deploy can exceed 10 ms
 //    (decision 0002).
 // 3. Takes the timestamp the check starts from, then the measured load. The routes that write no object
-//    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts):
+//    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts), with a margin
+//    against lost or late points:
 //    - full snapshot walks until at least 100 pages are measured (5 walks of the 21-page loadtest);
-//    - 100 `GET /api/me` on one session;
-//    - 100 `POST /api/auth/sign-out`, each on its own session (then the main session's own sign-out);
+//    - 110 `GET /api/me` on one session;
+//    - 110 `POST /api/auth/sign-out`, each on its own session (then the main session's own sign-out);
 //    - one sync socket: `hello`, then 50 one-field edits, each awaiting its ack. Edits stay at 50 (decision
 //      0003's rows-written reserve), so `ws tx` is gated by the 10 ms rule only.
 //
-// Prints `{"since":"<iso>","invocations":<n>}` on stdout: `since` is the timestamp for
-// `check-cpu-budget.ts --since`, and `invocations` the Worker plus object invocations the measured load
-// caused (socket close events, whose tracing is not certain, left out), for its `--min-invocations`.
+// Prints `{"since":"<iso>","invocations":<n>,"requireP99":[<route>,…]}` on stdout: `since` is the
+// timestamp for `check-cpu-budget.ts --since`, `invocations` the Worker plus object invocations the measured
+// load caused (socket close events, whose tracing is not certain, left out) for its `--min-invocations`, and
+// `requireP99` the routes this load gives 100+ invocations, for its `--require-p99`.
 // Progress goes to stderr.
 //
 // Fails when the walk sees fewer issues than the loadtest preset has: a partially seeded workspace would
 // silently measure less than the worst case (delete the workspace and let CI seed it again).
 //
-// Rows written per run: 51 edits (about 7 object rows each); 102 sessions created and signed out in D1.
+// Rows written per run: 51 edits (about 7 object rows each); 112 sessions created and signed out in D1.
 import { parseArgs } from "node:util";
+import { PRESETS } from "../tools/seed/src/generate.ts";
 
 const EDITS = 50;
-const ME_REQUESTS = 100;
-const SIGN_OUTS = 100;
+const ME_REQUESTS = 110;
+const SIGN_OUTS = 110;
 const SNAPSHOT_PAGES_MIN = 100;
-/** Issues in the `loadtest` preset (tools/seed PRESETS.loadtest). */
-const LOADTEST_ISSUES = 5_000;
+const LOADTEST_ISSUES = PRESETS.loadtest.projects * PRESETS.loadtest.issuesPerProject;
+/** The route marks (apps/worker/src/tail/trace.ts) of the routes this load gives 100+ invocations. */
+const REQUIRE_P99 = [
+  "GET /api/me",
+  "POST /api/auth/sign-out",
+  "GET /api/w/:workspaceId/snapshot",
+  "object GET /api/w/:workspaceId/snapshot",
+];
 const SESSION_COOKIE = "__Host-filigree_session";
 const WAIT_MS = 30_000;
 
@@ -224,4 +233,4 @@ console.error(`edits: ${EDITS}`);
 // Leave no session behind.
 await call("/api/auth/sign-out", { method: "POST", token: mainToken });
 
-console.log(JSON.stringify({ since, invocations }));
+console.log(JSON.stringify({ since, invocations, requireP99: REQUIRE_P99 }));

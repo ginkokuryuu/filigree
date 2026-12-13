@@ -125,7 +125,8 @@ jobs:
           echo "workspace=$workspace" >> "$GITHUB_OUTPUT"
           echo "owner=$owner" >> "$GITHUB_OUTPUT"
       # Warm-ups, then the measured load (snapshot walks, sign-in routes, 50 edits). Prints the timestamp
-      # taken after the warm-ups and the number of Worker plus object invocations the load caused.
+      # taken after the warm-ups, the number of Worker plus object invocations the load caused, and the
+      # routes it gives enough invocations to be p99-gated.
       - name: Load (staging)
         id: load
         env:
@@ -137,8 +138,10 @@ jobs:
           echo "load: $out"
           since="$(jq -er .since <<< "$out")"
           invocations="$(jq -er .invocations <<< "$out")"
+          require_p99="$(jq -er '.requireP99 | join(",")' <<< "$out")"
           echo "since=$since" >> "$GITHUB_OUTPUT"
           echo "invocations=$invocations" >> "$GITHUB_OUTPUT"
+          echo "require_p99=$require_p99" >> "$GITHUB_OUTPUT"
       # The Analytics Engine SQL API needs Account Analytics Read: set CLOUDFLARE_ANALYTICS_TOKEN when
       # the deploy token lacks it.
       - name: CPU budget check (staging)
@@ -147,4 +150,5 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SINCE: ${{ steps.load.outputs.since }}
           INVOCATIONS: ${{ steps.load.outputs.invocations }}
-        run: node scripts/check-cpu-budget.ts --since "$SINCE" --min-invocations "$INVOCATIONS"
+          REQUIRE_P99: ${{ steps.load.outputs.require_p99 }}
+        run: node scripts/check-cpu-budget.ts --since "$SINCE" --min-invocations "$INVOCATIONS" --require-p99 "$REQUIRE_P99"

@@ -7,7 +7,11 @@
 //     7 ms. Below that count a nearest-rank p99 is the route's maximum, which would turn the p99 rule into a
 //     7 ms rule on every invocation (page sizes leave up to 1 % above 7 by design), so such a route is gated
 //     by the 10 ms rule alone;
-//   - no points at all fails (the check must not pass on missing data).
+//   - no points at all fails (the check must not pass on missing data);
+//   - a route the load meant to p99-gate (`requireP99`) that is missing or under 100 invocations fails, so lost
+//     or late points cannot quietly turn its p99 rule off.
+//
+// `waitDecision` decides when the check stops waiting for points to become queryable.
 
 export const CPU_LIMIT_MS = 10;
 export const P99_LINE_MS = 7;
@@ -30,6 +34,44 @@ export type RouteSummary = {
 
 export type GateResult = { routes: RouteSummary[]; failures: string[] };
 
+/** Share of the expected invocations accepted at the wait deadline, and only when sampling is observed. */
+export const SAMPLED_SHORTFALL_OK = 0.9;
+
+/** What the points written so far show: `represented` = sum of `_sample_interval`, `points` = count of rows. */
+export type Progress = { represented: number; points: number };
+
+export type WaitDecision =
+  | { action: "done" }
+  | { action: "wait" }
+  | { action: "proceed"; warning: string }
+  | { action: "fail"; reason: string };
+
+/**
+ * Whether to stop waiting. Done once the points represent `expected` invocations. At the deadline a
+ * shortfall is accepted (with a warning) only when Analytics Engine is observed sampling (`points` differs
+ * from `represented`, so the represented count is an estimate) and the estimate reaches
+ * `SAMPLED_SHORTFALL_OK` of `expected`. Without sampling every point is its own invocation, so a shortfall
+ * is ingestion lag and fails: points still missing could be the over-budget ones.
+ */
+export function waitDecision(progress: Progress, expected: number, atDeadline: boolean): WaitDecision {
+  const { represented, points } = progress;
+  if (represented >= expected) return { action: "done" };
+  if (!atDeadline) return { action: "wait" };
+  const sampled = points !== represented;
+  if (sampled && represented >= SAMPLED_SHORTFALL_OK * expected) {
+    return {
+      action: "proceed",
+      warning: `points represent ${represented} of ${expected} invocations (${points} points, sampled estimate); going on`,
+    };
+  }
+  return {
+    action: "fail",
+    reason:
+      `gave up waiting: points represent ${represented} invocations (${points} points), expected ${expected}` +
+      (sampled ? "" : "; no sampling observed, so the rest is ingestion lag"),
+  };
+}
+
 /** Nearest-rank percentile of the points' CPU, each point counted `weight` times. `points` must not be empty. */
 export function weightedPercentile(points: readonly Point[], q: number): number {
   const sorted = [...points].sort((a, b) => a.cpu - b.cpu);
@@ -43,8 +85,11 @@ export function weightedPercentile(points: readonly Point[], q: number): number 
   return sorted[sorted.length - 1]!.cpu;
 }
 
-/** Applies the rules above to the window's per-invocation points and its over-budget points. */
-export function evaluateGate(points: readonly Point[], overBudget: readonly Point[]): GateResult {
+/**
+ * Applies the rules above to the window's per-invocation points and its over-budget points. `requireP99`
+ * names the routes that must end up p99-gated.
+ */
+export function evaluateGate(points: readonly Point[], overBudget: readonly Point[], requireP99: readonly string[] = []): GateResult {
   const failures: string[] = [];
   if (points.length === 0) failures.push("no points: is the Tail Worker attached and writing?");
 
@@ -71,6 +116,14 @@ export function evaluateGate(points: readonly Point[], overBudget: readonly Poin
         p99Gated,
       };
     });
+
+  for (const route of requireP99) {
+    const summary = routes.find((r) => r.route === route);
+    if (!summary) failures.push(`${route}: meant to be p99-gated, but it has no points`);
+    else if (!summary.p99Gated) {
+      failures.push(`${route}: meant to be p99-gated, but it has only ${summary.invocations} invocations (< ${P99_MIN_INVOCATIONS})`);
+    }
+  }
 
   for (const p of overBudget) {
     failures.push(

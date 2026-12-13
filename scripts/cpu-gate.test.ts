@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateGate, weightedPercentile, type Point } from "./cpu-gate.ts";
+import { evaluateGate, waitDecision, weightedPercentile, type Point } from "./cpu-gate.ts";
 
 const at = Date.UTC(2026, 11, 13);
 const points = (route: string, cpus: number[], weight = 1): Point[] =>
@@ -51,4 +51,42 @@ describe("cpu gate", () => {
   it("no points fails", () => {
     expect(evaluateGate([], []).failures).toEqual(["no points: is the Tail Worker attached and writing?"]);
   });
+
+  it("a route meant to be p99-gated fails when it is not", () => {
+    const required = ["GET /api/me", "POST /api/auth/sign-out"];
+    // /api/me lost points and fell under 100; sign-out has none at all.
+    const result = evaluateGate(points("GET /api/me", repeat(99, 2)), [], required);
+    expect(result.failures).toEqual([
+      "GET /api/me: meant to be p99-gated, but it has only 99 invocations (< 100)",
+      "POST /api/auth/sign-out: meant to be p99-gated, but it has no points",
+    ]);
+    // Gated as meant: no failure.
+    const ok = evaluateGate([...points("GET /api/me", repeat(110, 2)), ...points("POST /api/auth/sign-out", repeat(110, 2))], [], required);
+    expect(ok.failures).toEqual([]);
+  });
 });
+
+describe("cpu gate wait", () => {
+  it("reaching the expected count is done, before or at the deadline", () => {
+    expect(waitDecision({ represented: 464, points: 464 }, 464, false)).toEqual({ action: "done" });
+    expect(waitDecision({ represented: 500, points: 200 }, 464, true)).toEqual({ action: "done" });
+  });
+
+  it("a shortfall before the deadline keeps waiting", () => {
+    expect(waitDecision({ represented: 100, points: 100 }, 464, false)).toEqual({ action: "wait" });
+  });
+
+  it("a shortfall at the deadline without sampling fails (ingestion lag)", () => {
+    const d = waitDecision({ represented: 460, points: 460 }, 464, true);
+    expect(d.action).toBe("fail");
+    expect(d).toMatchObject({ reason: expect.stringContaining("no sampling observed") });
+  });
+
+  it("a shortfall at the deadline under sampling proceeds within the tolerance only", () => {
+    // 200 points standing for 440 invocations: sampled, 440 >= 0.9 x 464.
+    expect(waitDecision({ represented: 440, points: 200 }, 464, true)).toMatchObject({ action: "proceed" });
+    // Sampled but under 90 %: fails.
+    expect(waitDecision({ represented: 400, points: 150 }, 464, true)).toMatchObject({ action: "fail" });
+  });
+});
+

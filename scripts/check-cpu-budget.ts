@@ -1,32 +1,41 @@
 // The CPU budget gate (Task 1.9), run by CI deploy-staging after scripts/load-staging.ts:
-//   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso> [--min-invocations <n>]
+//   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso> //     [--min-invocations <n>] [--require-p99 <route>,<route>,…]
 // Reads the staging Tail Worker's points (apps/worker/src/tail/trace.ts) through the Analytics Engine SQL API
 // for invocations at or after `--since`, and exits 1 when the rules in cpu-gate.ts fail: any invocation over
 // the 10 ms limit (an `over-budget` point, written separately so that sampling keeps it); a p99 above 7 ms on
 // a route with at least 100 invocations (nearest-rank, weighted by `_sample_interval`); or no points at all.
-// The table it prints says which routes were p99-gated.
+// The table it prints says which routes were p99-gated; `--require-p99` (from load-staging.ts) names routes
+// that must be, so lost points cannot turn a route's p99 rule off.
 //
 // `--since` is compared with each invocation's own time (double3), not the point's write time, so warm-ups
 // sent before it stay out even when their points are written after it. Points take a while to become
 // queryable: with `--min-invocations` (load-staging.ts's count of the Worker and object invocations it
 // caused) the check first waits, up to 5 minutes, until the points represent that many invocations, then
-// 30 s more for stragglers. `sum(_sample_interval)` is an estimate when Analytics Engine samples, so at the
-// deadline 90 % of the count is accepted with a warning.
+// 30 s more for stragglers. At the deadline a shortfall fails, unless Analytics Engine is observed sampling
+// (row count ≠ sum of `_sample_interval`), when 90 % is accepted with a warning (cpu-gate.ts `waitDecision`).
 // The token needs Account Analytics Read. CLOUDFLARE_API_BASE_URL overrides the API base (as for wrangler).
 import { parseArgs } from "node:util";
-import { CPU_LIMIT_MS, evaluateGate, P99_LINE_MS, P99_MIN_INVOCATIONS, type Point } from "./cpu-gate.ts";
+import {
+  CPU_LIMIT_MS,
+  evaluateGate,
+  P99_LINE_MS,
+  P99_MIN_INVOCATIONS,
+  waitDecision,
+  type Point,
+  type Progress,
+} from "./cpu-gate.ts";
 
 const OVER_BUDGET_INDEX = "over-budget";
 const MAX_POINTS = 10_000;
 const POLL_MS = 15_000;
 const WAIT_MAX_MS = 5 * 60_000;
 const SETTLE_MS = 30_000;
-const SAMPLED_SHORTFALL_OK = 0.9;
 
 const { values } = parseArgs({
   options: {
     since: { type: "string" },
     "min-invocations": { type: "string", default: "0" },
+    "require-p99": { type: "string", default: "" },
     dataset: { type: "string", default: "filigree_staging_cpu" },
   },
 });
@@ -42,6 +51,7 @@ if (!Number.isFinite(sinceMs)) {
 }
 const minInvocations = Number(values["min-invocations"]);
 if (!Number.isInteger(minInvocations) || minInvocations < 0) fail("--min-invocations must be a non-negative integer");
+const requireP99 = values["require-p99"]!.split(",").map((r) => r.trim()).filter((r) => r !== "");
 const dataset = values.dataset!;
 if (!/^\w+$/.test(dataset)) fail(`bad dataset name "${dataset}"`);
 const token = process.env.CLOUDFLARE_API_TOKEN;
@@ -67,25 +77,24 @@ async function query<T>(sql: string): Promise<T[]> {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Invocations the points written so far represent (sampled points weighted by `_sample_interval`). */
-async function represented(): Promise<number> {
-  const [row] = await query<{ n: number | string | null }>(
-    `SELECT sum(_sample_interval) AS n FROM ${dataset} WHERE index1 != '${OVER_BUDGET_INDEX}' AND ${window}`,
+/** The points written so far: the invocations they represent (`sum(_sample_interval)`) and their row count. */
+async function progress(): Promise<Progress> {
+  const [row] = await query<{ represented: number | string | null; points: number | string | null }>(
+    `SELECT sum(_sample_interval) AS represented, count() AS points FROM ${dataset} WHERE index1 != '${OVER_BUDGET_INDEX}' AND ${window}`,
   );
-  return Number(row?.n ?? 0);
+  return { represented: Number(row?.represented ?? 0), points: Number(row?.points ?? 0) };
 }
 
 if (minInvocations > 0) {
   const deadline = Date.now() + WAIT_MAX_MS;
   for (;;) {
-    const n = await represented();
-    console.error(`points represent ${n} of ${minInvocations} expected invocations`);
-    if (n >= minInvocations) break;
-    if (Date.now() + POLL_MS > deadline) {
-      if (n < SAMPLED_SHORTFALL_OK * minInvocations) {
-        fail(`gave up waiting: points represent ${n} invocations, expected ${minInvocations}`);
-      }
-      console.error(`warning: ${n} of ${minInvocations} after ${WAIT_MAX_MS / 1000} s; going on (sampled estimate)`);
+    const now = await progress();
+    console.error(`points represent ${now.represented} of ${minInvocations} expected invocations (${now.points} points)`);
+    const decision = waitDecision(now, minInvocations, Date.now() + POLL_MS > deadline);
+    if (decision.action === "done") break;
+    if (decision.action === "fail") fail(decision.reason);
+    if (decision.action === "proceed") {
+      console.error(`warning: ${decision.warning}`);
       break;
     }
     await sleep(POLL_MS);
@@ -112,7 +121,7 @@ const overBudget = await pointsWhere(`index1 = '${OVER_BUDGET_INDEX}'`);
 const points = await pointsWhere(`index1 != '${OVER_BUDGET_INDEX}'`);
 if (points.length >= MAX_POINTS) fail(`${points.length} points since ${values.since}: too many to check; use a later --since`);
 
-const { routes, failures } = evaluateGate(points, overBudget);
+const { routes, failures } = evaluateGate(points, overBudget, requireP99);
 if (routes.length > 0) console.table(routes);
 const gated = routes.filter((r) => r.p99Gated).map((r) => r.route);
 const ungated = routes.filter((r) => !r.p99Gated).map((r) => r.route);
