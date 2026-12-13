@@ -81,8 +81,13 @@ function track(inner: Persistence): Tracked {
       writes.push(p);
       return p;
     },
-    saveOutbox: (pending) => {
-      const p = inner.saveOutbox(pending);
+    putOutbox: (tx) => {
+      const p = inner.putOutbox(tx);
+      outboxWrites.push(p);
+      return p;
+    },
+    deleteOutbox: (txIds) => {
+      const p = inner.deleteOutbox(txIds);
       outboxWrites.push(p);
       return p;
     },
@@ -100,6 +105,13 @@ async function newStore(): Promise<{ store: WorkspaceStore; persistence: Tracked
   const store = new WorkspaceStore(persistence, { userId: ME });
   await store.load();
   return { store, persistence };
+}
+
+async function outboxInDb(): Promise<Transaction[]> {
+  const db = await openDB(`filigree:${workspaceId}`);
+  const outbox = (await db.getAll("outbox")) as Transaction[];
+  db.close();
+  return outbox;
 }
 
 /** Lets the 200 ms debounce fire, then waits for every write the store started. */
@@ -458,5 +470,75 @@ describe("workspace store", () => {
     store.confirm(ack("tx-i1", 11));
 
     expect(store.issues.get("i1")).toMatchObject({ title: "Later", pending: false });
+  });
+
+  it("two stores on the same database keep each other's outbox txs", async () => {
+    // Two tabs of one workspace share its database.
+    const a = await newStore();
+    const b = await newStore();
+    a.store.loadSnapshotPage(fullSnapshot());
+    b.store.loadSnapshotPage(fullSnapshot());
+    const mine = update("i1", { title: "A" }, "tx-a");
+    const theirs = update("i2", { title: "B" }, "tx-b", "p2");
+    const third = update("i1", { title: "C" }, "tx-c");
+
+    a.store.applyLocal(mine);
+    b.store.applyLocal(theirs);
+    a.store.applyLocal(third);
+    await Promise.all([...a.persistence.outboxWrites, ...b.persistence.outboxWrites]);
+    expect(await outboxInDb()).toEqual([mine, theirs, third]);
+
+    a.store.confirm(ack("tx-a", 11));
+    await Promise.all(a.persistence.outboxWrites);
+    expect(await outboxInDb()).toEqual([theirs, third]);
+
+    // A tab opened now adopts every persisted transaction, in order, whichever tab made it.
+    const c = await newStore();
+    expect(c.store.pendingTransactions()).toEqual([theirs, third]);
+
+    b.store.rollback("tx-b");
+    a.store.dropProject(W, "p1");
+    await Promise.all([...a.persistence.outboxWrites, ...b.persistence.outboxWrites]);
+    expect(await outboxInDb()).toEqual([]);
+  });
+
+  it("advanceCursor moves the cursor forward only", async () => {
+    const { store, persistence } = await newStore();
+    expect(() => store.advanceCursor(W, 5)).toThrow(/no cursor/);
+    store.loadSnapshotPage(fullSnapshot());
+    await settle(persistence);
+
+    store.advanceCursor(W, 15);
+    store.advanceCursor(W, 12);
+    expect(store.lastSyncIds).toEqual({ [W]: 15 });
+
+    // Persisted on the same debounce as rows, so never ahead of them.
+    expect((await newStore()).store.lastSyncIds).toEqual({ [W]: 10 });
+    await settle(persistence);
+    expect((await newStore()).store.lastSyncIds).toEqual({ [W]: 15 });
+  });
+
+  it("changes are refused while the object's snapshot is unfinished", async () => {
+    const { store, persistence } = await newStore();
+    store.loadSnapshotPage(
+      page({ object: W, syncId: 10, nextCursor: "c1", entities: [{ entity: "project", rows: [{ ...p1 }] }] }),
+    );
+    const early = [change({ syncId: 11, action: "update", data: { title: "Early" } })];
+
+    // Applying these would set the cursor before the snapshot's last page.
+    expect(() => store.applyChanges(W, early)).toThrow(/snapshot/);
+    expect(() => store.advanceCursor(W, 11)).toThrow(/snapshot/);
+    expect(store.lastSyncIds).toEqual({});
+
+    // Also after a reload that finds the unfinished snapshot.
+    await settle(persistence);
+    const { store: reloaded } = await newStore();
+    expect(() => reloaded.applyChanges(W, early)).toThrow(/snapshot/);
+
+    store.loadSnapshotPage(page({ entities: [{ entity: "issue", rows: [{ ...i1 }] }] }));
+    expect(store.lastSyncIds).toEqual({ [W]: 10 });
+    store.applyChanges(W, [change({ syncId: 11, action: "update", data: { title: "After" } })]);
+    expect(store.issues.get("i1")?.title).toBe("After");
+    expect(store.lastSyncIds).toEqual({ [W]: 11 });
   });
 });

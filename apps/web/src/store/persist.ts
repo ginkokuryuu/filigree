@@ -1,6 +1,7 @@
 // IndexedDB persistence for the workspace store (decision 0001): confirmed entity rows and sync
-// cursors on a 200 ms debounce, the outbox immediately. One database per workspace.
-import type { EntityName, ObjectName, SyncId, Transaction } from "@filigree/sync";
+// cursors on a 200 ms debounce, the outbox immediately. One database per workspace, shared by every
+// tab of it, so the outbox is written one transaction at a time and never cleared and rewritten.
+import type { EntityName, ObjectName, SyncId, Transaction, TxId } from "@filigree/sync";
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 
 export const SAVE_DEBOUNCE_MS = 200;
@@ -27,7 +28,7 @@ export interface StoreState {
   lastSyncIds: Record<ObjectName, SyncId>;
   loadedProjects: Record<ObjectName, string[]>;
   pendingSnapshots: Record<ObjectName, PendingSnapshot>;
-  /** Unacknowledged transactions, oldest first. */
+  /** Unacknowledged transactions of every tab of the workspace, oldest first. */
   outbox: Transaction[];
 }
 
@@ -48,8 +49,10 @@ export interface Persistence {
    * `SAVE_DEBOUNCE_MS` after the first of them. Resolves once that transaction commits.
    */
   save(delta: StoreDelta): Promise<void>;
-  /** Replaces the outbox, at once (no debounce). */
-  saveOutbox(pending: Transaction[]): Promise<void>;
+  /** Appends one transaction to the outbox, at once (no debounce). */
+  putOutbox(tx: Transaction): Promise<void>;
+  /** Removes these transactions from the outbox, at once. IDs not in it are ignored. */
+  deleteOutbox(txIds: TxId[]): Promise<void>;
   close(): void;
 }
 
@@ -59,16 +62,20 @@ const metaKey = (kind: MetaKind, object: ObjectName): string => `${kind}:${objec
 
 interface FiligreeDB extends DBSchema {
   entities: { key: [EntityName, string]; value: StoredEntity };
-  /** Keyed by position, so `getAll` returns the outbox in order. */
-  outbox: { key: number; value: Transaction };
+  /**
+   * Keyed by an auto-increment number, which the database hands out in order across every tab, so
+   * `getAll` returns the outbox in the order it was written. The `id` index finds a transaction.
+   */
+  outbox: { key: number; value: Transaction; indexes: { id: TxId } };
   meta: { key: string; value: unknown };
 }
 
 export async function openPersistence(workspaceId: string): Promise<Persistence> {
+  // Version 1 still: no build has shipped a database with the earlier positional outbox.
   const db = await openDB<FiligreeDB>(`filigree:${workspaceId}`, 1, {
     upgrade(db) {
       db.createObjectStore("entities", { keyPath: ["entity", "id"] });
-      db.createObjectStore("outbox");
+      db.createObjectStore("outbox", { autoIncrement: true }).createIndex("id", "id", { unique: true });
       db.createObjectStore("meta");
     },
   });
@@ -176,10 +183,19 @@ class IdbPersistence implements Persistence {
     }
   }
 
-  async saveOutbox(pending: Transaction[]): Promise<void> {
+  async putOutbox(transaction: Transaction): Promise<void> {
     const tx = this.db.transaction("outbox", "readwrite");
-    const store = tx.objectStore("outbox");
-    await Promise.all([store.clear(), ...pending.map((t, i) => store.put(t, i)), tx.done]);
+    await Promise.all([tx.store.add(transaction), tx.done]);
+  }
+
+  async deleteOutbox(txIds: TxId[]): Promise<void> {
+    const tx = this.db.transaction("outbox", "readwrite");
+    const byId = tx.store.index("id");
+    const deletes = txIds.map(async (id) => {
+      const key = await byId.getKey(id);
+      if (key !== undefined) await tx.store.delete(key);
+    });
+    await Promise.all([...deletes, tx.done]);
   }
 
   close(): void {

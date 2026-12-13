@@ -121,7 +121,9 @@ class Pass {
   readonly lastSyncIds: Record<ObjectName, SyncId | null> = {};
   readonly loadedProjects: Record<ObjectName, string[] | null> = {};
   readonly pendingSnapshots: Record<ObjectName, PendingSnapshot | null> = {};
-  outboxChanged = false;
+  /** Outbox writes, one transaction each (every tab shares the outbox). */
+  readonly outboxPut: Transaction[] = [];
+  readonly outboxDelete: TxId[] = [];
 
   touch(entity: EntityName, id: string): void {
     this.touched[entity].add(id);
@@ -172,6 +174,7 @@ export class WorkspaceStore {
       markProjectsLoaded: action,
       dropProject: action,
       applyChanges: action,
+      advanceCursor: action,
       applyLocal: action,
       confirm: action,
       rollback: action,
@@ -219,6 +222,8 @@ export class WorkspaceStore {
       this.loaded = state.loadedProjects;
       // At most one is stored: page 1 of a snapshot deletes the previous one.
       this.pendingSnapshot = Object.values(state.pendingSnapshots)[0] ?? null;
+      // Every tab's unacknowledged transactions: this tab adopts and resends them all, which is safe
+      // because the object replays a known transaction ID idempotently (its original ack).
       const at = Date.now();
       this.pending = state.outbox.map((tx) => ({ tx, at, ack: null }));
       for (const p of this.pending) pass.touchTx(p);
@@ -294,7 +299,7 @@ export class WorkspaceStore {
     this.pending = this.pending.filter((p) => {
       if (p.tx.projectId !== projectId) return true;
       pass.touchTx(p);
-      if (p.ack === null) pass.outboxChanged = true;
+      if (p.ack === null) pass.outboxDelete.push(p.tx.id);
       return false;
     });
     const loaded = this.loaded[object];
@@ -306,8 +311,12 @@ export class WorkspaceStore {
    * Server changes from `object`, in order. Decision 0004 rule 10: an `update` or `delete` applies
    * only when the change's `projectId` equals the stored row's; an `insert` upserts (and so moves an
    * entity to its new project).
+   *
+   * Throws while `object` has an unfinished snapshot: the cursor must never pass a snapshot that has
+   * not set it yet. The sync client sends `hello` only after the last page, so it never calls this then.
    */
   applyChanges(object: ObjectName, changes: Change[]): void {
+    this.refuseDuringSnapshot(object);
     if (changes.length === 0) return;
     const pass = new Pass();
     let upTo = this.cursors[object] ?? 0;
@@ -326,6 +335,23 @@ export class WorkspaceStore {
     this.finish(pass);
   }
 
+  /**
+   * Moves `lastSyncIds[object]` forward without rows: a catch-up batch with `upTo` whose changes
+   * were all filtered out or buffered, or `caught-up`. Never moves it back. Persisted on the same
+   * debounce as rows, so never ahead of them. Throws while `object` has an unfinished snapshot or no
+   * cursor yet (a cursor without its snapshot would skip the snapshot on the next start).
+   */
+  advanceCursor(object: ObjectName, syncId: SyncId): void {
+    this.refuseDuringSnapshot(object);
+    const current = this.cursors[object];
+    if (current === undefined) throw new Error(`no cursor for ${object}: its snapshot is not loaded`);
+    if (syncId <= current) return;
+    const pass = new Pass();
+    this.setCursor(pass, object, syncId);
+    this.retireApplied(pass);
+    this.finish(pass);
+  }
+
   /** Queues a local transaction, shows its effect at once and writes the outbox without the debounce. */
   applyLocal(tx: Transaction): void {
     if (this.pending.some((p) => p.tx.id === tx.id)) throw new Error(`transaction ${tx.id} is already pending`);
@@ -333,7 +359,7 @@ export class WorkspaceStore {
     const p: PendingTx = { tx, at: Date.now(), ack: null };
     this.pending.push(p);
     pass.touchTx(p);
-    pass.outboxChanged = true;
+    pass.outboxPut.push(tx);
     this.finish(pass);
   }
 
@@ -347,7 +373,7 @@ export class WorkspaceStore {
     const pass = new Pass();
     p.ack = ack;
     pass.touchTx(p);
-    pass.outboxChanged = true;
+    pass.outboxDelete.push(p.tx.id);
     this.retireApplied(pass);
     this.finish(pass);
   }
@@ -359,7 +385,7 @@ export class WorkspaceStore {
     const pass = new Pass();
     const [p] = this.pending.splice(i, 1);
     pass.touchTx(p!);
-    pass.outboxChanged = p!.ack === null;
+    if (p!.ack === null) pass.outboxDelete.push(txId);
     this.finish(pass);
   }
 
@@ -400,6 +426,12 @@ export class WorkspaceStore {
     if (this.pendingSnapshot?.object === object) {
       this.pendingSnapshot = null;
       pass.pendingSnapshots[object] = null;
+    }
+  }
+
+  private refuseDuringSnapshot(object: ObjectName): void {
+    if (this.pendingSnapshot?.object === object) {
+      throw new Error(`${object} has an unfinished snapshot: its changes cannot be applied yet`);
     }
   }
 
@@ -525,7 +557,7 @@ export class WorkspaceStore {
 
   // --- persistence ---
 
-  /** Rebuilds the visible rows, then queues the confirmed rows and cursors (debounced) and the outbox (now). */
+  /** Rebuilds the visible rows, then queues the confirmed rows and cursors (debounced) and writes the outbox (now). */
   private finish(pass: Pass): void {
     this.rebuild(pass.touched);
 
@@ -546,6 +578,7 @@ export class WorkspaceStore {
     if (Object.keys(pass.pendingSnapshots).length > 0) delta.pendingSnapshots = pass.pendingSnapshots;
     if (Object.keys(delta).length > 0) this.persistence.save(delta).catch(reportWriteError);
 
-    if (pass.outboxChanged) this.persistence.saveOutbox(this.pendingTransactions()).catch(reportWriteError);
+    for (const tx of pass.outboxPut) this.persistence.putOutbox(tx).catch(reportWriteError);
+    if (pass.outboxDelete.length > 0) this.persistence.deleteOutbox(pass.outboxDelete).catch(reportWriteError);
   }
 }
