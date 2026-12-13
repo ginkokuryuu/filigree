@@ -34,6 +34,13 @@ export function markRoute(env: TraceEnv, route: string, txId?: string): void {
 export const CPU_LIMIT_MS = 10;
 /** The index of the over-budget points, kept apart so Analytics Engine's sampling leaves them alone. */
 export const OVER_BUDGET_INDEX = "over-budget";
+/** The design line per invocation, in ms (decision 0002: page sizes give p99 ≤ 7). */
+export const P99_LINE_MS = 7;
+/**
+ * The index of the over-line points (`cpuTime > P99_LINE_MS`). Rare by design, so sampling leaves them
+ * alone; the check counts them per route instead of reading a percentile off sampled points.
+ */
+export const OVER_LINE_INDEX = "over-line";
 
 /** The fields of a trace item the tail reads (a subset of `TraceItem`, so tests can build one). */
 export type TraceInput = Pick<TraceItem, "event" | "eventTimestamp" | "logs" | "scriptName" | "outcome" | "cpuTime" | "wallTime">;
@@ -70,8 +77,9 @@ function eventLabel(event: TraceItem["event"]): string {
 /**
  * The Analytics Engine points for one trace item: always one point
  * (`blobs: [route, outcome, txId ?? ""]`, `doubles: [cpuTime, wallTime, eventTimestamp]`,
- * `indexes: [scriptName]`), plus the same point under `indexes: ["over-budget"]` when
- * `cpuTime > CPU_LIMIT_MS`. `eventTimestamp` (ms) lets the check exclude warm-ups by invocation time
+ * `indexes: [scriptName]`), plus the same point under `indexes: ["over-line"]` when
+ * `cpuTime > P99_LINE_MS`, plus under `indexes: ["over-budget"]` when `cpuTime > CPU_LIMIT_MS` (an invocation
+ * over 10 ms writes all three). `eventTimestamp` (ms) lets the check exclude warm-ups by invocation time
  * rather than by the time the point was written; an item without one gets `now` (the tail's own time,
  * shortly after the invocation), so it still falls inside the check's window.
  */
@@ -81,6 +89,7 @@ export function dataPoints(item: TraceInput, now: number = Date.now()): Analytic
   const blobs = [route, item.outcome, mark?.txId ?? ""];
   const doubles = [item.cpuTime, item.wallTime, item.eventTimestamp ?? now];
   const points: AnalyticsEngineDataPoint[] = [{ blobs, doubles, indexes: [item.scriptName ?? ""] }];
+  if (item.cpuTime > P99_LINE_MS) points.push({ blobs, doubles, indexes: [OVER_LINE_INDEX] });
   if (item.cpuTime > CPU_LIMIT_MS) points.push({ blobs, doubles, indexes: [OVER_BUDGET_INDEX] });
   return points;
 }

@@ -114,9 +114,10 @@ describe("route marks", () => {
 describe("tail data points", () => {
   it("one point per invocation, labelled by the route mark", () => {
     const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "ws tx", txId: "tx-1" })}`;
-    const points = dataPoints(item({ logs: [log(["other line"]), log([mark])], cpuTime: 10, wallTime: 40 }));
+    // 7 ms is on the line, not over it: one point only.
+    const points = dataPoints(item({ logs: [log(["other line"]), log([mark])], cpuTime: 7, wallTime: 40 }));
     expect(points).toEqual([
-      { blobs: ["ws tx", "ok", "tx-1"], doubles: [10, 40, 1_700_000_000_000], indexes: ["filigree-staging"] },
+      { blobs: ["ws tx", "ok", "tx-1"], doubles: [7, 40, 1_700_000_000_000], indexes: ["filigree-staging"] },
     ]);
   });
 
@@ -127,13 +128,25 @@ describe("tail data points", () => {
     expect(point!.doubles![2]).toBe(42);
   });
 
-  it("an over-budget invocation also gets a point under its own index", () => {
-    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me" })}`;
-    const points = dataPoints(item({ logs: [log([mark])], cpuTime: 11, outcome: "exceededCpu" }));
-    const blobs = ["GET /api/me", "exceededCpu", ""];
-    const doubles = [11, 12, 1_700_000_000_000];
+  it("an invocation over 7 ms also gets an over-line point", () => {
+    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "object GET /api/w/:workspaceId/snapshot" })}`;
+    const points = dataPoints(item({ logs: [log([mark])], cpuTime: 8 }));
+    const blobs = ["object GET /api/w/:workspaceId/snapshot", "ok", ""];
+    const doubles = [8, 12, 1_700_000_000_000];
     expect(points).toEqual([
       { blobs, doubles, indexes: ["filigree-staging"] },
+      { blobs, doubles, indexes: ["over-line"] },
+    ]);
+  });
+
+  it("an invocation over 10 ms gets over-line and over-budget points", () => {
+    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me" })}`;
+    const points = dataPoints(item({ logs: [log([mark])], cpuTime: 12, outcome: "exceededCpu" }));
+    const blobs = ["GET /api/me", "exceededCpu", ""];
+    const doubles = [12, 12, 1_700_000_000_000];
+    expect(points).toEqual([
+      { blobs, doubles, indexes: ["filigree-staging"] },
+      { blobs, doubles, indexes: ["over-line"] },
       { blobs, doubles, indexes: ["over-budget"] },
     ]);
   });

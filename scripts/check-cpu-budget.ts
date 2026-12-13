@@ -1,11 +1,14 @@
 // The CPU budget gate (Task 1.9), run by CI deploy-staging after scripts/load-staging.ts:
-//   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso> //     [--min-invocations <n>] [--require-p99 <route>,<route>,…]
+//   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso>
+//     [--min-invocations <n>] [--require-p99 <route>,<route>,…]
 // Reads the staging Tail Worker's points (apps/worker/src/tail/trace.ts) through the Analytics Engine SQL API
 // for invocations at or after `--since`, and exits 1 when the rules in cpu-gate.ts fail: any invocation over
-// the 10 ms limit (an `over-budget` point, written separately so that sampling keeps it); a p99 above 7 ms on
-// a route with at least 100 invocations (nearest-rank, weighted by `_sample_interval`); or no points at all.
-// The table it prints says which routes were p99-gated; `--require-p99` (from load-staging.ts) names routes
-// that must be, so lost points cannot turn a route's p99 rule off.
+// the 10 ms limit (an `over-budget` point); on a route with at least 100 invocations, more than 1 % of them
+// over 7 ms (`over-line` points, counted against the sum of the route's `_sample_interval`); or no points at
+// all. Over-budget and over-line points are written under their own indexes so that sampling keeps them; they
+// are never counted as invocations. The table it prints (weighted percentiles, for reading only) says which
+// routes were p99-gated; `--require-p99` (from load-staging.ts) names routes that must be, so lost points
+// cannot turn a route's over-line rule off.
 //
 // `--since` is compared with each invocation's own time (double3), not the point's write time, so warm-ups
 // sent before it stay out even when their points are written after it. Points take a while to become
@@ -26,6 +29,9 @@ import {
 } from "./cpu-gate.ts";
 
 const OVER_BUDGET_INDEX = "over-budget";
+const OVER_LINE_INDEX = "over-line";
+/** The regular, one-per-invocation points: every index but the two counted ones. */
+const REGULAR = `index1 NOT IN ('${OVER_BUDGET_INDEX}', '${OVER_LINE_INDEX}')`;
 const MAX_POINTS = 10_000;
 const POLL_MS = 15_000;
 const WAIT_MAX_MS = 5 * 60_000;
@@ -80,7 +86,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The points written so far: the invocations they represent (`sum(_sample_interval)`) and their row count. */
 async function progress(): Promise<Progress> {
   const [row] = await query<{ represented: number | string | null; points: number | string | null }>(
-    `SELECT sum(_sample_interval) AS represented, count() AS points FROM ${dataset} WHERE index1 != '${OVER_BUDGET_INDEX}' AND ${window}`,
+    `SELECT sum(_sample_interval) AS represented, count() AS points FROM ${dataset} WHERE ${REGULAR} AND ${window}`,
   );
   return { represented: Number(row?.represented ?? 0), points: Number(row?.points ?? 0) };
 }
@@ -118,10 +124,11 @@ const pointsWhere = async (indexTest: string): Promise<Point[]> =>
   (await query<RawPoint>(`SELECT ${columns} FROM ${dataset} WHERE ${indexTest} AND ${window} LIMIT ${MAX_POINTS}`)).map(toPoint);
 
 const overBudget = await pointsWhere(`index1 = '${OVER_BUDGET_INDEX}'`);
-const points = await pointsWhere(`index1 != '${OVER_BUDGET_INDEX}'`);
-if (points.length >= MAX_POINTS) fail(`${points.length} points since ${values.since}: too many to check; use a later --since`);
+const overLine = await pointsWhere(`index1 = '${OVER_LINE_INDEX}'`);
+const points = await pointsWhere(REGULAR);
+if (points.length >= MAX_POINTS || overLine.length >= MAX_POINTS) fail(`${points.length} points since ${values.since}: too many to check; use a later --since`);
 
-const { routes, failures } = evaluateGate(points, overBudget, requireP99);
+const { routes, failures } = evaluateGate({ points, overLine, overBudget }, requireP99);
 if (routes.length > 0) console.table(routes);
 const gated = routes.filter((r) => r.p99Gated).map((r) => r.route);
 const ungated = routes.filter((r) => !r.p99Gated).map((r) => r.route);
@@ -131,5 +138,5 @@ console.log(`10 ms rule only (< ${P99_MIN_INVOCATIONS} invocations): ${ungated.l
 if (failures.length > 0) fail(`CPU budget check failed since ${values.since}:\n  ${failures.join("\n  ")}`);
 console.log(
   `CPU budget check passed: ${points.length} points over ${routes.length} routes since ${values.since}, ` +
-    `none over ${CPU_LIMIT_MS} ms, every p99-gated route at p99 ≤ ${P99_LINE_MS} ms`,
+    `none over ${CPU_LIMIT_MS} ms, at most 1 % over ${P99_LINE_MS} ms on every p99-gated route`,
 );

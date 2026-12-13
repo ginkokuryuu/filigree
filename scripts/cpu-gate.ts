@@ -1,12 +1,17 @@
 // The decision of the CPU budget gate (Task 1.9), separate from the Analytics Engine queries in
 // check-cpu-budget.ts so it can be unit-tested (cpu-gate.test.ts).
 //
-// Rules, for the points of one measured window:
+// Inputs, for one measured window: the regular per-invocation points (sampled by Analytics Engine, each
+// standing for `weight` = `_sample_interval` invocations), and the over-line (> 7 ms) and over-budget (> 10 ms)
+// points, written under their own indexes so that they are rare and not sampled away. Rules:
 //   - any over-budget point (an invocation above the 10 ms limit) fails;
-//   - a route whose points represent at least P99_MIN_INVOCATIONS invocations fails when its p99 is above
-//     7 ms. Below that count a nearest-rank p99 is the route's maximum, which would turn the p99 rule into a
-//     7 ms rule on every invocation (page sizes leave up to 1 % above 7 by design), so such a route is gated
-//     by the 10 ms rule alone;
+//   - a "p99-gated" route, one whose regular points represent at least P99_MIN_INVOCATIONS invocations,
+//     fails when more than 1 % of its invocations are over 7 ms: its over-line points are counted (never as
+//     invocations) against the sum of its regular points' weights. This is p99 ≤ 7 without reading a
+//     percentile off sampled points: one sampled outlier of weight 4 is ~4 % of a 100-invocation route and
+//     would flip a weighted p99 (staging run 49061551237). Below 100 invocations 1 % is under one
+//     invocation, which would make it a 7 ms rule on every invocation (page sizes leave up to 1 % above 7 by
+//     design), so such a route is gated by the 10 ms rule alone;
 //   - no points at all fails (the check must not pass on missing data);
 //   - a route the load meant to p99-gate (`requireP99`) that is missing or under 100 invocations fails, so lost
 //     or late points cannot quietly turn its p99 rule off.
@@ -17,6 +22,8 @@ export const CPU_LIMIT_MS = 10;
 export const P99_LINE_MS = 7;
 /** Invocations a route needs before its p99 is gated: below 100, nearest-rank p99 is the maximum. */
 export const P99_MIN_INVOCATIONS = 100;
+/** Share of a p99-gated route's invocations allowed over `P99_LINE_MS`. */
+export const OVER_LINE_SHARE = 0.01;
 
 /** One Analytics Engine point; `weight` is its `_sample_interval` (how many invocations it stands for). */
 export type Point = { route: string; outcome: string; txId: string; cpu: number; wall: number; at: number; weight: number };
@@ -28,11 +35,16 @@ export type RouteSummary = {
   p50: number;
   p99: number;
   max: number;
-  /** True when the route had enough invocations for its p99 to be gated. */
+  /** Invocations over `P99_LINE_MS` (the route's over-line points). */
+  over7: number;
+  /** True when the route had enough invocations for the over-line rule to apply. */
   p99Gated: boolean;
 };
 
 export type GateResult = { routes: RouteSummary[]; failures: string[] };
+
+/** The window's points: regular (sampled) ones, and the over-line and over-budget ones (counted only). */
+export type GateInput = { points: readonly Point[]; overLine: readonly Point[]; overBudget: readonly Point[] };
 
 /** Share of the expected invocations accepted at the wait deadline, and only when sampling is observed. */
 export const SAMPLED_SHORTFALL_OK = 0.9;
@@ -86,11 +98,14 @@ export function weightedPercentile(points: readonly Point[], q: number): number 
 }
 
 /**
- * Applies the rules above to the window's per-invocation points and its over-budget points. `requireP99`
- * names the routes that must end up p99-gated.
+ * Applies the rules above. `requireP99` names the routes that must end up p99-gated. The weighted
+ * percentiles in the summaries are for the printed table only; no rule reads them.
  */
-export function evaluateGate(points: readonly Point[], overBudget: readonly Point[], requireP99: readonly string[] = []): GateResult {
+export function evaluateGate(input: GateInput, requireP99: readonly string[] = []): GateResult {
+  const { points, overLine, overBudget } = input;
   const failures: string[] = [];
+  const over7 = new Map<string, number>();
+  for (const p of overLine) over7.set(p.route, (over7.get(p.route) ?? 0) + 1);
   if (points.length === 0) failures.push("no points: is the Tail Worker attached and writing?");
 
   const byRoute = new Map<string, Point[]>();
@@ -103,16 +118,21 @@ export function evaluateGate(points: readonly Point[], overBudget: readonly Poin
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([route, ps]): RouteSummary => {
       const invocations = ps.reduce((sum, p) => sum + p.weight, 0);
-      const p99 = weightedPercentile(ps, 0.99);
+      const overLineCount = over7.get(route) ?? 0;
       const p99Gated = invocations >= P99_MIN_INVOCATIONS;
-      if (p99Gated && p99 > P99_LINE_MS) failures.push(`${route}: p99 ${p99} ms is above ${P99_LINE_MS} ms`);
+      if (p99Gated && overLineCount > OVER_LINE_SHARE * invocations) {
+        failures.push(
+          `${route}: ${overLineCount} of ${invocations} invocations over ${P99_LINE_MS} ms, more than ${OVER_LINE_SHARE * 100} % (p99 above ${P99_LINE_MS} ms)`,
+        );
+      }
       return {
         route,
         invocations,
         points: ps.length,
         p50: weightedPercentile(ps, 0.5),
-        p99,
+        p99: weightedPercentile(ps, 0.99),
         max: Math.max(...ps.map((p) => p.cpu)),
+        over7: overLineCount,
         p99Gated,
       };
     });
