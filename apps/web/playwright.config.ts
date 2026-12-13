@@ -15,6 +15,13 @@ const worker = "pnpm --filter @filigree/worker exec wrangler";
 // attachments and avatar uploads on. Migrations are applied under the same --env, to the same local D1.
 const local = "--env local";
 
+/** How many times the perf spec runs: `PERF_REPEAT` (CI sets it to measure the spread), else once. */
+function perfRepeat(): number {
+  const n = Number(process.env.PERF_REPEAT ?? "1");
+  if (!Number.isInteger(n) || n < 1) throw new Error(`PERF_REPEAT must be a whole number from 1, not "${process.env.PERF_REPEAT}"`);
+  return n;
+}
+
 export default defineConfig({
   testDir: "e2e",
   // Loads the perf seed (10,000 issues) once, after the web server is up (Task 2.5).
@@ -26,7 +33,20 @@ export default defineConfig({
   // Chromium only: the session cookie is `__Host-` and so `Secure`, which Chromium accepts on
   // http://localhost and WebKit does not.
   // channel "chromium" needs the full browser: CI must run `playwright install --with-deps chromium`.
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" }, testIgnore: "perf.spec.ts" },
+    // The 16 ms budget (Task 2.8): alone on the machine (after every other spec, one worker), never retried
+    // (a retry would be a second chance at the gate), and run `PERF_REPEAT` times (default 1) to see the spread.
+    {
+      name: "perf",
+      use: { ...devices["Desktop Chrome"], channel: "chromium" },
+      testMatch: "perf.spec.ts",
+      dependencies: ["chromium"],
+      workers: 1,
+      retries: 0,
+      repeatEach: perfRepeat(),
+    },
+  ],
   webServer: {
     command: [
       "pnpm --filter @filigree/web build",

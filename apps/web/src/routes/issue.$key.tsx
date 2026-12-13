@@ -18,6 +18,7 @@ import { registerFocusedIssue, useShortcutLayer } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
+import { markNavStart } from "@/perf/nav-timing";
 import type { IssueView } from "@/store/workspace-store";
 
 /** Applies one patch to the issue as its own transaction. */
@@ -92,6 +93,7 @@ export const IssueDetail = observer(function IssueDetail({ issue, pane = false }
       ? {}
       : {
           back: () => {
+            markNavStart();
             if (router.history.canGoBack()) router.history.back();
             else {
               const project = store.projects.get(issue.projectId);

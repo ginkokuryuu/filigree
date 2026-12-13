@@ -50,7 +50,15 @@ jobs:
       # Playwright's global setup (apps/web/e2e/global-setup.ts) loads the `perf` seed preset into the e2e
       # server first: 10,000 issues in one project, a few labels, no comments or activity (Task 2.5). The list,
       # board and display specs, and Task 2.8's, run on it; `large` (40,000 issues) is never loaded here.
+      # The perf spec (click to new page ≤ 16 ms, Task 2.8) runs last and alone, PERF_REPEAT times: 10 to
+      # record its spread on this machine before it gates merges, then 1.
       - run: pnpm e2e
+        env:
+          PERF_REPEAT: 10
+      - name: Click-to-page timings
+        if: ${{ !cancelled() }}
+        run: |
+          find apps/web/test-results -name nav-timings.json -print0 | sort -z | xargs -0 -r jq -c '{repeat, p95, values}' | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Playwright report
         if: failure()

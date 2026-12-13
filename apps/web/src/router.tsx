@@ -1,11 +1,14 @@
 // The route tree (code-based). Every route component is bundled (no lazy routes), so a click never
-// waits for a chunk, and every workspace route renders from the local store.
-import { createRootRoute, createRoute, createRouter, Outlet, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+// waits for a chunk, and every workspace route renders from the local store. Workspace details (name, slug,
+// role) come from the cached `/api/me` (lib/session.ts) and the store's members: a navigation makes no
+// request. Each page's component is `timed`: its commit ends the click-to-page measure (perf/nav-timing.ts).
+import { createRootRoute, createRoute, createRouter, Outlet, useMatch, useNavigate } from "@tanstack/react-router";
+import { useEffect, type ComponentType } from "react";
 import { WorkspaceLayout } from "@/components/shell/app-shell";
 import { Toaster } from "@/components/ui/sonner";
 import { useMediaQuery, WIDE } from "@/lib/use-media-query";
 import { announceDiscarded, installSessionListener, startSession } from "@/lib/workspace-runtime";
+import { installNavTiming, useNavEnd } from "@/perf/nav-timing";
 import { InboxPage, validateInboxSearch } from "@/routes/inbox";
 import { InvitePage } from "@/routes/invite.$token";
 import { IssuePage } from "@/routes/issue.$key";
@@ -25,6 +28,8 @@ function Root() {
   // After a fresh sign-in: the unsent changes the previous session's end discarded (B-M2). After the
   // toaster below has mounted (a parent's effect runs after its children's).
   useEffect(() => announceDiscarded(), []);
+  // `nav-start` on the pointerdown, or the Enter, of any link.
+  useEffect(() => installNavTiming(), []);
   // Toasts sit bottom-right; on phones, bottom-centre (UI layout spec §6).
   const wide = useMediaQuery(WIDE);
   return (
@@ -35,13 +40,28 @@ function Root() {
   );
 }
 
+/**
+ * A page (a leaf route's component) that ends the click-to-page measure: from its `useLayoutEffect`, on the
+ * commit that first shows it and on each commit that shows it for other params or search (one issue to the
+ * next, the Inbox's pane). Keyed by the route's own match, which changes in the same commit as the page
+ * (the location changes earlier, before the page renders).
+ */
+function timed(Page: ComponentType) {
+  function TimedPage() {
+    useNavEnd(useMatch({ strict: false, select: (m) => `${m.id}?${JSON.stringify(m.search)}` }));
+    return <Page />;
+  }
+  TimedPage.displayName = `Timed(${Page.displayName ?? Page.name})`;
+  return TimedPage;
+}
+
 const rootRoute = createRootRoute({ component: Root });
 
-const signInRoute = createRoute({ getParentRoute: () => rootRoute, path: "/sign-in", component: SignInPage });
+const signInRoute = createRoute({ getParentRoute: () => rootRoute, path: "/sign-in", component: timed(SignInPage) });
 
-const workspacesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: WorkspacesPage });
+const workspacesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: timed(WorkspacesPage) });
 
-const inviteRoute = createRoute({ getParentRoute: () => rootRoute, path: "/invite/$token", component: InvitePage });
+const inviteRoute = createRoute({ getParentRoute: () => rootRoute, path: "/invite/$token", component: timed(InvitePage) });
 
 const workspaceRoute = createRoute({ getParentRoute: () => rootRoute, path: "/w/$slug", component: WorkspaceLayout });
 
@@ -49,31 +69,31 @@ const issuesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/issues",
   validateSearch: validateIssuesSearch,
-  component: IssuesPage,
+  component: timed(IssuesPage),
 });
 
 const myIssuesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/my-issues",
   validateSearch: validateMyIssuesSearch,
-  component: MyIssuesPage,
+  component: timed(MyIssuesPage),
 });
 
 const inboxRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/inbox",
   validateSearch: validateInboxSearch,
-  component: InboxPage,
+  component: timed(InboxPage),
 });
 
-const issueRoute = createRoute({ getParentRoute: () => workspaceRoute, path: "/issue/$key", component: IssuePage });
+const issueRoute = createRoute({ getParentRoute: () => workspaceRoute, path: "/issue/$key", component: timed(IssuePage) });
 
 const settingsRoute = createRoute({ getParentRoute: () => workspaceRoute, path: "/settings", component: SettingsLayout });
-const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/", component: SettingsIndex });
-const settingsProfileRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/profile", component: ProfilePage });
-const settingsMembersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/members", component: MembersPage });
-const settingsProjectsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/projects", component: ProjectsPage });
-const settingsLabelsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/labels", component: LabelsPage });
+const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/", component: timed(SettingsIndex) });
+const settingsProfileRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/profile", component: timed(ProfilePage) });
+const settingsMembersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/members", component: timed(MembersPage) });
+const settingsProjectsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/projects", component: timed(ProjectsPage) });
+const settingsLabelsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/labels", component: timed(LabelsPage) });
 
 const routeTree = rootRoute.addChildren([
   signInRoute,

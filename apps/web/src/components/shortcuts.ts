@@ -20,6 +20,7 @@
 import { observable, runInAction } from "mobx";
 import { useEffect, useRef } from "react";
 import { activeSelection } from "@/lib/selection";
+import { markNavStart } from "@/perf/nav-timing";
 
 export type ShortcutAction =
   | "palette"
@@ -299,6 +300,8 @@ function builtIn(action: ShortcutAction, e: KeyboardEvent, globals: KeymapGlobal
       if (interactive(e.target)) return false;
       const id = selection?.focusedId;
       if (id == null) return false;
+      // The keydown that navigates starts the click-to-page measure (perf/nav-timing.ts).
+      markNavStart();
       globals.openIssue(id);
       return true;
     }

@@ -42,6 +42,7 @@ import { PRIORITY_LABELS, PRIORITY_ORDER } from "@/lib/display";
 import { projectSwatch, swatchColor } from "@/lib/legend";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
+import { markNavStart } from "@/perf/nav-timing";
 import type { IssueView } from "@/store/workspace-store";
 import { ShortcutHelp } from "./shortcut-help";
 import { keysOf, matchBinding, type PickerField, type ShortcutAction } from "./shortcuts";
@@ -253,6 +254,16 @@ const PaletteContent = observer(function PaletteContent({
     onClose();
     to();
   };
+  /**
+   * A row that opens a page: its Enter or click starts the click-to-page measure (perf/nav-timing.ts). The
+   * palette closes once the new page has rendered, in the same frame: closed first, the page behind it was
+   * restyled for nothing (the modal's `aria-hidden` and focus restore landed on the old page), which doubled
+   * the cost of opening an issue from the palette (Task 2.8).
+   */
+  const goTo = (to: () => Promise<void>) => {
+    markNavStart();
+    void to().finally(onClose);
+  };
   const input = useRef<HTMLInputElement>(null);
   const openPage = (next: PalettePage) => {
     setPage(next);
@@ -276,11 +287,11 @@ const PaletteContent = observer(function PaletteContent({
     body = <FieldPage field={page} issue={issue} query={query} onDone={onClose} />;
   } else {
     const issues = searchIssues(store.issues.values(), query);
-    const nav: { value: string; label: string; icon: LucideIcon; run: () => void }[] = [
-      { value: "nav:inbox", label: "Inbox", icon: Inbox, run: () => void navigate({ to: "/w/$slug/inbox", params: { slug: workspace.slug }, search: {} }) },
-      { value: "nav:my-issues", label: "My issues", icon: CircleUserRound, run: () => void navigate({ to: "/w/$slug/my-issues", params: { slug: workspace.slug }, search: {} }) },
-      { value: "nav:issues", label: "All issues", icon: LayoutList, run: () => void navigate({ to: "/w/$slug/issues", params: { slug: workspace.slug }, search: {} }) },
-      { value: "nav:settings", label: "Settings", icon: Settings, run: () => void navigate({ to: "/w/$slug/settings", params: { slug: workspace.slug } }) },
+    const nav: { value: string; label: string; icon: LucideIcon; run: () => Promise<void> }[] = [
+      { value: "nav:inbox", label: "Inbox", icon: Inbox, run: () => navigate({ to: "/w/$slug/inbox", params: { slug: workspace.slug }, search: {} }) },
+      { value: "nav:my-issues", label: "My issues", icon: CircleUserRound, run: () => navigate({ to: "/w/$slug/my-issues", params: { slug: workspace.slug }, search: {} }) },
+      { value: "nav:issues", label: "All issues", icon: LayoutList, run: () => navigate({ to: "/w/$slug/issues", params: { slug: workspace.slug }, search: {} }) },
+      { value: "nav:settings", label: "Settings", icon: Settings, run: () => navigate({ to: "/w/$slug/settings", params: { slug: workspace.slug } }) },
     ];
     const navShown = nav.filter((n) => matchesText(`go to ${n.label}`, query));
     const projects = activeProjects(store).filter((p) => matchesText(`go to ${p.key} ${p.name} project`, query));
@@ -303,7 +314,7 @@ const PaletteContent = observer(function PaletteContent({
               <IssueResult
                 key={i.id}
                 issue={i}
-                onSelect={() => go(() => void navigate({ to: "/w/$slug/issue/$key", params: { slug: workspace.slug, key: issueParam(i) } }))}
+                onSelect={() => goTo(() => navigate({ to: "/w/$slug/issue/$key", params: { slug: workspace.slug, key: issueParam(i) } }))}
               />
             ))}
           </Command.Group>
@@ -311,7 +322,7 @@ const PaletteContent = observer(function PaletteContent({
         {navShown.length + projects.length > 0 && (
           <Command.Group heading="Navigation" className={GROUP}>
             {navShown.map((n) => (
-              <Row key={n.value} value={n.value} icon={n.icon} onSelect={() => go(n.run)}>
+              <Row key={n.value} value={n.value} icon={n.icon} onSelect={() => goTo(n.run)}>
                 {n.label}
               </Row>
             ))}
@@ -319,7 +330,7 @@ const PaletteContent = observer(function PaletteContent({
               <Row
                 key={p.id}
                 value={`project:${p.id}`}
-                onSelect={() => go(() => void navigate({ to: "/w/$slug/issues", params: { slug: workspace.slug }, search: { project: p.key } }))}
+                onSelect={() => goTo(() => navigate({ to: "/w/$slug/issues", params: { slug: workspace.slug }, search: { project: p.key } }))}
               >
                 <span aria-hidden className="mx-[3px] size-2.5 shrink-0 rounded-[1px]" style={{ background: swatchColor(projectSwatch(p)) }} />
                 <span className="w-key-sm shrink-0 key-ref text-xs text-ink-2 group-data-[selected=true]/item:text-ink">{p.key}</span>

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import { cn, formatAge, formatFullDate, formatRelative } from "@/lib/utils";
+import { markNavStart } from "@/perf/nav-timing";
 import { IssueDetail } from "@/routes/issue.$key";
 
 export interface InboxSearch {
@@ -194,6 +195,7 @@ export const InboxPage = observer(function InboxPage() {
     },
     back: () => {
       if (selectedId === undefined) return false;
+      markNavStart();
       void navigate({ to: "/w/$slug/inbox", params: { slug: workspace.slug }, search: {} });
     },
   });
