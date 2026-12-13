@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { evaluateGate, waitDecision, weightedPercentile, type Point } from "./cpu-gate.ts";
+import { evaluateGate, parseRouteCounts, waitDecision, weightedPercentile, type Point } from "./cpu-gate.ts";
 
 const at = Date.UTC(2026, 11, 13);
 const points = (route: string, cpus: number[], weight = 1): Point[] =>
   cpus.map((cpu) => ({ route, outcome: "ok", txId: "", cpu, wall: cpu + 1, at, weight }));
 const repeat = (n: number, cpu: number) => Array.from({ length: n }, () => cpu);
+const counts = (entries: Record<string, number>) => new Map(Object.entries(entries));
 
 describe("cpu gate", () => {
   it("weighted nearest-rank percentile (table only)", () => {
@@ -17,47 +20,68 @@ describe("cpu gate", () => {
     expect(weightedPercentile([...points("r", [1], 200), ...points("r", [9])], 0.99)).toBe(1);
   });
 
-  // The staging run's shape (49061551237): 106 snapshot pages kept as sampled points, one page at 8 ms
-  // kept with weight 4, so the weighted p99 is 8.
-  const ROUTE = "object GET /api/w/:workspaceId/snapshot";
-  const sampled106 = [...points(ROUTE, repeat(25, 2), 4), ...points(ROUTE, [8], 4), ...points(ROUTE, [3, 3])];
+  // The staging run's shape (49064644563): 110 `GET /api/me` sent, sampled ~1 in 5, so the points
+  // estimate 94 invocations (18 x 5 + 4 x 1).
+  const ME = "GET /api/me";
+  const sampledMe94 = [...points(ME, repeat(18, 2), 5), ...points(ME, [3, 3, 3, 3])];
 
-  it("1 invocation over 7 ms in 106 passes, whatever the weighted p99", () => {
-    const result = evaluateGate({ points: sampled106, overLine: points(ROUTE, [8]), overBudget: [] });
+  it("a listed route is p99-gated on its known n, whatever the sampled estimate", () => {
+    const result = evaluateGate({ points: sampledMe94, overLine: [], overBudget: [] }, counts({ [ME]: 110 }));
     expect(result.routes).toEqual([
-      { route: ROUTE, invocations: 106, points: 28, p50: 2, p99: 8, max: 8, over7: 1, p99Gated: true },
+      { route: ME, estimatedInvocations: 94, knownN: 110, points: 22, p50: 2, p99: 3, max: 3, over7: 0, p99Gated: true },
     ]);
     expect(result.failures).toEqual([]);
   });
 
-  it("2 invocations over 7 ms in 106 fail", () => {
-    const result = evaluateGate({ points: sampled106, overLine: points(ROUTE, [8, 9]), overBudget: [] });
-    expect(result.failures).toEqual([`${ROUTE}: 2 of 106 invocations over 7 ms, more than 1 % (p99 above 7 ms)`]);
+  const SNAP = "object GET /api/w/:workspaceId/snapshot";
+  const sampledSnap = [...points(SNAP, repeat(16, 2), 5), ...points(SNAP, [3, 3, 3])];
+
+  it("known n = 105: 1 invocation over 7 ms passes, 2 fail", () => {
+    const n = counts({ [SNAP]: 105 });
+    expect(evaluateGate({ points: sampledSnap, overLine: points(SNAP, [8]), overBudget: [] }, n).failures).toEqual([]);
+    expect(evaluateGate({ points: sampledSnap, overLine: points(SNAP, [8, 9]), overBudget: [] }, n).failures).toEqual([
+      `${SNAP}: 2 of 105 invocations over 7 ms, more than 1 % (p99 above 7 ms)`,
+    ]);
   });
 
-  it("over-line points on a route under 100 invocations do not fail by themselves", () => {
-    const result = evaluateGate({ points: points("ws tx", repeat(50, 2)), overLine: points("ws tx", [8, 9, 9]), overBudget: [] });
-    expect(result.routes[0]).toMatchObject({ invocations: 50, over7: 3, p99Gated: false });
+  it("over-line points are counted by their sample interval", () => {
+    // One over-line row standing for 2 invocations is 2 over 7 ms.
+    const result = evaluateGate({ points: sampledSnap, overLine: points(SNAP, [8], 2), overBudget: [] }, counts({ [SNAP]: 105 }));
+    expect(result.routes[0]).toMatchObject({ over7: 2 });
+    expect(result.failures).toEqual([`${SNAP}: 2 of 105 invocations over 7 ms, more than 1 % (p99 above 7 ms)`]);
+  });
+
+  it("over-line points on an unlisted route do not fail by themselves, whatever its estimate", () => {
+    // 50 invocations, and an unlisted route whose estimate is over 100: neither is p99-gated.
+    const input = {
+      points: [...points("ws tx", repeat(50, 2)), ...points(ME, repeat(24, 2), 5)],
+      overLine: [...points("ws tx", [8, 9, 9]), ...points(ME, [8, 8, 8])],
+      overBudget: [],
+    };
+    const result = evaluateGate(input);
+    expect(result.routes.map((r) => [r.route, r.estimatedInvocations, r.knownN, r.over7, r.p99Gated])).toEqual([
+      [ME, 120, null, 3, false],
+      ["ws tx", 50, null, 3, false],
+    ]);
     expect(result.failures).toEqual([]);
   });
 
-  it("over-line rows are never counted as invocations", () => {
-    const overLine = [...points(ROUTE, [8]), ...points("GET /api/me", [8, 8, 8])];
-    const result = evaluateGate({ points: sampled106, overLine, overBudget: [] });
-    expect(result.routes.map((r) => [r.route, r.invocations, r.points])).toEqual([[ROUTE, 106, 28]]);
-    // Dropping one weight-4 regular point leaves 102 invocations; the 5 over-line rows add none (5 > 1.02: fails).
-    const short = evaluateGate({ points: sampled106.slice(1), overLine: points(ROUTE, repeat(5, 8)), overBudget: [] });
-    expect(short.routes[0]).toMatchObject({ invocations: 102, over7: 5, p99Gated: true });
-    expect(short.failures).toHaveLength(1);
+  it("over-line rows are never counted as invocations or routes", () => {
+    const overLine = [...points(SNAP, [8]), ...points(ME, [8, 8, 8])];
+    const result = evaluateGate({ points: sampledSnap, overLine, overBudget: [] }, counts({ [SNAP]: 105 }));
+    expect(result.routes.map((r) => [r.route, r.estimatedInvocations, r.points])).toEqual([[SNAP, 83, 19]]);
   });
 
-  it("an over-budget point always fails, whatever the route's count", () => {
+  it("an over-budget point always fails, listed route or not", () => {
     const over = { ...points("ws tx", [11])[0]!, outcome: "exceededCpu", txId: "t1" };
     const result = evaluateGate({ points: points("ws tx", repeat(10, 2)), overLine: [over], overBudget: [over] });
     expect(result.routes[0]!.p99Gated).toBe(false);
     expect(result.failures).toEqual([
       "over budget: ws tx 11 ms CPU (limit 10), 12 ms wall, outcome exceededCpu, tx t1, at 2026-12-13T00:00:00.000Z",
     ]);
+    const meOver = { ...points(ME, [12])[0]!, outcome: "ok" };
+    const listed = evaluateGate({ points: sampledMe94, overLine: [meOver], overBudget: [meOver] }, counts({ [ME]: 110 }));
+    expect(listed.failures).toEqual([`over budget: ${ME} 12 ms CPU (limit 10), 13 ms wall, outcome ok, at 2026-12-13T00:00:00.000Z`]);
   });
 
   it("no points fails", () => {
@@ -66,17 +90,42 @@ describe("cpu gate", () => {
     ]);
   });
 
-  it("a route meant to be p99-gated fails when it is not", () => {
-    const required = ["GET /api/me", "POST /api/auth/sign-out"];
-    // /api/me lost points and fell under 100; sign-out has none at all.
-    const result = evaluateGate({ points: points("GET /api/me", repeat(99, 2)), overLine: [], overBudget: [] }, required);
-    expect(result.failures).toEqual([
-      "GET /api/me: meant to be p99-gated, but it has only 99 invocations (< 100)",
-      "POST /api/auth/sign-out: meant to be p99-gated, but it has no points",
-    ]);
-    // Gated as meant: no failure.
-    const both = [...points("GET /api/me", repeat(110, 2)), ...points("POST /api/auth/sign-out", repeat(110, 2))];
-    expect(evaluateGate({ points: both, overLine: [], overBudget: [] }, required).failures).toEqual([]);
+  it("a listed route with no points fails (its label matches no route mark, or its points are lost)", () => {
+    const result = evaluateGate({ points: sampledMe94, overLine: [], overBudget: [] }, counts({ [ME]: 110, "POST /api/auth/sign-out": 111 }));
+    expect(result.failures).toEqual(["POST /api/auth/sign-out: listed with known n = 111, but it has no points"]);
+  });
+});
+
+describe("route counts", () => {
+  it("parses a JSON object of route marks to invocation counts", () => {
+    const text = JSON.stringify({ "GET /api/me": 110, "object GET /api/w/:workspaceId/snapshot": 105 });
+    expect(parseRouteCounts(text)).toEqual(counts({ "GET /api/me": 110, "object GET /api/w/:workspaceId/snapshot": 105 }));
+    expect(parseRouteCounts("{}")).toEqual(new Map());
+  });
+
+  it.each([
+    ["empty", ""],
+    ["not JSON", "GET /api/me=110"],
+    ["an array", "[110]"],
+    ["null", "null"],
+    ["a string count", '{"GET /api/me":"110"}'],
+    ["a fractional count", '{"GET /api/me":110.5}'],
+    ["a count under 100", '{"GET /api/me":99}'],
+    ["an empty route", '{"":110}'],
+  ])("rejects %s", (_, text) => {
+    expect(() => parseRouteCounts(text)).toThrow(/--route-counts/);
+  });
+
+  it("a malformed --route-counts exits with a usage error before any query", () => {
+    const script = fileURLToPath(new URL("./check-cpu-budget.ts", import.meta.url));
+    const run = spawnSync(process.execPath, [script, "--since", "2026-12-13T00:00:00Z", "--route-counts", "GET /api/me=110"], {
+      encoding: "utf8",
+      env: { ...process.env, CLOUDFLARE_API_TOKEN: "t", CLOUDFLARE_ACCOUNT_ID: "a", CLOUDFLARE_API_BASE_URL: "http://127.0.0.1:9" },
+    });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("--route-counts");
+    expect(run.stderr).toContain("Usage: node scripts/check-cpu-budget.ts");
+    expect(run.stdout).not.toContain("passed");
   });
 });
 
@@ -103,4 +152,3 @@ describe("cpu gate wait", () => {
     expect(waitDecision({ represented: 400, points: 150 }, 464, true)).toMatchObject({ action: "fail" });
   });
 });
-

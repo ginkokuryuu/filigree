@@ -1,14 +1,17 @@
-// The CPU budget gate (Task 1.9), run by CI deploy-staging after scripts/load-staging.ts:
-//   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso>
-//     [--min-invocations <n>] [--require-p99 <route>,<route>,…]
+// The CPU budget gate (Task 1.9), run by CI deploy-staging after scripts/load-staging.ts. Usage (one line):
+//
+//   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso> [--min-invocations <n>] [--route-counts '<json>'] [--dataset <name>]
+//
 // Reads the staging Tail Worker's points (apps/worker/src/tail/trace.ts) through the Analytics Engine SQL API
 // for invocations at or after `--since`, and exits 1 when the rules in cpu-gate.ts fail: any invocation over
-// the 10 ms limit (an `over-budget` point); on a route with at least 100 invocations, more than 1 % of them
-// over 7 ms (`over-line` points, counted against the sum of the route's `_sample_interval`); or no points at
-// all. Over-budget and over-line points are written under their own indexes so that sampling keeps them; they
-// are never counted as invocations. The table it prints (weighted percentiles, for reading only) says which
-// routes were p99-gated; `--require-p99` (from load-staging.ts) names routes that must be, so lost points
-// cannot turn a route's over-line rule off.
+// the 10 ms limit (an `over-budget` point); on a route listed in `--route-counts`, more than 1 % of its known
+// invocation count over 7 ms (`over-line` points, each counted by its `_sample_interval`); a listed route with
+// no points; or no points at all. `--route-counts` is load-staging.ts's `routeCounts`, a JSON object from route
+// mark to the exact number of invocations it drove (only routes with at least 100), so whether a route is
+// p99-gated never depends on Analytics Engine's sampled estimate. Over-budget and over-line points are written
+// under their own indexes so that sampling keeps them; they are never counted as invocations. The table it
+// prints shows the sampled estimate of each route's invocations and the weighted percentiles, for reading only.
+// A bad argument exits 2 with the usage.
 //
 // `--since` is compared with each invocation's own time (double3), not the point's write time, so warm-ups
 // sent before it stay out even when their points are written after it. Points take a while to become
@@ -18,15 +21,7 @@
 // (row count ≠ sum of `_sample_interval`), when 90 % is accepted with a warning (cpu-gate.ts `waitDecision`).
 // The token needs Account Analytics Read. CLOUDFLARE_API_BASE_URL overrides the API base (as for wrangler).
 import { parseArgs } from "node:util";
-import {
-  CPU_LIMIT_MS,
-  evaluateGate,
-  P99_LINE_MS,
-  P99_MIN_INVOCATIONS,
-  waitDecision,
-  type Point,
-  type Progress,
-} from "./cpu-gate.ts";
+import { CPU_LIMIT_MS, evaluateGate, P99_LINE_MS, parseRouteCounts, waitDecision, type Point, type Progress } from "./cpu-gate.ts";
 
 const OVER_BUDGET_INDEX = "over-budget";
 const OVER_LINE_INDEX = "over-line";
@@ -36,30 +31,48 @@ const MAX_POINTS = 10_000;
 const POLL_MS = 15_000;
 const WAIT_MAX_MS = 5 * 60_000;
 const SETTLE_MS = 30_000;
-
-const { values } = parseArgs({
-  options: {
-    since: { type: "string" },
-    "min-invocations": { type: "string", default: "0" },
-    "require-p99": { type: "string", default: "" },
-    dataset: { type: "string", default: "filigree_staging_cpu" },
-  },
-});
+const USAGE =
+  "Usage: node scripts/check-cpu-budget.ts --since <iso> [--min-invocations <n>] [--route-counts '<json>'] [--dataset <name>]";
 
 function fail(message: string): never {
   console.error(message);
   process.exit(1);
 }
 
-const sinceMs = values.since === undefined ? NaN : Date.parse(values.since);
-if (!Number.isFinite(sinceMs)) {
-  fail("Usage: node scripts/check-cpu-budget.ts --since <iso> [--min-invocations <n>] [--dataset <name>]");
+/** A bad argument: exits 2 with the usage, never as a pass. */
+function usage(message: string): never {
+  console.error(`${message}\n${USAGE}`);
+  process.exit(2);
 }
+
+let values: { since?: string; "min-invocations"?: string; "route-counts"?: string; dataset?: string };
+try {
+  ({ values } = parseArgs({
+    options: {
+      since: { type: "string" },
+      "min-invocations": { type: "string", default: "0" },
+      "route-counts": { type: "string" },
+      dataset: { type: "string", default: "filigree_staging_cpu" },
+    },
+  }));
+} catch (e) {
+  usage(e instanceof Error ? e.message : String(e));
+}
+
+const sinceMs = values.since === undefined ? NaN : Date.parse(values.since);
+if (!Number.isFinite(sinceMs)) usage("--since must be an ISO timestamp");
 const minInvocations = Number(values["min-invocations"]);
-if (!Number.isInteger(minInvocations) || minInvocations < 0) fail("--min-invocations must be a non-negative integer");
-const requireP99 = values["require-p99"]!.split(",").map((r) => r.trim()).filter((r) => r !== "");
+if (!Number.isInteger(minInvocations) || minInvocations < 0) usage("--min-invocations must be a non-negative integer");
+let routeCounts = new Map<string, number>();
+if (values["route-counts"] !== undefined) {
+  try {
+    routeCounts = parseRouteCounts(values["route-counts"]);
+  } catch (e) {
+    usage(e instanceof Error ? e.message : String(e));
+  }
+}
 const dataset = values.dataset!;
-if (!/^\w+$/.test(dataset)) fail(`bad dataset name "${dataset}"`);
+if (!/^\w+$/.test(dataset)) usage(`bad dataset name "${dataset}"`);
 const token = process.env.CLOUDFLARE_API_TOKEN;
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 if (!token || !account) fail("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set");
@@ -126,14 +139,32 @@ const pointsWhere = async (indexTest: string): Promise<Point[]> =>
 const overBudget = await pointsWhere(`index1 = '${OVER_BUDGET_INDEX}'`);
 const overLine = await pointsWhere(`index1 = '${OVER_LINE_INDEX}'`);
 const points = await pointsWhere(REGULAR);
-if (points.length >= MAX_POINTS || overLine.length >= MAX_POINTS) fail(`${points.length} points since ${values.since}: too many to check; use a later --since`);
+const full = Object.entries({ regular: points, "over-line": overLine, "over-budget": overBudget })
+  .filter(([, ps]) => ps.length >= MAX_POINTS)
+  .map(([kind]) => kind);
+if (full.length > 0) {
+  fail(`${full.join(", ")} points since ${values.since} reached the ${MAX_POINTS} limit: too many to check; use a later --since`);
+}
 
-const { routes, failures } = evaluateGate({ points, overLine, overBudget }, requireP99);
-if (routes.length > 0) console.table(routes);
-const gated = routes.filter((r) => r.p99Gated).map((r) => r.route);
+const { routes, failures } = evaluateGate({ points, overLine, overBudget }, routeCounts);
+if (routes.length > 0) {
+  console.table(
+    routes.map((r) => ({
+      route: r.route,
+      "known n": r.knownN ?? "",
+      "invocations (est.)": r.estimatedInvocations,
+      points: r.points,
+      p50: r.p50,
+      p99: r.p99,
+      max: r.max,
+      over7: r.over7,
+    })),
+  );
+}
+const gated = [...routeCounts].map(([route, n]) => `${route} (n = ${n})`);
 const ungated = routes.filter((r) => !r.p99Gated).map((r) => r.route);
-console.log(`p99-gated (≥ ${P99_MIN_INVOCATIONS} invocations): ${gated.length > 0 ? gated.join(", ") : "none"}`);
-console.log(`10 ms rule only (< ${P99_MIN_INVOCATIONS} invocations): ${ungated.length > 0 ? ungated.join(", ") : "none"}`);
+console.log(`p99-gated (known n from --route-counts): ${gated.length > 0 ? gated.join(", ") : "none"}`);
+console.log(`10 ms rule only (not listed): ${ungated.length > 0 ? ungated.join(", ") : "none"}`);
 
 if (failures.length > 0) fail(`CPU budget check failed since ${values.since}:\n  ${failures.join("\n  ")}`);
 console.log(

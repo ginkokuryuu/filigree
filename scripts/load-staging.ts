@@ -8,18 +8,20 @@
 // 2. Warm-up: one request per measured route, because the first request after a deploy can exceed 10 ms
 //    (decision 0002).
 // 3. Takes the timestamp the check starts from, then the measured load. The routes that write no object
-//    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts), with a margin
-//    against lost or late points:
+//    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts) on the exact counts
+//    this script prints (`routeCounts`, below):
 //    - full snapshot walks until at least 100 pages are measured (5 walks of the 21-page loadtest);
 //    - 110 `GET /api/me` on one session;
 //    - 110 `POST /api/auth/sign-out`, each on its own session (then the main session's own sign-out);
 //    - one sync socket: `hello`, then 50 one-field edits, each awaiting its ack. Edits stay at 50 (decision
 //      0003's rows-written reserve), so `ws tx` is gated by the 10 ms rule only.
 //
-// Prints `{"since":"<iso>","invocations":<n>,"requireP99":[<route>,…]}` on stdout: `since` is the
+// Prints `{"since":"<iso>","invocations":<n>,"routeCounts":{"<route>":<n>,…}}` on stdout: `since` is the
 // timestamp for `check-cpu-budget.ts --since`, `invocations` the Worker plus object invocations the measured
 // load caused (socket close events, whose tracing is not certain, left out) for its `--min-invocations`, and
-// `requireP99` the routes this load gives 100+ invocations, for its `--require-p99`.
+// `routeCounts` the routes the measured load gave 100+ invocations, by route mark, with the exact number it
+// sent, for its `--route-counts` (the check gates those routes' p99 on these counts, not on Analytics
+// Engine's sampled estimate). Both are counted from the requests actually sent, per route mark.
 // Progress goes to stderr.
 //
 // Fails when the walk sees fewer issues than the loadtest preset has: a partially seeded workspace would
@@ -28,19 +30,25 @@
 // Rows written per run: 51 edits (about 7 object rows each); 112 sessions created and signed out in D1.
 import { parseArgs } from "node:util";
 import { PRESETS } from "../tools/seed/src/generate.ts";
+import { P99_MIN_INVOCATIONS } from "./cpu-gate.ts";
 
 const EDITS = 50;
 const ME_REQUESTS = 110;
 const SIGN_OUTS = 110;
 const SNAPSHOT_PAGES_MIN = 100;
 const LOADTEST_ISSUES = PRESETS.loadtest.projects * PRESETS.loadtest.issuesPerProject;
-/** The route marks (apps/worker/src/tail/trace.ts) of the routes this load gives 100+ invocations. */
-const REQUIRE_P99 = [
-  "GET /api/me",
-  "POST /api/auth/sign-out",
-  "GET /api/w/:workspaceId/snapshot",
-  "object GET /api/w/:workspaceId/snapshot",
-];
+/** Route marks (apps/worker/src/tail/trace.ts) of the invocations this load causes. */
+const ROUTE = {
+  devSession: "POST /api/dev/session",
+  me: "GET /api/me",
+  signOut: "POST /api/auth/sign-out",
+  snapshot: "GET /api/w/:workspaceId/snapshot",
+  objectSnapshot: "object GET /api/w/:workspaceId/snapshot",
+  sync: "GET /api/w/:workspaceId/sync",
+  objectSync: "object GET /api/w/:workspaceId/sync",
+  hello: "ws hello",
+  tx: "ws tx",
+} as const;
 const SESSION_COOKIE = "__Host-filigree_session";
 const WAIT_MS = 30_000;
 
@@ -67,18 +75,21 @@ const origin = new URL(values.url).origin;
 const workspaceId = values.workspace;
 const userId = values.user;
 
-/** Worker plus object invocations caused so far (reset after the warm-up). */
-let invocations = 0;
+/** Worker plus object invocations caused so far, by route mark (cleared after the warm-up). */
+const sent = new Map<string, number>();
+const count = (route: string) => sent.set(route, (sent.get(route) ?? 0) + 1);
+const invocations = () => [...sent.values()].reduce((sum, n) => sum + n, 0);
 
-async function call(path: string, init: { method?: string; token?: string; body?: unknown; dev?: boolean } = {}): Promise<Response> {
-  const method = init.method ?? "GET";
+/** One HTTP request to the Worker; `route` is the route mark it gets, and its method is the request's. */
+async function call(route: string, path: string, init: { token?: string; body?: unknown; dev?: boolean } = {}): Promise<Response> {
+  const method = route.slice(0, route.indexOf(" "));
   const headers: Record<string, string> = {};
   // requireSameOrigin refuses any non-GET /api/* request without it.
   if (method !== "GET") headers.origin = origin;
   if (init.token !== undefined) headers.cookie = `${SESSION_COOKIE}=${init.token}`;
   if (init.dev) headers["x-filigree-dev-key"] = devKey!;
   if (init.body !== undefined) headers["content-type"] = "application/json";
-  invocations++;
+  count(route);
   const res = await fetch(`${origin}${path}`, {
     method,
     headers,
@@ -89,7 +100,7 @@ async function call(path: string, init: { method?: string; token?: string; body?
 }
 
 async function devSession(): Promise<string> {
-  const res = await call("/api/dev/session", { method: "POST", body: { userId }, dev: true });
+  const res = await call(ROUTE.devSession, "/api/dev/session", { body: { userId }, dev: true });
   return ((await res.json()) as { cookie: string }).cookie;
 }
 
@@ -112,8 +123,8 @@ async function walkSnapshot(token: string, maxPages = Infinity): Promise<Walk> {
   let pages = 0;
   do {
     const query: string = cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`;
-    const page = (await (await call(`/api/w/${workspaceId}/snapshot${query}`, { token })).json()) as SnapshotPage;
-    invocations++; // the object's invocation behind the Worker's
+    const page = (await (await call(ROUTE.snapshot, `/api/w/${workspaceId}/snapshot${query}`, { token })).json()) as SnapshotPage;
+    count(ROUTE.objectSnapshot); // the object's invocation behind the Worker's
     if (pages === 0) {
       object = page.object ?? "";
       syncId = page.syncId ?? 0;
@@ -134,7 +145,9 @@ type ServerMessage = { t: string; txId?: string; code?: string; message?: string
 async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: string): Promise<void> {
   const url = new URL(`/api/w/${workspaceId}/sync`, origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  invocations += 2; // the Worker's upgrade and the object's
+  // The Worker's upgrade and the object's.
+  count(ROUTE.sync);
+  count(ROUTE.objectSync);
   // Node's WebSocket (undici) takes headers; the upgrade's Origin must equal the Worker's own.
   const ws = new WebSocket(url, { headers: { cookie: `${SESSION_COOKIE}=${token}`, origin } });
   const inbox: ServerMessage[] = [];
@@ -178,14 +191,14 @@ async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: 
   }
 
   ws.send(JSON.stringify({ t: "hello", object: walk.object, lastSyncId: walk.syncId }));
-  invocations++;
+  count(ROUTE.hello);
   // `resnapshot` (the log moved past the catch-up limit) is fine here: transactions need no hello.
   await next((m) => m.t === "caught-up" || m.t === "resnapshot", "caught-up");
   for (const [i, issue] of edits.entries()) {
     const txId = crypto.randomUUID();
     const patch = { title: `Load test ${stamp} edit ${i + 1}` };
     ws.send(JSON.stringify({ t: "tx", tx: { id: txId, projectId: issue.projectId, ops: [{ kind: "issue.update", issueId: issue.id, patch }] } }));
-    invocations++;
+    count(ROUTE.tx);
     const reply = await next((m) => (m.t === "ack" || m.t === "reject") && m.txId === txId, `ack of ${txId}`);
     if (reply.t === "reject") fail(`edit ${i + 1} rejected: ${reply.code} ${reply.message}`);
   }
@@ -200,11 +213,11 @@ const mainToken = await devSession();
 const warmUpSignOut = await devSession();
 const signOutTokens: string[] = [];
 for (let i = 0; i < SIGN_OUTS; i++) signOutTokens.push(await devSession());
-console.error(`setup: ${invocations} sessions`);
+console.error(`setup: ${invocations()} sessions`);
 
 // 2. Warm-up: one request per route (and one socket message of each kind).
-await call("/api/me", { token: mainToken });
-await call("/api/auth/sign-out", { method: "POST", token: warmUpSignOut });
+await call(ROUTE.me, "/api/me", { token: mainToken });
+await call(ROUTE.signOut, "/api/auth/sign-out", { token: warmUpSignOut });
 const first = await walkSnapshot(mainToken, 1);
 const warmUpIssue = first.issues[0];
 if (!warmUpIssue) fail("the workspace's first snapshot page has no issues: was it seeded with --preset loadtest?");
@@ -213,7 +226,7 @@ console.error("warm-up: done");
 
 // 3. Measured load, from here.
 const since = new Date().toISOString();
-invocations = 0;
+sent.clear();
 const walk = await walkSnapshot(mainToken);
 if (walk.issues.length < LOADTEST_ISSUES) {
   fail(`the snapshot has ${walk.issues.length} issues, the loadtest preset ${LOADTEST_ISSUES}: a partial seed? Delete the workspace and let CI seed it again.`);
@@ -225,12 +238,14 @@ while (pages < SNAPSHOT_PAGES_MIN) {
   walks++;
 }
 console.error(`snapshot: ${walks} walks, ${pages} pages, ${walk.issues.length} issues each`);
-for (let i = 0; i < ME_REQUESTS; i++) await call("/api/me", { token: mainToken });
-for (const token of signOutTokens) await call("/api/auth/sign-out", { method: "POST", token });
+for (let i = 0; i < ME_REQUESTS; i++) await call(ROUTE.me, "/api/me", { token: mainToken });
+for (const token of signOutTokens) await call(ROUTE.signOut, "/api/auth/sign-out", { token });
 console.error(`me: ${ME_REQUESTS}, sign-out: ${SIGN_OUTS}`);
 await syncSession(mainToken, walk, walk.issues.slice(0, EDITS), stamp);
 console.error(`edits: ${EDITS}`);
 // Leave no session behind.
-await call("/api/auth/sign-out", { method: "POST", token: mainToken });
+await call(ROUTE.signOut, "/api/auth/sign-out", { token: mainToken });
 
-console.log(JSON.stringify({ since, invocations, requireP99: REQUIRE_P99 }));
+const routeCounts = Object.fromEntries([...sent].filter(([, n]) => n >= P99_MIN_INVOCATIONS));
+console.error(`measured invocations by route: ${JSON.stringify(Object.fromEntries(sent))}`);
+console.log(JSON.stringify({ since, invocations: invocations(), routeCounts }));
