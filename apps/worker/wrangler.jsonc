@@ -30,7 +30,10 @@
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    // Browser navigations (Sec-Fetch-Mode: navigate) would otherwise get index.html from the assets layer
+    // before the Worker runs, breaking OAuth redirects/callbacks. API paths go to the Worker first.
+    "run_worker_first": ["/api/*"]
   },
   "observability": { "enabled": true },
   "preview_urls": false,
