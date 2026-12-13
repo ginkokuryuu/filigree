@@ -4,6 +4,7 @@ import {
   KEEPALIVE_MS,
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
+  LIVENESS_TIMEOUT_MS,
   type Change,
   type ClientMessage,
   type EntityName,
@@ -827,6 +828,155 @@ describe("sync client", () => {
 
     expect(client.status).toBe("live");
     expect(socket().closedWith).toBeNull();
+  });
+
+  describe("losing the network", () => {
+    const setOnLine = (value: boolean) => vi.spyOn(navigator, "onLine", "get").mockReturnValue(value);
+    const fire = (type: "offline" | "online") => window.dispatchEvent(new Event(type));
+
+    it("the offline event drops the connection and waits for online", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+      const first = socket();
+
+      setOnLine(false);
+      fire("offline");
+      expect(client.status).toBe("offline");
+      expect(first.closedWith).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(sockets).toHaveLength(1);
+      expect(client.status).toBe("offline");
+
+      const id = client.mutate([updateOp("i-p1", "Edited offline")]);
+      setOnLine(true);
+      fire("online");
+      expect(sockets).toHaveLength(2); // at once, not after the backoff
+      await goLive(socket(), 10);
+      expect(client.status).toBe("live");
+      expect(socket().txIds()).toEqual([id]);
+    });
+
+    it("the online event connects now instead of waiting for the backoff", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+      socket().serverClose(1006);
+      expect(client.status).toBe("offline");
+      expect(sockets).toHaveLength(1);
+
+      fire("online");
+      expect(sockets).toHaveLength(2);
+      // The timer it replaced does not open a third socket.
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it("the online event does nothing while a connection is open", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+
+      fire("online");
+
+      expect(sockets).toHaveLength(1);
+      expect(client.status).toBe("live");
+    });
+
+    it("a tx with no reply for LIVENESS_TIMEOUT_MS shows offline and reconnects", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+
+      client.mutate([updateOp("i-p1", "Into the void")]);
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1);
+      expect(client.status).toBe("live");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.status).toBe("offline");
+      expect(socket().closedWith).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it("a reply before the deadline keeps the connection", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+
+      const id = client.mutate([updateOp("i-p1", "Answered")]);
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1000);
+      socket().receive({ t: "ack", txId: id, syncId: 11 });
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS * 2);
+
+      expect(client.status).toBe("live");
+      expect(sockets).toHaveLength(1);
+    });
+
+    it("the resend after caught-up is under the deadline too", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+      client.mutate([updateOp("i-p1", "Pending")]);
+      socket().serverClose(1006);
+      await vi.advanceTimersByTimeAsync(250);
+      await goLive(socket(), 10);
+      expect(socket().txIds()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS);
+
+      expect(client.status).toBe("offline");
+      expect(sockets).toHaveLength(2);
+    });
+
+    it("a keep-alive ping with no pong restarts the connection", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+
+      await vi.advanceTimersByTimeAsync(KEEPALIVE_MS);
+      expect(client.status).toBe("live");
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS);
+
+      expect(client.status).toBe("offline");
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it("a keep-alive ping with a pong keeps the connection", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+
+      await vi.advanceTimersByTimeAsync(KEEPALIVE_MS);
+      socket().receive(KEEPALIVE_PONG);
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS * 2);
+
+      expect(client.status).toBe("live");
+      expect(sockets).toHaveLength(1);
+    });
+
+    it("stop removes the listeners", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+
+      client.stop();
+      fire("online");
+      fire("offline");
+      fire("online");
+
+      expect(sockets).toHaveLength(1);
+      expect(client.status).toBe("offline");
+    });
   });
 
   it("a failed snapshot page is retried from its cursor", async () => {

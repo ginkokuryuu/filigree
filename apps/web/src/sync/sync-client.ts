@@ -7,6 +7,7 @@ import {
   KEEPALIVE_MS,
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
+  LIVENESS_TIMEOUT_MS,
   OP_SCOPE,
   TX_MAX_BYTES,
   parseServerMessage,
@@ -155,6 +156,8 @@ export class SyncClient {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  /** Armed when a frame that expects an answer is sent; any received frame clears it (see `armLiveness`). */
+  private livenessTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly backfills = new Set<Backfill>();
   /**
    * Per project, the syncId its finished backfill's pages reflect. A change for it at or below that
@@ -203,11 +206,15 @@ export class SyncClient {
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
+    globalThis.addEventListener?.("offline", this.onBrowserOffline);
+    globalThis.addEventListener?.("online", this.onBrowserOnline);
     await this.connect();
   }
 
   stop(): void {
     this.running = false;
+    globalThis.removeEventListener?.("offline", this.onBrowserOffline);
+    globalThis.removeEventListener?.("online", this.onBrowserOnline);
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.teardown();
@@ -229,7 +236,10 @@ export class SyncClient {
     const bytes = utf8.encode(frame).byteLength;
     if (bytes > TX_MAX_BYTES) throw new Error(`transaction frame is ${bytes} bytes, over the ${TX_MAX_BYTES}-byte cap`);
     this.store.applyLocal(tx);
-    if (this.currentStatus === "live" && this.hosts(tx)) this.sendRaw(frame);
+    if (this.currentStatus === "live" && this.hosts(tx)) {
+      this.sendRaw(frame);
+      this.armLiveness();
+    }
     return tx.id;
   }
 
@@ -341,7 +351,10 @@ export class SyncClient {
     this.setStatus("syncing");
     this.send({ t: "hello", object: this.object, lastSyncId });
     // Answered by the object's auto-response without waking it (1.7).
-    this.keepaliveTimer = setInterval(() => this.sendRaw(KEEPALIVE_PING), KEEPALIVE_MS);
+    this.keepaliveTimer = setInterval(() => {
+      this.sendRaw(KEEPALIVE_PING);
+      this.armLiveness();
+    }, KEEPALIVE_MS);
   }
 
   private closed(code: number): void {
@@ -371,10 +384,45 @@ export class SyncClient {
     if (!this.running) return;
     this.setStatus("offline");
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    // Without a network a retry only fails; the `online` event connects.
+    if (globalThis.navigator?.onLine === false) return;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       void this.connect();
     }, backoffDelay(this.reconnectAttempt++));
+  }
+
+  /** The browser lost its network: a socket on a dead link would stay open, and `live`, for minutes. */
+  private readonly onBrowserOffline = (): void => {
+    if (this.running) this.restart();
+  };
+
+  /** The network is back (or the browser guessed so): connect now unless a connection is already open or loading. */
+  private readonly onBrowserOnline = (): void => {
+    // `offline` while running means waiting to reconnect; any other status is a connection open or loading.
+    if (!this.running || this.currentStatus !== "offline") return;
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.reconnectAttempt = 0;
+    void this.connect();
+  };
+
+  /**
+   * After a frame that expects an answer (the keep-alive ping, a `tx`): if nothing at all comes back
+   * within `LIVENESS_TIMEOUT_MS` the link is dead, so reconnect as after a close. One deadline at a time.
+   */
+  private armLiveness(): void {
+    if (this.livenessTimer !== null) return;
+    this.livenessTimer = setTimeout(() => {
+      this.livenessTimer = null;
+      this.restart();
+    }, LIVENESS_TIMEOUT_MS);
+  }
+
+  private clearLiveness(): void {
+    if (this.livenessTimer !== null) clearTimeout(this.livenessTimer);
+    this.livenessTimer = null;
   }
 
   /** Ends the current connection: its socket, keep-alive, snapshot requests, backfills and resend timers. */
@@ -393,6 +441,7 @@ export class SyncClient {
     }
     if (this.keepaliveTimer !== null) clearInterval(this.keepaliveTimer);
     this.keepaliveTimer = null;
+    this.clearLiveness();
     // An aborted backfill leaves `loadedProjects` alone, so the next `visibility` restarts it.
     for (const b of this.backfills) b.abort.abort();
     this.backfills.clear();
@@ -405,6 +454,7 @@ export class SyncClient {
   // --- messages ---
 
   private received(data: unknown): void {
+    this.clearLiveness(); // any frame shows the link is alive
     // The auto-response is not a protocol message; `parseServerMessage` would throw on it.
     if (data === KEEPALIVE_PONG) return;
     let msg: ServerMessage;
@@ -498,7 +548,11 @@ export class SyncClient {
     if (this.ws !== ws || ws === null) return; // the socket went meanwhile; teardown reset `reconciling`
     this.reconciling = false;
     this.setStatus("live");
-    for (const tx of this.store.pendingTransactions()) if (this.hosts(tx)) this.send({ t: "tx", tx });
+    for (const tx of this.store.pendingTransactions()) {
+      if (!this.hosts(tx)) continue;
+      this.send({ t: "tx", tx });
+      this.armLiveness();
+    }
   }
 
   private onAck(ack: AckMessage): void {
@@ -522,7 +576,10 @@ export class SyncClient {
       retry.timer = null;
       const tx = this.store.pendingTransactions().find((t) => t.id === txId);
       // Not live: the resend after the next `caught-up` sends it.
-      if (tx !== undefined && this.currentStatus === "live") this.send({ t: "tx", tx });
+      if (tx !== undefined && this.currentStatus === "live") {
+        this.send({ t: "tx", tx });
+        this.armLiveness();
+      }
     }, backoffDelay(retry.attempt++));
     this.retries.set(txId, retry);
   }

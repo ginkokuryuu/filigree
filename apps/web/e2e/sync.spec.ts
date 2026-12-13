@@ -91,6 +91,27 @@ test("edit made offline is sent once on reconnect", async ({ team, request }) =>
   expect(await updates()).toHaveLength(1);
 });
 
+test("browser offline shows Offline", async ({ team }) => {
+  const { a, b } = team;
+  await Promise.all([openLive(a.page, team.issuesUrl), openLive(b.page, team.issuesUrl)]);
+  const title = `Browser offline ${randomUUID().slice(0, 6)}`;
+  await createIssue(a.page, title);
+  await expect(issueRow(b.page, title)).toBeVisible();
+  await issueRow(b.page, title).click();
+  await expect(issueTitle(b.page)).toHaveText(title);
+
+  await recordStatus(b.page);
+  // The socket itself stays open in Chromium; the app reacts to the `offline` event.
+  await b.context.setOffline(true);
+  await expect(syncStatus(b.page)).toHaveAttribute("data-status", "offline", { timeout: 2000 });
+  await renameOpenIssue(b.page, `${title}, edited offline`);
+  await expect(issueTitle(b.page)).toHaveText(`${title}, edited offline`);
+
+  await b.context.setOffline(false);
+  await expectReconnected(b.page);
+  await expect(issueRow(a.page, `${title}, edited offline`)).toBeVisible({ timeout: 3000 });
+});
+
 test("added to a private project, B sees its existing issues without reload", async ({ team, request }) => {
   const { b } = team;
   const projectId = randomUUID();

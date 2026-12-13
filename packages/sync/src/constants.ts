@@ -18,3 +18,9 @@ export const KEEPALIVE_PING = "ping";
 export const KEEPALIVE_PONG = "pong";
 /** Provisional interval. Task 1.9 Step 4 measures the real one. */
 export const KEEPALIVE_MS = 60_000;
+/**
+ * How long the client waits for an answer to a keep-alive ping or a `tx` before it treats the link as
+ * dead and reconnects. A socket on a dropped network stays open in the browser for minutes, so without
+ * this deadline the status would stay `live` while edits buffer.
+ */
+export const LIVENESS_TIMEOUT_MS = 10_000;

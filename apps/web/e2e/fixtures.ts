@@ -238,8 +238,9 @@ function escape(s: string): string {
 
 // --- dropping a socket ---
 //
-// `context.setOffline(true)` does not close an open WebSocket in Chromium (the app stayed `Live`), so
-// the sync socket is dropped through its Playwright route instead.
+// `context.setOffline(true)` does not close an open WebSocket in Chromium, so the app's own `offline`
+// event handler is what shows `Offline` there (test "browser offline shows Offline"). Tests that need a
+// dead socket with the browser still online drop it through its Playwright route instead.
 
 /**
  * Closes the person's sync socket and refuses new ones until `restoreSocket`, so the app shows
