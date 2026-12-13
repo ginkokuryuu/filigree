@@ -1,4 +1,5 @@
 import { defaultProjectColor, isValidProjectKey, type Member, type Project, type Role } from "@filigree/domain";
+import { creatorStillInvites, revokeInvitesBy } from "../db/invites";
 import { describeZodError, transaction, type Actor, type RejectCode, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
@@ -16,8 +17,8 @@ export type InitOptions = {
   firstProject: { key: string; name: string };
 };
 
-/** A member an invite adds (`addMember`): the user's profile from D1 and the invite's role. */
-export type NewMember = { userId: string; name: string; image: string | null; role: Exclude<Role, "owner"> };
+/** A member an invite adds (`addMember`): the user's profile from D1, the invite's role and its creator. */
+export type NewMember = { userId: string; name: string; image: string | null; role: Exclude<Role, "owner">; invitedBy: string };
 
 /** One `sync_log` row as `GET /api/dev/sync-log` returns it. */
 export type DevSyncLogChange = { syncId: number; txId: string; entity: string; entityId: string; action: string };
@@ -42,7 +43,7 @@ export class WorkspaceObject extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage, WORKSPACE_MIGRATIONS);
     });
-    this.hub = new Hub(ctx, env);
+    this.hub = new Hub(ctx, env, (userIds) => this.revokeInvitesOf(userIds));
   }
 
   /**
@@ -157,9 +158,11 @@ export class WorkspaceObject extends DurableObject<Env> {
    * An invite accept (`POST /api/invites/:token/accept`): adds the user as a member with the invite's
    * role, logs the insert (so other clients see them) and refreshes their visibility. Not a client op:
    * the user is not a member yet, and apply rejects non-members. Idempotent: an existing member is left
-   * as they are (`added: false`; an invite never changes a role).
+   * as they are (`added: false`; an invite never changes a role). `refused` when the invite's creator is
+   * no longer an owner or admin, or now holds less than the role the link grants (`creatorStillInvites`):
+   * a link outlives neither its creator's membership nor their right to invite.
    */
-  async addMember(m: NewMember): Promise<{ added: boolean }> {
+  async addMember(m: NewMember): Promise<{ added: boolean; refused: boolean }> {
     markRoute(this.env, "rpc addMember", isolateStart.next());
     this.requireInitialized();
     const storage = this.ctx.storage;
@@ -167,13 +170,16 @@ export class WorkspaceObject extends DurableObject<Env> {
     const change = storage.transactionSync(() => {
       const db = new CountingSql(storage.sql);
       if (db.first("SELECT 1 AS x FROM members WHERE user_id = ?", m.userId)) return null;
+      const creator = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", m.invitedBy);
+      if (!creatorStillInvites(creator?.role ?? null, m.role)) return "refused" as const;
       const member: Member = { userId: m.userId, role: m.role, name: m.name, image: m.image, joinedAt: now };
       upsertMember(storage.sql, member);
       return logInsert(db, `invite:${crypto.randomUUID()}`, { userId: m.userId, via: null }, "member", member, now);
     });
-    if (change === null) return { added: false };
+    if (change === null) return { added: false, refused: false };
+    if (change === "refused") return { added: false, refused: true };
     this.hub.publish([change], [{ table: "members", userId: m.userId }]);
-    return { added: true };
+    return { added: true, refused: false };
   }
 
   /** The dry run before a member removal (`DELETE /api/w/:id/members/:userId`): `member.remove`'s checks, no write. */
@@ -226,6 +232,26 @@ export class WorkspaceObject extends DurableObject<Env> {
       .slice(0, DEV_SYNC_LOG_MAX)
       .map((r) => ({ syncId: r.sync_id, txId: r.tx_id, entity: r.entity, entityId: r.entity_id, action: r.action }));
     return { changes, truncated: rows.length > DEV_SYNC_LOG_MAX };
+  }
+
+  /**
+   * Revokes the invite links of members who just lost the right to invite (a `member.setRole`
+   * demotion), in D1 after the commit. A failure is logged: accept still refuses such a link, because
+   * `addMember` checks its creator's current role.
+   */
+  private revokeInvitesOf(userIds: string[]): void {
+    const workspaceId = this.ctx.storage.sql
+      .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'workspace_id'")
+      .toArray()[0]?.value;
+    if (workspaceId === undefined) return;
+    const db = this.env.DB;
+    const now = Date.now();
+    this.ctx.waitUntil(
+      db.batch(userIds.map((userId) => revokeInvitesBy(db, workspaceId, userId, now))).then(
+        () => undefined,
+        (e: unknown) => console.error("filigree: revoking a demoted member's invites failed", e),
+      ),
+    );
   }
 
   private requireInitialized(): void {

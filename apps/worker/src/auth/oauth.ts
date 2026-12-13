@@ -15,7 +15,7 @@ import {
   type Provider,
 } from "./providers";
 import { forEachHost } from "../workspace/cross-project";
-import { inviteStatus, type InviteState } from "../routes/invites";
+import { inviteStateColumns, inviteStatus, type InviteState } from "../db/invites";
 import { clearSessionCookie, createSession, deleteSession, sessionToken, setSessionCookie, sha256, TOKEN_SHAPE } from "./session";
 
 export type { Provider } from "./providers";
@@ -142,7 +142,7 @@ function clearStateCookie(c: C): void {
 }
 
 /** The invite lookup, run in the same `DB.batch` as `LOOKUP_SQL` when the sign-in carries an invite token. */
-const INVITE_SQL = "SELECT id, expires_at, used_count, max_uses, signups FROM invites WHERE token_hash = ?";
+const INVITE_SQL = `SELECT id, ${inviteStateColumns()} FROM invites WHERE token_hash = ?`;
 
 /** The CHECK on `invites` a bypass sign-up fails when another took the last slot first (db/schema.ts). */
 const SIGNUPS_CHECK = /CHECK constraint failed: invites_signups_max\b/;

@@ -1,10 +1,10 @@
-// `/w/:slug/settings/members` (owners and admins): an invite link with a role and a use limit, then the
-// member list with each member's role and a remove action. Role changes are workspace transactions
+// `/w/:slug/settings/members` (owners and admins): an invite link with a role and a use limit, the open
+// links with a revoke action, then the member list with each member's role and a remove action. Role changes are workspace transactions
 // (`member.setRole`); a removal goes through `DELETE /api/w/:id/members/:userId`, never the socket.
 import { can, type Member, type Role } from "@filigree/domain";
 import { Check, ChevronDown, Copy, UserMinus } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Field } from "@/components/shell/project-dialog";
@@ -19,18 +19,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { ROLE_NAME, withArticle } from "@/lib/roles";
+import { formatFullDate, formatShortDate } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { ManagersOnly, SettingsSection } from "./settings";
 
-export const ROLE_NAME: Record<Role, string> = { owner: "Owner", admin: "Admin", member: "Member", viewer: "Viewer" };
 const ROLE_HINT: Record<Role, string> = {
   owner: "Everything, including making and removing owners.",
   admin: "Manages members, projects and labels.",
   member: "Creates and edits issues and comments.",
   viewer: "Reads issues and comments.",
 };
-/** `an admin`, `a member`. */
-export const withArticle = (role: Role): string => `${role === "owner" || role === "admin" ? "an" : "a"} ${ROLE_NAME[role].toLowerCase()}`;
 const ROLE_ORDER: Role[] = ["owner", "admin", "member", "viewer"];
 const INVITE_ROLES: Exclude<Role, "owner">[] = ["member", "admin", "viewer"];
 
@@ -50,6 +49,18 @@ export const MembersPage = observer(function MembersPage() {
   );
 });
 
+/** An open invite link as `GET /api/w/:id/invites` lists it. */
+interface InviteLink {
+  id: string;
+  role: Exclude<Role, "owner">;
+  createdById: string;
+  createdByName: string | null;
+  createdAt: number;
+  expiresAt: number;
+  usedCount: number;
+  maxUses: number | null;
+}
+
 function InviteSection() {
   const { workspace } = useWorkspace();
   const heading = useId();
@@ -57,8 +68,34 @@ function InviteSection() {
   const [maxUses, setMaxUses] = useState("");
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  const [link, setLink] = useState<string | null>(null);
+  const [link, setLink] = useState<{ url: string; role: Exclude<Role, "owner"> } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [links, setLinks] = useState<InviteLink[] | "error" | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/w/${encodeURIComponent(workspace.id)}/invites`);
+      setLinks(res.ok ? ((await res.json()) as { invites: InviteLink[] }).invites : "error");
+    } catch {
+      setLinks("error");
+    }
+  }, [workspace.id]);
+  useEffect(() => void reload(), [reload]);
+
+  const revoke = async (invite: InviteLink) => {
+    try {
+      const res = await fetch(`/api/w/${encodeURIComponent(workspace.id)}/invites/${encodeURIComponent(invite.id)}`, { method: "DELETE" });
+      if (!res.ok && res.status !== 404) {
+        toast.error("The link couldn't be revoked. Try again in a moment.");
+        return;
+      }
+      toast(`Revoked the ${ROLE_NAME[invite.role].toLowerCase()} link. It no longer lets anyone join.`);
+    } catch {
+      toast.error("Filigree can't reach the server. Check your connection and try again.");
+      return;
+    }
+    void reload();
+  };
 
   const create = async (e: FormEvent) => {
     e.preventDefault();
@@ -80,8 +117,9 @@ function InviteSection() {
         toast.error(res.status === 403 ? "Only owners and admins create invite links" : "The invite link couldn't be created");
         return;
       }
-      setLink(((await res.json()) as { url: string }).url);
+      setLink({ url: ((await res.json()) as { url: string }).url, role });
       setCopied(false);
+      void reload();
     } catch {
       toast.error("Filigree can't reach the server. Check your connection and try again.");
     } finally {
@@ -92,7 +130,7 @@ function InviteSection() {
   const copy = async () => {
     if (link === null) return;
     try {
-      await navigator.clipboard.writeText(link);
+      await navigator.clipboard.writeText(link.url);
       setCopied(true);
     } catch {
       toast.error("The link couldn't be copied. Select it and copy it by hand.");
@@ -156,7 +194,7 @@ function InviteSection() {
             <Input
               id={`${heading}-link`}
               readOnly
-              value={link}
+              value={link.url}
               onFocus={(e) => e.currentTarget.select()}
               className="min-w-0 flex-1 text-ink-2"
             />
@@ -166,10 +204,45 @@ function InviteSection() {
             </Button>
           </div>
           <p className="text-xs text-ink-2" aria-live="polite">
-            {copied ? "Copied. Send it to the people you're inviting." : `People who open it join as ${withArticle(role)}.`}
+            {copied ? "Copied. Send it to the people you're inviting." : `People who open it join as ${withArticle(link.role)}.`}
           </p>
         </div>
       )}
+      <div className="flex flex-col gap-1.5">
+        <h3 id={`${heading}-open`} className="text-sm font-semibold">
+          Open links
+        </h3>
+        {links === "error" ? (
+          <p className="text-sm text-ink-2">The open links couldn't load. Reload the page to try again.</p>
+        ) : links === null ? (
+          <div aria-busy className="h-10" />
+        ) : links.length === 0 ? (
+          <p className="text-sm text-ink-2">No open links. A link closes when it is revoked, used up or 7 days old.</p>
+        ) : (
+          <ul aria-labelledby={`${heading}-open`} className="flex flex-col border-y">
+            {links.map((l) => (
+              <li key={l.id} className="flex min-h-12 items-center gap-3 border-b py-1.5 last:border-b-0">
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-sm font-semibold">
+                    {ROLE_NAME[l.role]}
+                    <span className="font-normal text-ink-2 tabular-nums">
+                      {" "}
+                      · {l.maxUses === null ? `${l.usedCount} used` : `${l.usedCount} of ${l.maxUses} used`}
+                    </span>
+                  </span>
+                  <span className="truncate text-xs text-ink-2">
+                    {l.createdByName === null ? "" : `By ${l.createdByName} · `}
+                    <span title={formatFullDate(l.expiresAt)}>expires {formatShortDate(l.expiresAt)}</span>
+                  </span>
+                </span>
+                <Button variant="ghost" size="sm" onClick={() => void revoke(l)} aria-label={`Revoke the ${ROLE_NAME[l.role].toLowerCase()} link made ${formatShortDate(l.createdAt)}`}>
+                  Revoke
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </SettingsSection>
   );
 }
@@ -291,7 +364,7 @@ function RemoveDialog({ member, onDone }: { member: Member; onDone: () => void }
   return (
     <DialogContent className="gap-0 p-0 sm:max-w-md">
       <div className="flex flex-col gap-2 px-5 pt-5 pb-4">
-        <DialogTitle className="caps">Remove member</DialogTitle>
+        <DialogTitle className="text-lg font-bold">Remove member</DialogTitle>
         <DialogDescription className="text-sm text-ink">
           Remove {member.name} from {workspace.name}? They lose access at once, including to private projects. Their issues
           and comments stay.

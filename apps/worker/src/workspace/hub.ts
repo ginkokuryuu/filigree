@@ -75,10 +75,14 @@ const byteLength = (s: string): number => encoder.encode(s).byteLength;
 const ENVELOPE_MAX_BYTES = byteLength(`{"t":"changes","changes":[],"more":false,"upTo":${Number.MAX_SAFE_INTEGER}}`);
 
 export class Hub {
-  /** `traceEnv`: the object's env, read for `TRACE_ROUTES` (tail/trace.ts). */
+  /**
+   * `traceEnv`: the object's env, read for `TRACE_ROUTES` (tail/trace.ts). `onInvitersDemoted`: called
+   * after a commit that took members' right to invite away (`ApplyResult.invitersDemoted`).
+   */
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly traceEnv: TraceEnv,
+    private readonly onInvitersDemoted: (userIds: string[]) => void = () => {},
   ) {
     // Keep-alives are answered without waking the object (1.11 sends them).
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE_PING, KEEPALIVE_PONG));
@@ -199,7 +203,10 @@ export class Hub {
       console.error("filigree: applying a transaction failed", tx.id, e);
       return { ok: false, code: "internal", message: "internal error" };
     }
-    if (result.ok) this.publish(result.changes, mirrored);
+    if (result.ok) {
+      this.publish(result.changes, mirrored);
+      if (result.invitersDemoted.length > 0) this.onInvitersDemoted(result.invitersDemoted);
+    }
     return result;
   }
 

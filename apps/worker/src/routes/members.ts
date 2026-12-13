@@ -5,6 +5,7 @@ import type { RejectCode } from "@filigree/sync";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { requireSession, type SessionVariables } from "../auth/session";
+import { revokeInvitesBy } from "../db/invites";
 import type { Env } from "../env";
 import { workspaceStub } from "../workspace/cross-project";
 import { requireWorkspaceMembership } from "./sync";
@@ -28,8 +29,11 @@ const refuse = (c: Context<MemberRoute>, code: RejectCode, message: string) => c
 /**
  * The order (decision 0004): the object's dry run (`checkRemoval`: permission, the target is a member,
  * the last owner), then the D1 membership delete, then `member.remove` through `submit`. The D1 row
- * goes first so a removal fails closed for new connections (the reverse of an invite's order); if the
- * transaction is then rejected (something changed after the dry run), the row is put back.
+ * goes first so a removal fails closed for new connections (the reverse of an invite's order), and the
+ * invite links the target made are revoked in the same D1 batch, so none of them can readmit them. If the
+ * transaction is then rejected (something changed after the dry run), the membership row is put back;
+ * the links stay revoked (fail closed). If `submit` throws, the outcome is unknown: the object is asked
+ * whether the target is still a member, and the row is put back only if so.
  */
 memberRoutes.delete("/:workspaceId/members/:userId", requireSession, requireWorkspaceMembership, async (c) => {
   const workspaceId = c.req.param("workspaceId");
@@ -41,12 +45,13 @@ memberRoutes.delete("/:workspaceId/members/:userId", requireSession, requireWork
   if (!verdict.ok) return refuse(c, verdict.code, verdict.message);
 
   const db = c.env.DB;
-  const deleted = await db
-    .prepare("DELETE FROM workspace_memberships WHERE workspace_id = ? AND user_id = ? RETURNING user_id")
-    .bind(workspaceId, target)
-    .first();
+  const [removed] = await db.batch([
+    db.prepare("DELETE FROM workspace_memberships WHERE workspace_id = ? AND user_id = ? RETURNING user_id").bind(workspaceId, target),
+    revokeInvitesBy(db, workspaceId, target, Date.now()),
+  ]);
+  const deleted = (removed?.results.length ?? 0) > 0;
   const restore = async () => {
-    if (deleted === null) return;
+    if (!deleted) return;
     await db
       .prepare("INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING")
       .bind(workspaceId, target)
@@ -61,6 +66,11 @@ memberRoutes.delete("/:workspaceId/members/:userId", requireSession, requireWork
     );
   } catch (e) {
     console.error("filigree: member removal failed", workspaceId, e);
+    const stillMember = await stub.memberRole(target).then(
+      (role) => role !== null,
+      () => true, // unknown: keep the directory row, as before the removal
+    );
+    if (!stillMember) return c.json({ ok: true }); // it committed before the RPC failed
     await restore();
     return refuse(c, "internal", "internal error");
   }

@@ -49,6 +49,11 @@ export type ApplyResult =
       created: { issueId: string; key: string }[];
       rowsWritten: number;
       replay: boolean;
+      /**
+       * Members this transaction took from owner or admin down to member or viewer: the invite links
+       * they made are revoked in D1 after the commit (`WorkspaceObject`). Empty on a replay.
+       */
+      invitersDemoted: string[];
     }
   | { ok: false; code: RejectCode; message: string };
 
@@ -163,7 +168,7 @@ export function applyTransaction(
       );
       if (applied) {
         const stored = JSON.parse(applied.result) as StoredResult;
-        return { ok: true, syncId: applied.sync_id, changes: [], created: stored.created, rowsWritten: 0, replay: true };
+        return { ok: true, syncId: applied.sync_id, changes: [], created: stored.created, rowsWritten: 0, replay: true, invitersDemoted: [] };
       }
 
       // (2) The actor must be a member now (a removed member's queued transactions are refused).
@@ -173,7 +178,7 @@ export function applyTransaction(
 
       // (3) Scope: one transaction, one scope (rule 5).
       const role = member.role as Role;
-      const { changes, created } =
+      const { changes, created, invitersDemoted } =
         tx.projectId === null
           ? applyWorkspaceOps(db, actor, role, tx, now, onMirrorChanged)
           : applyProjectOps(db, actor, role, tx.projectId, tx, now);
@@ -193,7 +198,7 @@ export function applyTransaction(
         JSON.stringify(result),
         now,
       );
-      return { ok: true, syncId, changes, created, rowsWritten: db.rowsWritten, replay: false };
+      return { ok: true, syncId, changes, created, rowsWritten: db.rowsWritten, replay: false, invitersDemoted };
     });
   } catch (e) {
     if (e instanceof Reject) return { ok: false, code: e.code, message: e.message };
@@ -257,9 +262,10 @@ function applyWorkspaceOps(
   tx: Transaction,
   now: number,
   onMirrorChanged: (rows: MirrorRow[]) => void,
-): { changes: Change[]; created: Created[] } {
+): { changes: Change[]; created: Created[]; invitersDemoted: string[] } {
   const changes: Change[] = [];
   const mirrored: MirrorRow[] = [];
+  const invitersDemoted: string[] = [];
 
   tx.ops.forEach((op, i) => {
     const at = `ops[${i}] ${op.kind}`;
@@ -313,6 +319,7 @@ function applyWorkspaceOps(
           ),
         );
         mirrored.push({ table: "members", userId: op.userId });
+        if (MANAGES_MEMBERS(target.role) && !MANAGES_MEMBERS(op.role)) invitersDemoted.push(op.userId);
         break;
       }
       case "member.remove": {
@@ -402,7 +409,7 @@ function applyWorkspaceOps(
     }
   });
   if (mirrored.length > 0) onMirrorChanged(mirrored);
-  return { changes, created: [] };
+  return { changes, created: [], invitersDemoted };
 }
 
 /**
@@ -483,7 +490,7 @@ function applyProjectOps(
   projectId: string,
   tx: Transaction,
   now: number,
-): { changes: Change[]; created: Created[] } {
+): { changes: Change[]; created: Created[]; invitersDemoted: string[] } {
   const project = db.first<{ key: string; visibility: "workspace" | "private" }>(
     "SELECT key, visibility FROM projects WHERE id = ?",
     projectId,
@@ -540,7 +547,7 @@ function applyProjectOps(
           throw new Reject("invalid", `${at}: issue ${op.issueId} is in another project`);
         }
         if (op.stateId !== undefined) checkState(db, at, op.stateId, projectId);
-        if (op.assigneeId != null) checkAssignee(db, at, op.assigneeId);
+        if (op.assigneeId != null) checkMember(db, at, op.assigneeId, "assignee");
         // (4) A create whose id is taken.
         if (existing) throw new Reject("conflict", `${at}: issue ${op.issueId} already exists`);
 
@@ -583,7 +590,7 @@ function applyProjectOps(
         }
         if (Object.keys(patch).length === 0) throw new Reject("invalid", `${at}: patch sets no field`);
         if (patch.stateId !== undefined) checkState(db, at, patch.stateId, projectId);
-        if (patch.assigneeId != null) checkAssignee(db, at, patch.assigneeId);
+        if (patch.assigneeId != null) checkMember(db, at, patch.assigneeId, "assignee");
 
         // (5) Only the patched fields: concurrent edits to other fields survive.
         const data: Partial<Issue> = { ...patch, updatedAt: now };
@@ -678,7 +685,7 @@ function applyProjectOps(
         throw new Reject("invalid", `${at}: not a project-scope op`);
     }
   });
-  return { changes, created };
+  return { changes, created, invitersDemoted: [] };
 }
 
 /** `UPDATE <table> SET <fields> WHERE id = ?` for an entity keyed by `id`. */
@@ -705,17 +712,15 @@ function checkState(db: CountingSql, at: string, stateId: string, projectId: str
   if (state?.project_id !== projectId) throw new Reject("invalid", `${at}: state ${stateId} is not in this project`);
 }
 
-function checkAssignee(db: CountingSql, at: string, userId: string): void {
+/** `userId` is a workspace member. `what` names them in the message (`assignee`). */
+function checkMember(db: CountingSql, at: string, userId: string, what = "user"): void {
   if (!db.first("SELECT 1 AS x FROM members WHERE user_id = ?", userId)) {
-    throw new Reject("invalid", `${at}: assignee ${userId} is not a member`);
+    throw new Reject("invalid", `${at}: ${what} ${userId} is not a member`);
   }
 }
 
-function checkMember(db: CountingSql, at: string, userId: string): void {
-  if (!db.first("SELECT 1 AS x FROM members WHERE user_id = ?", userId)) {
-    throw new Reject("invalid", `${at}: ${userId} is not a member`);
-  }
-}
+/** Whether a role may invite (and so has links to revoke when it is taken away). */
+const MANAGES_MEMBERS = (role: Role): boolean => can(role, "member.manage");
 
 /**
  * Label names are unique case-insensitively across the workspace (`labelNameKey`), archived labels

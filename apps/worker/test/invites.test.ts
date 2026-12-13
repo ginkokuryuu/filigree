@@ -1,9 +1,9 @@
 // Task 2.2: invite links (create, read, accept) and the invite's bypass of the sign-up allowlist.
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import type { Role } from "@filigree/domain";
 import { PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
 import { addMember, api, createWorkspace, openSocket, ORIGIN, signIn } from "./helpers";
 import {
@@ -42,14 +42,14 @@ type InviteRow = { id: string; role: string; used_count: number; max_uses: numbe
 /** An invite written straight into D1, in any state. Returns its token and id. */
 async function insertInvite(
   ws: Ws,
-  opts: { role?: Exclude<Role, "owner">; maxUses?: number | null; usedCount?: number; signups?: number; expiresAt?: number } = {},
+  opts: { role?: Exclude<Role, "owner">; maxUses?: number | null; usedCount?: number; signups?: number; expiresAt?: number; revokedAt?: number } = {},
 ): Promise<{ token: string; id: string }> {
   const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const id = crypto.randomUUID();
   await env.DB.prepare(
-    "INSERT INTO invites (id, workspace_id, token_hash, role, created_by, created_at, expires_at, used_count, max_uses, signups) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO invites (id, workspace_id, token_hash, role, created_by, created_at, expires_at, used_count, max_uses, signups, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(id, ws.workspaceId, await sha256(token), opts.role ?? "member", ws.owner, Date.now(), opts.expiresAt ?? Date.now() + 7 * DAY, opts.usedCount ?? 0, opts.maxUses ?? null, opts.signups ?? 0)
+    .bind(id, ws.workspaceId, await sha256(token), opts.role ?? "member", ws.owner, Date.now(), opts.expiresAt ?? Date.now() + 7 * DAY, opts.usedCount ?? 0, opts.maxUses ?? null, opts.signups ?? 0, opts.revokedAt ?? null)
     .run();
   return { token, id };
 }
@@ -200,7 +200,6 @@ describe("invite links", () => {
     expect((await accept(b64url(crypto.getRandomValues(new Uint8Array(32))), cCookie)).status).toBe(404);
     expect((await accept("not-a-token", cCookie)).status).toBe(404);
     // A cross-site POST is refused (requireSameOrigin).
-    const { exports } = await import("cloudflare:workers");
     const foreign = await exports.default.fetch(
       new Request(`${ORIGIN}/api/invites/${token}/accept`, { method: "POST", headers: { cookie: cCookie, origin: "https://evil.example" } }),
     );
@@ -246,6 +245,7 @@ describe("invite bypass of the sign-up allowlist", () => {
       await insertInvite(ws, { expiresAt: Date.now() - 1 }),
       await insertInvite(ws, { maxUses: 2, usedCount: 2 }),
       await insertInvite(ws, { maxUses: 2, signups: 2 }),
+      await insertInvite(ws, { revokedAt: Date.now() }),
     ];
     for (const { token } of invites) {
       const email = `${uid("out")}@elsewhere.example`;
@@ -336,6 +336,149 @@ describe("invite bypass of the sign-up allowlist", () => {
     // A valid token is kept as the cookie's fourth part.
     const ok = await startSignIn(listed, "github", real.token);
     expect(stateCookieValue(ok.cookie).split(".")[3]).toBe(real.token);
+  });
+});
+
+describe("invite revocation (review fix round 1)", () => {
+  const createdLink = async (ws: Ws, cookie: string, body: unknown) => {
+    const res = await createInvite(ws, cookie, body);
+    expect(res.status).toBe(201);
+    const token = ((await res.json()) as { url: string }).url.split("/invite/")[1]!;
+    const row = (await env.DB.prepare("SELECT id FROM invites WHERE token_hash = ?").bind(await sha256(token)).first<{ id: string }>())!;
+    return { token, id: row.id };
+  };
+  const revokedAt = async (id: string) =>
+    (await env.DB.prepare("SELECT revoked_at FROM invites WHERE id = ?").bind(id).first<{ revoked_at: number | null }>())!.revoked_at;
+  const setRole = (ws: Ws, userId: string, role: Role) =>
+    workspaceStub(env, ws.workspaceId).submit(
+      { userId: ws.owner, via: null },
+      { id: crypto.randomUUID(), projectId: null, ops: [{ kind: "member.setRole", userId, role }] },
+    ) as unknown as Promise<{ ok: boolean }>;
+
+  it("removing an admin revokes their links, and their own link cannot readmit them", async () => {
+    const ws = await setup();
+    const admin = uid("admin");
+    const adminCookie = await addMember(ws.workspaceId, admin, "admin");
+    const own = await createdLink(ws, adminCookie, { role: "admin" });
+    const ownersLink = await createdLink(ws, ws.ownerCookie, { role: "member" });
+
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/members/${admin}`, ws.ownerCookie)).status).toBe(200);
+    expect(await revokedAt(own.id)).not.toBeNull();
+    expect(await revokedAt(ownersLink.id)).toBeNull();
+    expect(await (await readInvite(own.token)).json()).toMatchObject({ status: "revoked" });
+
+    const back = await accept(own.token, adminCookie);
+    expect(back.status).toBe(410);
+    expect(await back.json()).toEqual({ error: "revoked" });
+    expect(await memberRow(ws, admin)).toEqual([]);
+    expect(await hasD1Membership(ws, admin)).toBe(false);
+
+    // Even with the revocation lost, the object refuses a link whose creator no longer invites.
+    await env.DB.prepare("UPDATE invites SET revoked_at = NULL WHERE id = ?").bind(own.id).run();
+    const again = await accept(own.token, adminCookie);
+    expect(again.status).toBe(410);
+    expect(await again.json()).toEqual({ error: "revoked" });
+    expect(await memberRow(ws, admin)).toEqual([]);
+    expect(await hasD1Membership(ws, admin)).toBe(false);
+  });
+
+  it("demoting an admin revokes their links; a link whose creator cannot invite, or above their role, answers 410", async () => {
+    const ws = await setup();
+    const admin = uid("admin");
+    const adminCookie = await addMember(ws.workspaceId, admin, "admin");
+    const link = await createdLink(ws, adminCookie, { role: "admin" });
+    const ownersLink = await createdLink(ws, ws.ownerCookie, { role: "admin" });
+    expect((await setRole(ws, admin, "member")).ok).toBe(true);
+    await vi.waitFor(async () => expect(await revokedAt(link.id)).not.toBeNull(), { timeout: 3000 });
+    expect(await revokedAt(ownersLink.id)).toBeNull();
+    // An upgrade revokes nothing.
+    const member = uid("member");
+    await addMember(ws.workspaceId, member, "member");
+    expect((await setRole(ws, member, "admin")).ok).toBe(true);
+
+    // A link no revocation reached (its creator became a member some other way): refused at accept.
+    const stray = await insertInvite(ws, { role: "member" });
+    await env.DB.prepare("UPDATE invites SET created_by = ? WHERE id = ?").bind(admin, stray.id).run();
+    const c = uid("c");
+    const res = await accept(stray.token, (await signIn(c)).cookie);
+    expect(res.status).toBe(410);
+    expect(await res.json()).toEqual({ error: "revoked" });
+    expect(await memberRow(ws, c)).toEqual([]);
+    expect(await hasD1Membership(ws, c)).toBe(false);
+
+    // An admin link whose creator is now a viewer (revocation lost): refused as above their role.
+    expect((await setRole(ws, member, "viewer")).ok).toBe(true);
+    const above = await insertInvite(ws, { role: "admin" });
+    await env.DB.prepare("UPDATE invites SET created_by = ? WHERE id = ?").bind(member, above.id).run();
+    const d = uid("d");
+    expect((await accept(above.token, (await signIn(d)).cookie)).status).toBe(410);
+    expect(await memberRow(ws, d)).toEqual([]);
+  });
+
+  it("owners and admins list active links and revoke one; members cannot", async () => {
+    const ws = await setup();
+    const memberCookie = await addMember(ws.workspaceId, uid("m"), "member");
+    const a = await createdLink(ws, ws.ownerCookie, { role: "member", maxUses: 3 });
+    const b = await createdLink(ws, ws.ownerCookie, { role: "viewer" });
+    await insertInvite(ws, { expiresAt: Date.now() - 1 });
+    await insertInvite(ws, { maxUses: 1, usedCount: 1 });
+
+    const list = await api("GET", `/api/w/${ws.workspaceId}/invites`, ws.ownerCookie);
+    expect(list.status).toBe(200);
+    const body = (await list.json()) as { invites: Record<string, unknown>[] };
+    expect(body.invites.map((i) => i.id).sort()).toEqual([a.id, b.id].sort());
+    expect(body.invites.find((i) => i.id === a.id)).toMatchObject({ role: "member", createdByName: ws.owner, usedCount: 0, maxUses: 3 });
+    const text = JSON.stringify(body);
+    expect(text).not.toContain(a.token);
+    expect(text).not.toContain(await sha256(a.token));
+    expect(text).not.toMatch(/token|hash|@/i);
+
+    expect((await api("GET", `/api/w/${ws.workspaceId}/invites`, memberCookie)).status).toBe(403);
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/invites/${a.id}`, memberCookie)).status).toBe(403);
+    expect(await revokedAt(a.id)).toBeNull();
+
+    // Same-origin only, as every mutating route.
+    const foreign = await exports.default.fetch(
+      new Request(`${ORIGIN}/api/w/${ws.workspaceId}/invites/${a.id}`, { method: "DELETE", headers: { cookie: ws.ownerCookie, origin: "https://evil.example" } }),
+    );
+    expect(foreign.status).toBe(403);
+    expect(await revokedAt(a.id)).toBeNull();
+
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/invites/${a.id}`, ws.ownerCookie)).status).toBe(200);
+    expect(await revokedAt(a.id)).not.toBeNull();
+    const after = (await (await api("GET", `/api/w/${ws.workspaceId}/invites`, ws.ownerCookie)).json()) as { invites: { id: string }[] };
+    expect(after.invites.map((i) => i.id)).toEqual([b.id]);
+
+    const res = await accept(a.token, (await signIn(uid("c"))).cookie);
+    expect(res.status).toBe(410);
+    expect(await res.json()).toEqual({ error: "revoked" });
+
+    // Unknown ids, and another workspace's invite, are 404.
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/invites/${crypto.randomUUID()}`, ws.ownerCookie)).status).toBe(404);
+    const other = await setup();
+    const theirs = await createdLink(other, other.ownerCookie, { role: "member" });
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/invites/${theirs.id}`, ws.ownerCookie)).status).toBe(404);
+    expect(await revokedAt(theirs.id)).toBeNull();
+  });
+
+  it("the invite page never gets the inviter's email", async () => {
+    const ws = await setup();
+    await env.DB.prepare("UPDATE user SET name = NULL WHERE id = ?").bind(ws.owner).run();
+    const { token } = await insertInvite(ws);
+    const body = (await (await readInvite(token)).json()) as Record<string, unknown>;
+    expect(body.inviterName).toBeNull();
+    expect(JSON.stringify(body)).not.toContain("@");
+  });
+
+  it("accept repairs a member the object lost while the D1 row stayed", async () => {
+    const ws = await setup();
+    const c = uid("c");
+    const cookie = (await signIn(c)).cookie;
+    await env.DB.prepare("INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?)").bind(ws.workspaceId, c).run();
+    const { token } = await insertInvite(ws, { role: "member" });
+    const res = await accept(token, cookie);
+    expect(res.status).toBe(200);
+    expect(await memberRow(ws, c)).toEqual([{ role: "member", name: c }]);
   });
 });
 

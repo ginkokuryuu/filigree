@@ -31,7 +31,8 @@ export function keyProblem(store: WorkspaceStore, key: string, projectId: string
 }
 
 /**
- * The legend swatches as one radio group: an 8px square per key in a 28px target (44px on touch),
+ * The legend swatches as one radio group: a 14px square per key in a 32px target (44px on touch;
+ * WCAG 2.5.8 asks 24px),
  * the chosen one ringed in water, and its name written beside the group, so the choice is never colour
  * alone.
  */
@@ -46,7 +47,7 @@ export function ProjectColorPicker({ value, onChange, label = "Colour" }: { valu
             <label
               key={key}
               title={capitalised(key)}
-              className="relative flex size-7 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-hover has-checked:bg-selected has-focus-visible:outline-2 has-focus-visible:outline-ring pointer-coarse:size-11"
+              className="relative flex size-8 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-hover has-checked:bg-selected has-focus-visible:outline-2 has-focus-visible:outline-ring pointer-coarse:size-11"
             >
               <input
                 type="radio"
@@ -59,7 +60,7 @@ export function ProjectColorPicker({ value, onChange, label = "Colour" }: { valu
               />
               <span
                 aria-hidden
-                className="size-3 rounded-[1px] ring-water ring-offset-2 ring-offset-field peer-checked:ring-2"
+                className="size-3.5 rounded-[2px] ring-water ring-offset-2 ring-offset-field peer-checked:ring-2"
                 style={{ background: swatchColor(key) }}
               />
             </label>
@@ -217,7 +218,7 @@ const NewProjectForm = observer(function NewProjectForm({ onDone }: { onDone: ()
       <form onSubmit={submit} noValidate>
         <div className="flex flex-col gap-5 px-5 pt-5 pb-5">
           <div className="flex flex-col gap-1">
-            <DialogTitle className="caps">New project</DialogTitle>
+            <DialogTitle className="text-lg leading-6 font-bold">New project</DialogTitle>
             <DialogDescription className="text-sm text-ink-2">Its key starts every issue key in it, as in {keyValue || "KEY"}-1.</DialogDescription>
           </div>
           <div className="grid grid-cols-[1fr_7rem] gap-3">

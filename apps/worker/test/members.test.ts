@@ -230,6 +230,46 @@ describe("member removal", () => {
     expect(await sql(ws, "SELECT role FROM members WHERE user_id = ?", b)).toEqual([{ role: "member" }]);
   });
 
+  it("a removal whose submit committed but then threw keeps the D1 row deleted", async () => {
+    const ws = await setup();
+    const b = uid("b");
+    await addMember(ws.workspaceId, b, "member");
+    const original = WorkspaceObject.prototype.submit;
+    // The transaction commits, then the RPC fails on its way back.
+    const spy = vi.spyOn(WorkspaceObject.prototype, "submit").mockImplementation(async function (this: WorkspaceObject, ...args) {
+      await original.apply(this, args);
+      throw new Error("connection lost");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await removeMember(ws, ws.ownerCookie, b);
+      expect(res.status).toBe(200);
+    } finally {
+      spy.mockRestore();
+      logged.mockRestore();
+    }
+    expect(await sql(ws, "SELECT role FROM members WHERE user_id = ?", b)).toEqual([]);
+    expect(await hasD1Membership(ws.workspaceId, b)).toBe(false);
+  });
+
+  it("a removal whose submit threw before committing restores the D1 row", async () => {
+    const ws = await setup();
+    const b = uid("b");
+    await addMember(ws.workspaceId, b, "member");
+    const spy = vi.spyOn(WorkspaceObject.prototype, "submit").mockImplementation(async () => {
+      throw new Error("connection lost");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await removeMember(ws, ws.ownerCookie, b)).status).toBe(500);
+    } finally {
+      spy.mockRestore();
+      logged.mockRestore();
+    }
+    expect(await sql(ws, "SELECT role FROM members WHERE user_id = ?", b)).toEqual([{ role: "member" }]);
+    expect(await hasD1Membership(ws.workspaceId, b)).toBe(true);
+  });
+
   it("member.remove over the socket is invalid", async () => {
     const ws = await setup();
     const b = uid("b");

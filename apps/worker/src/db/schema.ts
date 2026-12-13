@@ -96,6 +96,8 @@ export const invites = sqliteTable(
     usedCount: integer("used_count").notNull().default(0),
     maxUses: integer("max_uses"),
     signups: integer("signups").notNull().default(0),
+    // Set when an owner or admin revokes the link, or its creator is removed or loses the right to invite.
+    revokedAt: integer("revoked_at"),
   },
   (t) => [
     index("invites_workspace_id_idx").on(t.workspaceId),

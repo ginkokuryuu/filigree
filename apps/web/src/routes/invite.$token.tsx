@@ -10,15 +10,16 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { displayName, me } from "@/lib/session";
 import { loadMe, signOut } from "@/lib/workspace-runtime";
-import { withArticle } from "./settings.members";
+import { withArticle } from "@/lib/roles";
 
 type Provider = "google" | "github";
 const LABELS: Record<Provider, string> = { google: "Continue with Google", github: "Continue with GitHub" };
 
-type InviteStatus = "valid" | "expired" | "used_up";
+type InviteStatus = "valid" | "expired" | "used_up" | "revoked";
 interface Invite {
   workspaceName: string;
-  inviterName: string;
+  /** The inviter's display name; null when they have none (their email is never sent). */
+  inviterName: string | null;
   role: Exclude<Role, "owner">;
   status: InviteStatus;
 }
@@ -81,6 +82,7 @@ function Card({ busy = false, children }: { busy?: boolean; children: ReactNode 
 const STATUS_TITLE: Record<Exclude<InviteStatus, "valid">, string> = {
   expired: "This invite has expired",
   used_up: "This invite has been used up",
+  revoked: "This invite was withdrawn",
 };
 
 export const InvitePage = observer(function InvitePage() {
@@ -128,7 +130,9 @@ export const InvitePage = observer(function InvitePage() {
         <div className="flex flex-col gap-2">
           <h1 className="text-xl font-bold">{STATUS_TITLE[status]}</h1>
           <p className="text-sm text-ink-2">
-            Ask {invite.inviterName} for a new link to {invite.workspaceName}.
+            {invite.inviterName === null
+              ? `Ask whoever sent it for a new link to ${invite.workspaceName}.`
+              : `Ask ${invite.inviterName} for a new link to ${invite.workspaceName}.`}
           </p>
         </div>
         {signedIn !== null && (
@@ -153,7 +157,8 @@ export const InvitePage = observer(function InvitePage() {
       }
       if (res.status === 410) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        setStatusAfterJoin(body?.error === "used_up" ? "used_up" : "expired");
+        const error = body?.error;
+        setStatusAfterJoin(error === "used_up" || error === "revoked" ? error : "expired");
       } else if (res.status === 401) {
         await loadMe(true); // the session ended: the sign-in buttons show
       } else {
@@ -171,7 +176,9 @@ export const InvitePage = observer(function InvitePage() {
       <div className="flex flex-col gap-2">
         <h1 className="text-xl font-bold text-balance">Join {invite.workspaceName}</h1>
         <p className="text-sm text-ink-2">
-          {invite.inviterName} invited you to join as {withArticle(invite.role)}.
+          {invite.inviterName === null
+            ? `You've been invited to join as ${withArticle(invite.role)}.`
+            : `${invite.inviterName} invited you to join as ${withArticle(invite.role)}.`}
         </p>
       </div>
       {session === undefined ? (

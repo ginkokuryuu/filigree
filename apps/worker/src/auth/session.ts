@@ -77,17 +77,21 @@ export async function validateSession(
   };
 }
 
+/** Most workspaces one user is listed in (`GET /api/me`) and signed out of (sign-out's socket closes). */
+export const WORKSPACES_PER_USER_MAX = 200;
+
 /**
- * Deletes the session the token names, if any. Returns its id and the workspaces its user belongs to
- * (read by the same statement), so sign-out can close that session's sockets; null when there was none.
+ * Deletes the session the token names, if any. Returns its id and the workspaces its user belongs to,
+ * at most `WORKSPACES_PER_USER_MAX` (read by the same statement), so sign-out can close that session's
+ * sockets with a bounded number of RPCs; null when there was none.
  */
 export async function deleteSession(db: D1Database, token: string): Promise<{ sessionId: string; workspaceIds: string[] } | null> {
   if (!TOKEN_SHAPE.test(token)) return null;
   const row = await db
     .prepare(
-      "DELETE FROM session WHERE token_hash = ? RETURNING id, (SELECT json_group_array(workspace_id) FROM workspace_memberships WHERE user_id = session.user_id) AS workspaceIds",
+      "DELETE FROM session WHERE token_hash = ? RETURNING id, (SELECT json_group_array(workspace_id) FROM (SELECT workspace_id FROM workspace_memberships WHERE user_id = session.user_id ORDER BY workspace_id LIMIT ?)) AS workspaceIds",
     )
-    .bind(await sha256(token))
+    .bind(await sha256(token), WORKSPACES_PER_USER_MAX)
     .first<{ id: string; workspaceIds: string }>();
   return row ? { sessionId: row.id, workspaceIds: JSON.parse(row.workspaceIds) as string[] } : null;
 }
