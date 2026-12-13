@@ -1,4 +1,16 @@
-import { commentBody, issueDescription, issuePriority, issueTitle, labelColor, labelName } from "@filigree/domain";
+import {
+  commentBody,
+  issueDescription,
+  issuePriority,
+  issueTitle,
+  labelColor,
+  labelName,
+  projectColor,
+  projectKey,
+  projectName,
+  projectVisibility,
+  role,
+} from "@filigree/domain";
 import { z } from "zod";
 import { PROTOCOL_VERSION, TX_MAX_BYTES } from "./constants";
 import { OP_SCOPE, type ObjectName } from "./objects";
@@ -44,6 +56,19 @@ export const labelPatch = z
   .strictObject({ name: labelName.optional(), color: labelColor.optional() })
   .refine(setsAField, { message: "patch must set at least one field" });
 
+/** At least one field. Unknown keys are rejected. */
+export const projectPatch = z
+  .strictObject({
+    key: projectKey.optional(),
+    name: projectName.optional(),
+    visibility: projectVisibility.optional(),
+    color: projectColor.optional(),
+  })
+  .refine(setsAField, { message: "patch must set at least one field" });
+
+/** Most user ids one `project.setMembers` names. */
+export const PROJECT_MEMBERS_MAX = 1000;
+
 export const op = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("issue.create"),
@@ -64,8 +89,28 @@ export const op = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("comment.update"), commentId: id, body: commentBody }),
   z.object({ kind: z.literal("label.create"), labelId: clientId, name: labelName, color: labelColor }),
   z.object({ kind: z.literal("label.update"), labelId: id, patch: labelPatch }),
+  // Only an owner grants or takes `owner`; the last owner keeps it.
+  z.object({ kind: z.literal("member.setRole"), userId: id, role }),
+  // Also deletes the user's `project_members` rows. Never a socket frame (`clientTransaction`): it runs
+  // only through `DELETE /api/w/:id/members/:userId`, which deletes the D1 membership first.
+  z.object({ kind: z.literal("member.remove"), userId: id }),
+  // `color` defaults to the first key no active project shows (`defaultProjectColor`).
+  z.object({
+    kind: z.literal("project.create"),
+    projectId: clientId,
+    key: projectKey,
+    name: projectName,
+    visibility: projectVisibility,
+    color: projectColor.optional(),
+  }),
+  z.object({ kind: z.literal("project.update"), projectId: id, patch: projectPatch }),
+  // Replaces the project's whole member set; a set that changes nothing is a no-op.
+  z.object({ kind: z.literal("project.setMembers"), projectId: id, userIds: z.array(id).max(PROJECT_MEMBERS_MAX) }),
 ]);
 export type Op = z.infer<typeof op>;
+
+/** The op kinds a socket `tx` frame never carries (see `clientTransaction`). */
+export const HTTP_ONLY_OPS: ReadonlySet<Op["kind"]> = new Set(["member.remove"]);
 
 /** 1-50 ops. `projectId` is the scope (null = workspace). */
 export const transaction = z
@@ -88,6 +133,19 @@ export const transaction = z
     });
   });
 export type Transaction = z.infer<typeof transaction>;
+
+/**
+ * A transaction as a client may send it on the socket (and `SyncClient.mutate` builds): no
+ * `HTTP_ONLY_OPS`. `member.remove` must delete the D1 membership before apply runs, which the socket's
+ * synchronous commit path cannot do; the object's `submit` RPC still takes it.
+ */
+export const clientTransaction = transaction.superRefine((tx, ctx) => {
+  tx.ops.forEach((o, i) => {
+    if (HTTP_ONLY_OPS.has(o.kind)) {
+      ctx.addIssue({ code: "custom", path: ["ops", i, "kind"], message: `${o.kind} is not accepted on the socket` });
+    }
+  });
+});
 
 export const entityName = z.enum([
   "project",
@@ -130,7 +188,7 @@ export const clientMessage = z.discriminatedUnion("t", [
   // `v`: the client's protocol version; any other value is refused (see `isOutdatedHello`).
   z.object({ t: z.literal("hello"), v: z.literal(PROTOCOL_VERSION), object: id, lastSyncId: syncId }),
   z.object({ t: z.literal("pull"), after: syncId }),
-  z.object({ t: z.literal("tx"), tx: transaction }),
+  z.object({ t: z.literal("tx"), tx: clientTransaction }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessage>;
 

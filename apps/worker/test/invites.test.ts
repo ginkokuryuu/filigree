@@ -1,0 +1,341 @@
+// Task 2.2: invite links (create, read, accept) and the invite's bypass of the sign-up allowlist.
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import type { Role } from "@filigree/domain";
+import { PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
+import { beforeAll, describe, expect, it } from "vitest";
+import { workspaceStub } from "../src/workspace/cross-project";
+import { addMember, api, createWorkspace, openSocket, ORIGIN, signIn } from "./helpers";
+import {
+  BASE,
+  count,
+  installProviderMock,
+  oauthSignIn,
+  setPendingProfile,
+  startSignIn,
+  usersByEmail,
+  worker,
+} from "./oauth-mock";
+
+const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+const DAY = 24 * 60 * 60 * 1000;
+const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+const b64url = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/=+$/, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+const sha256 = async (s: string) => b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
+
+type Ws = { workspaceId: string; slug: string; name: string; owner: string; ownerCookie: string };
+
+async function setup(): Promise<Ws> {
+  const owner = uid("owner");
+  const { workspaceId } = await createWorkspace(owner);
+  const row = (await env.DB.prepare("SELECT slug, name FROM workspaces WHERE id = ?").bind(workspaceId).first<{ slug: string; name: string }>())!;
+  return { workspaceId, slug: row.slug, name: row.name, owner, ownerCookie: (await signIn(owner)).cookie };
+}
+
+type InviteRow = { id: string; role: string; used_count: number; max_uses: number | null; signups: number; expires_at: number; created_by: string };
+
+/** An invite written straight into D1, in any state. Returns its token and id. */
+async function insertInvite(
+  ws: Ws,
+  opts: { role?: Exclude<Role, "owner">; maxUses?: number | null; usedCount?: number; signups?: number; expiresAt?: number } = {},
+): Promise<{ token: string; id: string }> {
+  const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const id = crypto.randomUUID();
+  await env.DB.prepare(
+    "INSERT INTO invites (id, workspace_id, token_hash, role, created_by, created_at, expires_at, used_count, max_uses, signups) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(id, ws.workspaceId, await sha256(token), opts.role ?? "member", ws.owner, Date.now(), opts.expiresAt ?? Date.now() + 7 * DAY, opts.usedCount ?? 0, opts.maxUses ?? null, opts.signups ?? 0)
+    .run();
+  return { token, id };
+}
+
+const inviteRow = async (id: string) => (await env.DB.prepare("SELECT * FROM invites WHERE id = ?").bind(id).first<InviteRow>())!;
+
+const createInvite = (ws: Ws, cookie: string, body: unknown) => api("POST", `/api/w/${ws.workspaceId}/invites`, cookie, body);
+const readInvite = (token: string) => api("GET", `/api/invites/${token}`);
+const accept = (token: string, cookie: string | null) => api("POST", `/api/invites/${token}/accept`, cookie);
+
+const memberRow = (ws: Ws, userId: string) =>
+  runInDurableObject(workspaceStub(env, ws.workspaceId), (_i, state) =>
+    state.storage.sql.exec<{ role: string; name: string }>("SELECT role, name FROM members WHERE user_id = ?", userId).toArray(),
+  );
+const hasD1Membership = async (ws: Ws, userId: string) =>
+  (await env.DB.prepare("SELECT 1 AS x FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?").bind(ws.workspaceId, userId).first()) !== null;
+
+describe("invite links", () => {
+  it("an admin or owner creates a link; only the token's hash is stored", async () => {
+    const ws = await setup();
+    const res = await createInvite(ws, ws.ownerCookie, { role: "member", maxUses: 3 });
+    expect(res.status).toBe(201);
+    const { url } = (await res.json()) as { url: string };
+    const [origin, token] = url.split("/invite/");
+    expect(origin).toBe(ORIGIN);
+    expect(token).toMatch(TOKEN);
+    const row = (await env.DB.prepare("SELECT * FROM invites WHERE token_hash = ?").bind(await sha256(token!)).first<InviteRow>())!;
+    expect(row).toMatchObject({ role: "member", max_uses: 3, used_count: 0, signups: 0, created_by: ws.owner });
+    expect(row.expires_at - Date.now()).toBeGreaterThan(7 * DAY - 60_000);
+    expect(row.expires_at - Date.now()).toBeLessThanOrEqual(7 * DAY);
+    expect(JSON.stringify(row)).not.toContain(token);
+
+    const admin = uid("admin");
+    const adminCookie = await addMember(ws.workspaceId, admin, "admin");
+    const unlimited = await createInvite(ws, adminCookie, { role: "admin" });
+    expect(unlimited.status).toBe(201);
+    const t2 = ((await unlimited.json()) as { url: string }).url.split("/invite/")[1]!;
+    expect((await env.DB.prepare("SELECT max_uses FROM invites WHERE token_hash = ?").bind(await sha256(t2)).first())!.max_uses).toBeNull();
+  });
+
+  it("member cannot create invites (403)", async () => {
+    const ws = await setup();
+    const memberCookie = await addMember(ws.workspaceId, uid("m"), "member");
+    const viewerCookie = await addMember(ws.workspaceId, uid("v"), "viewer");
+    const stranger = (await signIn(uid("stranger"))).cookie;
+    expect((await createInvite(ws, memberCookie, { role: "member" })).status).toBe(403);
+    expect((await createInvite(ws, viewerCookie, { role: "viewer" })).status).toBe(403);
+    expect((await createInvite(ws, stranger, { role: "member" })).status).toBe(403);
+    expect((await api("POST", `/api/w/${ws.workspaceId}/invites`, null, { role: "member" })).status).toBe(401);
+    for (const body of [{ role: "owner" }, { role: "member", maxUses: 0 }, { role: "member", maxUses: 1.5 }, {}, null]) {
+      expect((await createInvite(ws, ws.ownerCookie, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await env.DB.prepare("SELECT count(*) AS n FROM invites WHERE workspace_id = ?").bind(ws.workspaceId).first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("GET /api/invites/:token reports valid, expired and used_up without a session", async () => {
+    const ws = await setup();
+    const valid = await insertInvite(ws, { role: "admin", maxUses: 2, usedCount: 1 });
+    const expired = await insertInvite(ws, { expiresAt: Date.now() - 1 });
+    const usedUp = await insertInvite(ws, { maxUses: 2, usedCount: 2 });
+    const signupsUsedUp = await insertInvite(ws, { maxUses: 1, signups: 1 });
+
+    const res = await readInvite(valid.token);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    expect(await res.json()).toEqual({ workspaceName: ws.name, inviterName: ws.owner, role: "admin", status: "valid" });
+    expect(await (await readInvite(expired.token)).json()).toMatchObject({ status: "expired" });
+    expect(await (await readInvite(usedUp.token)).json()).toMatchObject({ status: "used_up" });
+    expect(await (await readInvite(signupsUsedUp.token)).json()).toMatchObject({ status: "used_up" });
+    for (const t of [b64url(crypto.getRandomValues(new Uint8Array(32))), "short", "x".repeat(44)]) {
+      expect((await readInvite(t)).status).toBe(404);
+    }
+  });
+
+  it("accepting an invite adds the member with its role", async () => {
+    const ws = await setup();
+    const { token, id } = await insertInvite(ws, { role: "viewer", maxUses: 5 });
+    const ownerSock = await openSocket(ws.workspaceId, ws.ownerCookie);
+    ownerSock.send({ t: "hello", v: PROTOCOL_VERSION, object: workspaceObjectName(ws.workspaceId), lastSyncId: 0 });
+    await ownerSock.next((m) => m.t === "caught-up");
+
+    const c = uid("c");
+    const cCookie = (await signIn(c)).cookie;
+    const res = await accept(token, cCookie);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ workspaceId: ws.workspaceId, slug: ws.slug });
+    expect(await memberRow(ws, c)).toEqual([{ role: "viewer", name: c }]);
+    expect(await hasD1Membership(ws, c)).toBe(true);
+    expect((await inviteRow(id)).used_count).toBe(1);
+
+    // Logged and fanned out: other clients see the new member.
+    const m = await ownerSock.next((x) => x.t === "changes");
+    expect(m).toMatchObject({ t: "changes", changes: [{ entity: "member", entityId: c, projectId: null, action: "insert", data: { role: "viewer" } }] });
+    // And the new member can sync at once.
+    const sock = await openSocket(ws.workspaceId, cCookie);
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: workspaceObjectName(ws.workspaceId), lastSyncId: 0 });
+    expect((await sock.next()).t).toBe("visibility");
+  });
+
+  it("accept is idempotent", async () => {
+    const ws = await setup();
+    const { token, id } = await insertInvite(ws, { role: "member", maxUses: 1 });
+    const c = uid("c");
+    const cCookie = (await signIn(c)).cookie;
+    expect((await accept(token, cCookie)).status).toBe(200);
+    // Again: same answer, no second use, no second log row (the invite is used up by now).
+    const again = await accept(token, cCookie);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ workspaceId: ws.workspaceId, slug: ws.slug });
+    expect((await inviteRow(id)).used_count).toBe(1);
+    const inserts = await runInDurableObject(workspaceStub(env, ws.workspaceId), (_i, state) =>
+      state.storage.sql.exec("SELECT 1 FROM sync_log WHERE entity = 'member' AND entity_id = ? AND action = 'insert'", c).toArray().length,
+    );
+    expect(inserts).toBe(1);
+
+    // An existing member keeps their role: an invite never changes one.
+    const admin = uid("admin");
+    const adminCookie = await addMember(ws.workspaceId, admin, "admin");
+    const viewerInvite = await insertInvite(ws, { role: "viewer" });
+    expect((await accept(viewerInvite.token, adminCookie)).status).toBe(200);
+    expect(await memberRow(ws, admin)).toEqual([{ role: "admin", name: admin }]);
+    expect((await inviteRow(viewerInvite.id)).used_count).toBe(0);
+  });
+
+  it("expired or used-up invite → 410", async () => {
+    const ws = await setup();
+    const expired = await insertInvite(ws, { expiresAt: Date.now() - 1 });
+    const single = await insertInvite(ws, { maxUses: 1 });
+    const [c, d] = [uid("c"), uid("d")];
+    const [cCookie, dCookie] = [(await signIn(c)).cookie, (await signIn(d)).cookie];
+
+    const r1 = await accept(expired.token, cCookie);
+    expect(r1.status).toBe(410);
+    expect(await r1.json()).toEqual({ error: "expired" });
+    expect((await accept(single.token, cCookie)).status).toBe(200);
+    const r2 = await accept(single.token, dCookie);
+    expect(r2.status).toBe(410);
+    expect(await r2.json()).toEqual({ error: "used_up" });
+    expect(await memberRow(ws, d)).toEqual([]);
+    expect(await hasD1Membership(ws, d)).toBe(false);
+  });
+
+  it("accept needs a session and a known token", async () => {
+    const ws = await setup();
+    const { token } = await insertInvite(ws);
+    expect((await accept(token, null)).status).toBe(401);
+    const cCookie = (await signIn(uid("c"))).cookie;
+    expect((await accept(b64url(crypto.getRandomValues(new Uint8Array(32))), cCookie)).status).toBe(404);
+    expect((await accept("not-a-token", cCookie)).status).toBe(404);
+    // A cross-site POST is refused (requireSameOrigin).
+    const { exports } = await import("cloudflare:workers");
+    const foreign = await exports.default.fetch(
+      new Request(`${ORIGIN}/api/invites/${token}/accept`, { method: "POST", headers: { cookie: cCookie, origin: "https://evil.example" } }),
+    );
+    expect(foreign.status).toBe(403);
+  });
+});
+
+describe("invite bypass of the sign-up allowlist", () => {
+  beforeAll(installProviderMock);
+  const listed = worker({ ALLOWED_EMAIL_DOMAINS: "allowed.example" });
+  const stateCookieValue = (cookie: string) => /__Host-filigree_oauth=([^;]*)/.exec(cookie)?.[1] ?? "";
+
+  it("invite link lets an outsider sign up past the allowlist", async () => {
+    const ws = await setup();
+    const { token, id } = await insertInvite(ws, { maxUses: 3 });
+    const email = `${uid("out")}@elsewhere.example`;
+    const r = await oauthSignIn(listed, "google", { sub: uid("g"), email, email_verified: true }, token);
+    expect(r.error).toBeNull();
+    expect(r.status).toBe(302);
+    expect(r.location).toBe(`/invite/${token}?signed-in=1`);
+    expect(r.cookie).toContain("__Host-filigree_session=");
+    expect(await usersByEmail(email)).toHaveLength(1);
+    expect(await inviteRow(id)).toMatchObject({ signups: 1, used_count: 0 });
+  });
+
+  it("an invite sign-in lands on the invite page with the marker", async () => {
+    const ws = await setup();
+    const { token, id } = await insertInvite(ws);
+    const email = `${uid("in")}@allowed.example`;
+    const r = await oauthSignIn(listed, "google", { sub: uid("g"), email, email_verified: true }, token);
+    expect(r.location).toBe(`/invite/${token}?signed-in=1`);
+    // Admitted by the allowlist: the invite's sign-up count is untouched.
+    expect((await inviteRow(id)).signups).toBe(0);
+    // An expired invite still lands there (the page says it expired).
+    const expired = await insertInvite(ws, { expiresAt: Date.now() - 1 });
+    const again = await oauthSignIn(listed, "google", { sub: uid("g"), email: `${uid("in")}@allowed.example`, email_verified: true }, expired.token);
+    expect(again.location).toBe(`/invite/${expired.token}?signed-in=1`);
+  });
+
+  it("expired or used-up invite does not bypass the allowlist", async () => {
+    const ws = await setup();
+    const invites = [
+      await insertInvite(ws, { expiresAt: Date.now() - 1 }),
+      await insertInvite(ws, { maxUses: 2, usedCount: 2 }),
+      await insertInvite(ws, { maxUses: 2, signups: 2 }),
+    ];
+    for (const { token } of invites) {
+      const email = `${uid("out")}@elsewhere.example`;
+      const r = await oauthSignIn(listed, "google", { sub: uid("g"), email, email_verified: true }, token);
+      expect(r.error).toBe("signup_not_allowed");
+      expect(await usersByEmail(email)).toHaveLength(0);
+    }
+  });
+
+  it("a bypass sign-up still requires a verified email", async () => {
+    const ws = await setup();
+    const { token, id } = await insertInvite(ws);
+    const email = `${uid("out")}@elsewhere.example`;
+    const r = await oauthSignIn(listed, "github", { id: Math.floor(Math.random() * 1e9), login: uid("gh"), email, verified: false }, token);
+    expect(r.error).toBe("email_not_verified");
+    expect(await usersByEmail(email)).toHaveLength(0);
+    expect((await inviteRow(id)).signups).toBe(0);
+  });
+
+  it("a single-use invite admits only one bypass sign-up", async () => {
+    const ws = await setup();
+    const { token, id } = await insertInvite(ws, { maxUses: 1 });
+    const first = `${uid("one")}@elsewhere.example`;
+    expect((await oauthSignIn(listed, "google", { sub: uid("g"), email: first, email_verified: true }, token)).status).toBe(302);
+    expect((await inviteRow(id)).signups).toBe(1);
+    const second = `${uid("two")}@elsewhere.example`;
+    const r = await oauthSignIn(listed, "google", { sub: uid("g"), email: second, email_verified: true }, token);
+    expect(r.error).toBe("signup_not_allowed");
+    expect(await usersByEmail(second)).toHaveLength(0);
+  });
+
+  it("two bypass sign-ups whose reads both ran first: the later batch fails the CHECK and writes nothing", async () => {
+    const ws = await setup();
+    const { token, id } = await insertInvite(ws, { maxUses: 1 });
+    // The other sign-up commits between this callback's read (its first batch) and its write (the second).
+    let batches = 0;
+    const racing = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (++batches === 2) await target.prepare("UPDATE invites SET signups = signups + 1 WHERE id = ?").bind(id).run();
+            return target.batch(stmts);
+          };
+        }
+        const value = Reflect.get(target, prop) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const [users, sessions] = [await count("user"), await count("session")];
+    const email = `${uid("late")}@elsewhere.example`;
+    const r = await oauthSignIn(worker({ ALLOWED_EMAIL_DOMAINS: "allowed.example", DB: racing }), "google", { sub: uid("g"), email, email_verified: true }, token);
+    // The read saw a free slot; the write batch failed the CHECK.
+    expect(batches).toBe(2);
+    expect(r.error).toBe("signup_not_allowed");
+    expect(await usersByEmail(email)).toHaveLength(0);
+    expect([await count("user"), await count("session")]).toEqual([users, sessions]);
+    expect((await inviteRow(id)).signups).toBe(1);
+  });
+
+  it("any other failure of the write batch is sign_in_failed, not signup_not_allowed", async () => {
+    const ws = await setup();
+    const { token } = await insertInvite(ws, { maxUses: 1 });
+    const failing = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") return async () => Promise.reject(new Error("D1_ERROR: UNIQUE constraint failed: user.email: SQLITE_CONSTRAINT"));
+        const value = Reflect.get(target, prop) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const r = await oauthSignIn(worker({ ALLOWED_EMAIL_DOMAINS: "allowed.example", DB: failing }), "google", { sub: uid("g"), email: `${uid("x")}@elsewhere.example`, email_verified: true }, token);
+    expect(r.error).toBe("sign_in_failed");
+  });
+
+  it("a malformed invite parameter is ignored", async () => {
+    const ws = await setup();
+    const real = await insertInvite(ws);
+    for (const invite of ["https://evil.example", "../x", real.token.slice(0, 42), `${real.token}.x`]) {
+      const started = await startSignIn(listed, "google", invite);
+      expect(stateCookieValue(started.cookie).split("."), invite).toHaveLength(3);
+    }
+    const email = `${uid("in")}@allowed.example`;
+    setPendingProfile({ provider: "google", profile: { sub: uid("g"), email, email_verified: true } });
+    const { state, cookie } = await startSignIn(listed, "google", "../x");
+    const cb = await listed(new Request(`${BASE}/api/auth/callback/google?code=test-code&state=${state}`, { headers: { cookie } }));
+    expect(cb.status).toBe(302);
+    expect(cb.headers.get("location")).toBe("/?signed-in=1");
+
+    // A valid token is kept as the cookie's fourth part.
+    const ok = await startSignIn(listed, "github", real.token);
+    expect(stateCookieValue(ok.cookie).split(".")[3]).toBe(real.token);
+  });
+});
+

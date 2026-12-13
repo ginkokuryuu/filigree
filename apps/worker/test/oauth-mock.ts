@@ -209,8 +209,9 @@ export async function errorOf(res: Response): Promise<string | null> {
 export type Started = { state: string; cookie: string; location: URL };
 
 /** GET /api/auth/<provider>: the state from the authorization URL and the state cookie it set. */
-export async function startSignIn(handler: Handler, provider: "google" | "github"): Promise<Started> {
-  const res = await handler(new Request(`${BASE}/api/auth/${provider}`));
+export async function startSignIn(handler: Handler, provider: "google" | "github", invite?: string): Promise<Started> {
+  const query = invite === undefined ? "" : `?invite=${encodeURIComponent(invite)}`;
+  const res = await handler(new Request(`${BASE}/api/auth/${provider}${query}`));
   if (res.status !== 302) throw new Error(`GET /api/auth/${provider} ${res.status}: ${await res.text()}`);
   const location = new URL(res.headers.get("location")!);
   authorizations[provider] = location;
@@ -245,19 +246,20 @@ export async function readResult(res: Response, prevCookie: string): Promise<Sig
 
 /** Runs one browser-shaped OAuth sign-in: GET /api/auth/<provider>, then GET /api/auth/callback/<provider>
  *  with the state from the authorization URL and the cookie the first response set. */
-export async function oauthSignIn(handler: Handler, provider: "google", profile: GoogleProfile): Promise<SignInResult>;
-export async function oauthSignIn(handler: Handler, provider: "github", profile: GithubProfile): Promise<SignInResult>;
+export async function oauthSignIn(handler: Handler, provider: "google", profile: GoogleProfile, invite?: string): Promise<SignInResult>;
+export async function oauthSignIn(handler: Handler, provider: "github", profile: GithubProfile, invite?: string): Promise<SignInResult>;
 export async function oauthSignIn(
   handler: Handler,
   provider: "google" | "github",
   profile: GoogleProfile | GithubProfile,
+  invite?: string,
 ): Promise<SignInResult> {
   setPendingProfile(
     provider === "google"
       ? { provider, profile: profile as GoogleProfile }
       : { provider, profile: profile as GithubProfile },
   );
-  const { state, cookie } = await startSignIn(handler, provider);
+  const { state, cookie } = await startSignIn(handler, provider, invite);
   const cb = await handler(
     new Request(`${BASE}/api/auth/callback/${provider}?code=test-code&state=${state}`, { headers: { cookie } }),
   );

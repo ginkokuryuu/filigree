@@ -20,6 +20,7 @@ import {
   WorkspaceRuntimeProvider,
   type RuntimeHandlers,
 } from "@/lib/workspace-runtime";
+import { ProjectDialogProvider } from "./project-dialog";
 import { Sidebar } from "./sidebar";
 
 /** True when a key press is typing into a field (so single-key shortcuts stay off). */
@@ -171,9 +172,11 @@ export const WorkspaceLayout = observer(function WorkspaceLayout() {
   return (
     <WorkspaceRuntimeProvider runtime={runtime}>
       <CreateIssueProvider>
-        <Shell workspaceName={runtime.workspace.name}>
-          <Outlet />
-        </Shell>
+        <ProjectDialogProvider>
+          <Shell workspaceName={runtime.workspace.name}>
+            <Outlet />
+          </Shell>
+        </ProjectDialogProvider>
       </CreateIssueProvider>
     </WorkspaceRuntimeProvider>
   );

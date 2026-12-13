@@ -70,11 +70,17 @@ export async function createWorkspace(env: Env, ws: NewWorkspace): Promise<Creat
       firstProject: ws.firstProject,
     });
     return { ok: true, projectId };
-  } catch {
-    await db.batch([
-      db.prepare("DELETE FROM workspace_memberships WHERE workspace_id = ?").bind(ws.id),
-      db.prepare("DELETE FROM workspaces WHERE id = ?").bind(ws.id),
-    ]);
+  } catch (e) {
+    console.error("filigree: initialising workspace failed", ws.id, e);
+    try {
+      await db.batch([
+        db.prepare("DELETE FROM workspace_memberships WHERE workspace_id = ?").bind(ws.id),
+        db.prepare("DELETE FROM workspaces WHERE id = ?").bind(ws.id),
+      ]);
+    } catch (rollback) {
+      // The slug stays taken until someone deletes the rows by hand; the caller still gets init_failed.
+      console.error("filigree: rolling back workspace failed", ws.id, rollback);
+    }
     return { ok: false, error: "init_failed" };
   }
 }

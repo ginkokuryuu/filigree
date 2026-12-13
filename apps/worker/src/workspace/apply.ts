@@ -1,11 +1,14 @@
 // The server's write path: replay check, permission and scope checks, apply, issue keys, activity, sync log.
 // Everything runs synchronously inside one `transactionSync`; any reject throws and rolls it back.
 import {
+  DEFAULT_WORKFLOW_STATES,
   can,
   canEditComment,
   canSeeProject,
+  defaultProjectColor,
   formatIssueKey,
   labelNameKey,
+  type LabelColor,
   type Action,
   type Activity,
   type ActivityField,
@@ -14,7 +17,10 @@ import {
   type IssueLabel,
   type IssuePatch,
   type Label,
+  type Project,
+  type ProjectMember,
   type Role,
+  type WorkflowState,
 } from "@filigree/domain";
 import {
   OP_SCOPE,
@@ -197,6 +203,12 @@ export function applyTransaction(
 
 /** The permission each op kind needs. */
 const OP_ACTION: Record<Op["kind"], Action> = {
+  // Plus the owner rules (only an owner grants or takes `owner`; the last owner stays), checked in apply.
+  "member.setRole": "member.manage",
+  "member.remove": "member.manage",
+  "project.create": "project.manage",
+  "project.update": "project.manage",
+  "project.setMembers": "project.manage",
   "issue.create": "issue.write",
   "issue.update": "issue.write",
   "issue.addLabel": "issue.write",
@@ -284,12 +296,180 @@ function applyWorkspaceOps(
         mirrored.push({ table: "labels", labelId: op.labelId });
         break;
       }
+      case "member.setRole": {
+        const target = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", op.userId);
+        if (!target) throw new Reject("not_found", `${at}: ${op.userId} is not a member`);
+        if (target.role === op.role) break; // no change: a no-op
+        if ((target.role === "owner" || op.role === "owner") && role !== "owner") {
+          throw new Reject("forbidden", `${at}: only an owner grants or takes the owner role`);
+        }
+        if (target.role === "owner" && ownerCount(db) <= 1) throw new Reject("conflict", `${at}: the last owner cannot be downgraded`);
+        db.all("UPDATE members SET role = ? WHERE user_id = ?", op.role, op.userId);
+        changes.push(
+          appendChange(
+            db,
+            { txId: tx.id, actor, entity: "member", entityId: op.userId, projectId: null, action: "update", data: { role: op.role } },
+            now,
+          ),
+        );
+        mirrored.push({ table: "members", userId: op.userId });
+        break;
+      }
+      case "member.remove": {
+        checkRemovalOf(db, at, role, op.userId);
+        db.all("DELETE FROM members WHERE user_id = ?", op.userId);
+        changes.push(
+          appendChange(db, { txId: tx.id, actor, entity: "member", entityId: op.userId, projectId: null, action: "delete", data: {} }, now),
+        );
+        mirrored.push({ table: "members", userId: op.userId });
+        // Their private-project memberships go too: a later re-invite must not restore them. One scan by
+        // user, decided row by row (split-decomposable, rule 2).
+        const left = db.all<{ project_id: string }>("DELETE FROM project_members WHERE user_id = ? RETURNING project_id", op.userId);
+        for (const { project_id: projectId } of left.sort((a, b) => a.project_id.localeCompare(b.project_id))) {
+          changes.push(logProjectMemberDelete(db, tx.id, actor, { projectId, userId: op.userId }, now));
+          mirrored.push({ table: "project_members", userId: op.userId, projectId });
+        }
+        break;
+      }
+      case "project.create": {
+        if (db.first("SELECT 1 AS x FROM projects WHERE id = ?", op.projectId)) {
+          throw new Reject("conflict", `${at}: project ${op.projectId} already exists`);
+        }
+        checkProjectKey(db, at, op.key, op.projectId);
+        const color =
+          op.color ?? defaultProjectColor(op.projectId, db.all<{ id: string; color: LabelColor | null }>("SELECT id, color FROM projects WHERE archived_at IS NULL"));
+        const project: Project = {
+          id: op.projectId,
+          key: op.key,
+          name: op.name,
+          visibility: op.visibility,
+          createdAt: now,
+          archivedAt: null,
+          color,
+        };
+        changes.push(...createProject(db, tx.id, actor, project, now));
+        mirrored.push({ table: "projects", projectId: project.id });
+        break;
+      }
+      case "project.update": {
+        if (!db.first("SELECT 1 AS x FROM projects WHERE id = ?", op.projectId)) {
+          throw new Reject("not_found", `${at}: project ${op.projectId} not found`);
+        }
+        const patch: Partial<Project> = {};
+        if (op.patch.key !== undefined) {
+          checkProjectKey(db, at, op.patch.key, op.projectId);
+          patch.key = op.patch.key;
+        }
+        if (op.patch.name !== undefined) patch.name = op.patch.name;
+        if (op.patch.visibility !== undefined) patch.visibility = op.patch.visibility;
+        if (op.patch.color !== undefined) patch.color = op.patch.color;
+        if (Object.keys(patch).length === 0) throw new Reject("invalid", `${at}: patch sets no field`);
+        updateRow(db, "project", patch, op.projectId);
+        changes.push(
+          appendChange(
+            db,
+            { txId: tx.id, actor, entity: "project", entityId: op.projectId, projectId: op.projectId, action: "update", data: patch },
+            now,
+          ),
+        );
+        mirrored.push({ table: "projects", projectId: op.projectId });
+        break;
+      }
+      case "project.setMembers": {
+        if (!db.first("SELECT 1 AS x FROM projects WHERE id = ?", op.projectId)) {
+          throw new Reject("not_found", `${at}: project ${op.projectId} not found`);
+        }
+        const want = new Set(op.userIds);
+        for (const userId of want) checkMember(db, at, userId);
+        const have = new Set(
+          db.all<{ user_id: string }>("SELECT user_id FROM project_members WHERE project_id = ?", op.projectId).map((r) => r.user_id),
+        );
+        for (const userId of [...have].filter((u) => !want.has(u)).sort()) {
+          db.all("DELETE FROM project_members WHERE project_id = ? AND user_id = ?", op.projectId, userId);
+          changes.push(logProjectMemberDelete(db, tx.id, actor, { projectId: op.projectId, userId }, now));
+          mirrored.push({ table: "project_members", userId, projectId: op.projectId });
+        }
+        for (const userId of [...want].filter((u) => !have.has(u)).sort()) {
+          const row: ProjectMember = { projectId: op.projectId, userId };
+          insertEntity(db, "project_member", row);
+          changes.push(logInsert(db, tx.id, actor, "project_member", row, now));
+          mirrored.push({ table: "project_members", userId, projectId: op.projectId });
+        }
+        break;
+      }
       default:
         throw new Reject("invalid", `${at}: not a workspace-scope op`);
     }
   });
   if (mirrored.length > 0) onMirrorChanged(mirrored);
   return { changes, created: [] };
+}
+
+/**
+ * Inserts a project with its counter and its default workflow states, and logs the project and the
+ * states (rule 9; the counter is internal and not synced). The one copy of this: `project.create` and
+ * `WorkspaceObject.init` both call it. The states get new ids and positions 0-4, in
+ * `DEFAULT_WORKFLOW_STATES` order. Returns the changes, the project's first.
+ */
+export function createProject(db: CountingSql, txId: string, actor: Actor, project: Project, now: number): Change[] {
+  insertEntity(db, "project", project);
+  const changes = [logInsert(db, txId, actor, "project", project, now)];
+  db.all("INSERT INTO counters (project_id, issue_counter) VALUES (?, 0)", project.id);
+  DEFAULT_WORKFLOW_STATES.forEach((s, position) => {
+    const state: WorkflowState = { id: crypto.randomUUID(), projectId: project.id, ...s, position };
+    insertEntity(db, "workflow_state", state);
+    changes.push(logInsert(db, txId, actor, "workflow_state", state, now));
+  });
+  return changes;
+}
+
+/**
+ * Whether `actorUserId` may remove `targetUserId` now: the same checks `member.remove` makes in apply,
+ * run without writing (the dry run `DELETE /api/w/:id/members/:userId` asks for before it deletes the
+ * D1 membership).
+ */
+export function checkRemoval(sql: SqlStorage, actorUserId: string, targetUserId: string): { ok: true } | { ok: false; code: RejectCode; message: string } {
+  const db = new CountingSql(sql);
+  const at = "member.remove";
+  try {
+    const actor = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", actorUserId);
+    if (!actor) throw new Reject("forbidden", "not a member of this workspace");
+    if (!can(actor.role, OP_ACTION["member.remove"])) throw new Reject("forbidden", `${at}: not allowed`);
+    checkRemovalOf(db, at, actor.role, targetUserId);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof Reject) return { ok: false, code: e.code, message: e.message };
+    throw e;
+  }
+}
+
+/** The target is a member; an owner is removed only by an owner, and never the last one. */
+function checkRemovalOf(db: CountingSql, at: string, actorRole: Role, targetUserId: string): void {
+  const target = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", targetUserId);
+  if (!target) throw new Reject("not_found", `${at}: ${targetUserId} is not a member`);
+  if (target.role !== "owner") return;
+  if (actorRole !== "owner") throw new Reject("forbidden", `${at}: only an owner removes an owner`);
+  if (ownerCount(db) <= 1) throw new Reject("conflict", `${at}: the last owner cannot be removed`);
+}
+
+/** Owners in the workspace (a scan of `members`, which is small). */
+function ownerCount(db: CountingSql): number {
+  return db.first<{ n: number }>("SELECT count(*) AS n FROM members WHERE role = 'owner'")!.n;
+}
+
+/** Project keys are unique among every project, archived ones included (the column is UNIQUE). */
+function checkProjectKey(db: CountingSql, at: string, key: string, projectId: string): void {
+  const taken = db.first<{ id: string }>("SELECT id FROM projects WHERE key = ?", key);
+  if (taken && taken.id !== projectId) throw new Reject("conflict", `${at}: the key ${key} is taken`);
+}
+
+/** Appends the `delete` change of a `project_members` row, under its project. */
+function logProjectMemberDelete(db: CountingSql, txId: string, actor: Actor, row: ProjectMember, now: number): Change {
+  return appendChange(
+    db,
+    { txId, actor, entity: "project_member", entityId: entityId("project_member", row), projectId: row.projectId, action: "delete", data: {} },
+    now,
+  );
 }
 
 /**
@@ -502,7 +682,7 @@ function applyProjectOps(
 }
 
 /** `UPDATE <table> SET <fields> WHERE id = ?` for an entity keyed by `id`. */
-function updateRow<E extends "issue" | "label" | "comment">(db: CountingSql, entity: E, fields: Partial<EntityRows[E]>, id: string): void {
+function updateRow<E extends "issue" | "label" | "comment" | "project">(db: CountingSql, entity: E, fields: Partial<EntityRows[E]>, id: string): void {
   const cols = entityToRow(entity, fields);
   db.all(
     `UPDATE ${ENTITY_TABLE[entity]} SET ${Object.keys(cols)
@@ -528,6 +708,12 @@ function checkState(db: CountingSql, at: string, stateId: string, projectId: str
 function checkAssignee(db: CountingSql, at: string, userId: string): void {
   if (!db.first("SELECT 1 AS x FROM members WHERE user_id = ?", userId)) {
     throw new Reject("invalid", `${at}: assignee ${userId} is not a member`);
+  }
+}
+
+function checkMember(db: CountingSql, at: string, userId: string): void {
+  if (!db.first("SELECT 1 AS x FROM members WHERE user_id = ?", userId)) {
+    throw new Reject("invalid", `${at}: ${userId} is not a member`);
   }
 }
 

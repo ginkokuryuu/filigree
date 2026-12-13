@@ -1,5 +1,7 @@
 // GET /api/w/:workspaceId/sync: the sync WebSocket upgrade, forwarded to the workspace object.
-// Also the authorization shared with the snapshot route: D1 membership, then forwarding with the actor header.
+// Also the authorization shared with the snapshot route: the expected user, D1 membership, then forwarding
+// with the actor header.
+import { EXPECTED_USER_HEADER, EXPECTED_USER_PARAM } from "@filigree/sync";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { requireSession, type SessionVariables } from "../auth/session";
 import type { Env } from "../env";
@@ -20,6 +22,18 @@ const requireOwnOrigin: MiddlewareHandler = async (c, next) => {
   await next();
 };
 
+/**
+ * 401 when the client names the user it expects (`EXPECTED_USER_HEADER`, or `EXPECTED_USER_PARAM` on the
+ * upgrade) and that is not the session's user: its local store belongs to someone else, so it must not
+ * sync under this session (the client treats the 401 as 4401). Nothing named: nothing checked. Runs
+ * after `requireSession`.
+ */
+export const requireExpectedUser: MiddlewareHandler<WorkspaceRoute> = async (c, next) => {
+  const expected = c.req.header(EXPECTED_USER_HEADER) ?? c.req.query(EXPECTED_USER_PARAM);
+  if (expected !== undefined && expected !== c.get("user").id) return c.json({ error: "wrong_user" }, 401);
+  await next();
+};
+
 /** 403 unless the session's user has a D1 `workspace_memberships` row for `:workspaceId`. Runs after `requireSession`. */
 export const requireWorkspaceMembership: MiddlewareHandler<WorkspaceRoute> = async (c, next) => {
   const member = await c.env.DB.prepare("SELECT 1 AS x FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?")
@@ -35,13 +49,17 @@ export const requireWorkspaceMembership: MiddlewareHandler<WorkspaceRoute> = asy
  */
 export function forwardToWorkspace(c: Context<WorkspaceRoute>): Promise<Response> {
   const headers = new Headers(c.req.raw.headers);
-  const actor: ActorHeader = { userId: c.get("user").id, sessionExpiresAt: c.get("sessionExpiresAt") };
+  const actor: ActorHeader = {
+    userId: c.get("user").id,
+    sessionExpiresAt: c.get("sessionExpiresAt"),
+    sessionId: c.get("sessionId"),
+  };
   headers.set(ACTOR_HEADER, JSON.stringify(actor));
   headers.delete("cookie");
   return workspaceStub(c.env, c.req.param("workspaceId")!).fetch(new Request(c.req.raw, { headers }));
 }
 
-syncRoutes.get("/:workspaceId/sync", requireOwnOrigin, requireSession, requireWorkspaceMembership, (c) => {
+syncRoutes.get("/:workspaceId/sync", requireOwnOrigin, requireSession, requireExpectedUser, requireWorkspaceMembership, (c) => {
   if (c.req.header("upgrade")?.toLowerCase() !== "websocket") return c.json({ error: "expected_websocket" }, 426);
   return forwardToWorkspace(c);
 });

@@ -1,6 +1,6 @@
 // Dev-only writes behind the dev-endpoint guard (routes/dev.ts): seed rows and members added
 // directly. None of them logs `sync_log` changes (rule 9's dev seed exemption, Task 1.6).
-import { ACTIVITY_FIELDS, isValidProjectKey, LABEL_COLORS, PRIORITIES, type Role } from "@filigree/domain";
+import { ACTIVITY_FIELDS, isValidProjectKey, LABEL_COLORS, PRIORITIES, type Member, type Role } from "@filigree/domain";
 import { z } from "zod";
 
 const ROLES = ["owner", "admin", "member", "viewer"] as const satisfies readonly Role[];
@@ -152,6 +152,23 @@ export function upsertSeedRows<T extends SeedTable>(storage: DurableObjectStorag
   });
 }
 
+/**
+ * Inserts a `members` row, or updates the role, name and image of an existing one (its `joined_at`
+ * stays). The one member upsert: the dev member endpoint uses it unlogged, and an invite accept
+ * (`WorkspaceObject.addMember`) for a new member, logged.
+ */
+export function upsertMember(sql: SqlStorage, m: Member): void {
+  sql.exec(
+    `INSERT INTO members (user_id, role, name, image, joined_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET role = excluded.role, name = excluded.name, image = excluded.image`,
+    m.userId,
+    m.role,
+    m.name,
+    m.image,
+    m.joinedAt,
+  );
+}
+
 export type DevMember = { userId: string; role: Role; name: string; image: string | null; projectIds: readonly string[] };
 
 /**
@@ -164,15 +181,7 @@ export function upsertDevMember(storage: DurableObjectStorage, m: DevMember): bo
     for (const projectId of m.projectIds) {
       if (sql.exec("SELECT 1 FROM projects WHERE id = ?", projectId).toArray().length === 0) return false;
     }
-    sql.exec(
-      `INSERT INTO members (user_id, role, name, image, joined_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (user_id) DO UPDATE SET role = excluded.role, name = excluded.name, image = excluded.image`,
-      m.userId,
-      m.role,
-      m.name,
-      m.image,
-      Date.now(),
-    );
+    upsertMember(sql, { userId: m.userId, role: m.role, name: m.name, image: m.image, joinedAt: Date.now() });
     for (const projectId of m.projectIds) {
       sql.exec("INSERT INTO project_members (project_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING", projectId, m.userId);
     }

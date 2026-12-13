@@ -150,17 +150,33 @@ export async function okSubmit(stub: Stub, actor: Actor, t: Transaction) {
   return r;
 }
 
+/**
+ * A request to the Worker's entry point as the web app makes it: the session cookie when given, and
+ * `Origin` on every non-GET request (requireSameOrigin). `body` is sent as JSON.
+ */
+export function api(method: "GET" | "POST" | "DELETE", path: string, cookie: string | null = null, body?: unknown): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (cookie !== null) headers.cookie = cookie;
+  if (method !== "GET") headers.origin = ORIGIN;
+  if (body !== undefined) headers["content-type"] = "application/json";
+  return exports.default.fetch(
+    new Request(`${ORIGIN}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: "manual" }),
+  );
+}
+
 export type UpgradeOptions = {
   /** The `Origin` header; null sends none. Default: `ORIGIN`. */
   origin?: string | null;
   headers?: Record<string, string>;
+  /** The upgrade URL's query, without `?`. */
+  query?: string;
 };
 
 /** `GET /api/w/:workspaceId/sync` with `Upgrade: websocket`, through the Worker's entry point. */
 export function syncUpgrade(workspaceId: string, cookie: string, opts: UpgradeOptions = {}): Promise<Response> {
   const origin = opts.origin === undefined ? ORIGIN : opts.origin;
   return exports.default.fetch(
-    new Request(`${ORIGIN}/api/w/${workspaceId}/sync`, {
+    new Request(`${ORIGIN}/api/w/${workspaceId}/sync${opts.query === undefined ? "" : `?${opts.query}`}`, {
       headers: { upgrade: "websocket", cookie, ...(origin === null ? {} : { origin }), ...opts.headers },
     }),
   );

@@ -35,9 +35,18 @@ export const LIVENESS_TIMEOUT_MS = 10_000;
  * (a new entity, op kind or message field it would fail to parse): that client is then told to reload
  * instead of reconnecting forever. A bump needs no migration: the outbox survives the reload.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 /** The snapshot request header carrying `PROTOCOL_VERSION`; a missing or other value is answered 426. */
 export const PROTOCOL_HEADER = "x-filigree-protocol";
+
+/**
+ * The user the client expects to be signed in as (the user its local store belongs to): this header on
+ * a snapshot request, and `EXPECTED_USER_PARAM` in the sync upgrade's query (a browser cannot set
+ * headers on a WebSocket). The Worker answers 401 when either names another user than the session's,
+ * and the client treats that as close code 4401 (the session ended). Absent, nothing is checked.
+ */
+export const EXPECTED_USER_HEADER = "x-filigree-user";
+export const EXPECTED_USER_PARAM = "user";
 
 /**
  * WebSocket close codes the object sends (Task 1.7): 1007 a frame that fails `parseClientMessage`; 4401

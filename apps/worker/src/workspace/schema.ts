@@ -72,4 +72,12 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
         created_at INTEGER, PRIMARY KEY (issue_id, created_at, id)) WITHOUT ROWID`);
     },
   },
+  {
+    // Task 2.2: a project's swatch, a `LABEL_COLORS` key. Existing projects keep NULL (the hash pick):
+    // a backfill here would not be logged, so clients would never see it. Not indexed.
+    version: 3,
+    up: (sql) => {
+      sql.exec("ALTER TABLE projects ADD COLUMN color TEXT");
+    },
+  },
 ];

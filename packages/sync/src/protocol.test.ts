@@ -3,6 +3,8 @@ import { ZodError } from "zod";
 import {
   ISSUE_UPDATE_ALL_FIELDS_BUDGET,
   OP_SCOPE,
+  PROJECT_MEMBER_DELETE_BUDGET,
+  PROJECT_MEMBER_INSERT_BUDGET,
   PROTOCOL_VERSION,
   ROWS_WRITTEN_BUDGET,
   TX_MAX_BYTES,
@@ -14,6 +16,7 @@ import {
   projectObjectName,
   rejectableTxId,
   snapshotPage,
+  transaction,
   workspaceObjectName,
   type ClientMessage,
   type Change,
@@ -205,15 +208,25 @@ describe("objects and budgets", () => {
       "issue.update",
       "label.create",
       "label.update",
+      "member.remove",
+      "member.setRole",
+      "project.create",
+      "project.setMembers",
+      "project.update",
     ]);
     expect(Object.keys(OP_SCOPE).sort()).toEqual(kinds);
     expect(Object.keys(ROWS_WRITTEN_BUDGET).sort()).toEqual(kinds);
     expect(Object.entries(OP_SCOPE).filter(([, s]) => s === "workspace").map(([k]) => k).sort()).toEqual([
       "label.create",
       "label.update",
+      "member.remove",
+      "member.setRole",
+      "project.create",
+      "project.setMembers",
+      "project.update",
     ]);
   });
-  it("budgets are decision 0003's Task 2.1 column", () => {
+  it("budgets are decision 0003's Task 2.1 column, plus Task 2.2's measured workspace ops", () => {
     expect(ROWS_WRITTEN_BUDGET).toEqual({
       "issue.create": 9,
       "issue.update": 7,
@@ -223,8 +236,14 @@ describe("objects and budgets", () => {
       "comment.update": 3,
       "label.create": 4,
       "label.update": 3,
+      "member.setRole": 3,
+      "member.remove": 3,
+      "project.create": 21,
+      "project.update": 4,
+      "project.setMembers": 1,
     });
     expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(11);
+    expect([PROJECT_MEMBER_INSERT_BUDGET, PROJECT_MEMBER_DELETE_BUDGET]).toEqual([3, 2]);
   });
 });
 
@@ -320,5 +339,74 @@ describe("version skew", () => {
       message = describeZodError(e as ZodError);
     }
     expect(message).toMatch(/^tx\.ops\.0\.patch\.priority: /);
+  });
+});
+
+describe("Task 2.2 ops", () => {
+  const projectId = uuid(60);
+  const workspaceOps: Op[] = [
+    { kind: "member.setRole", userId: "u2", role: "admin" },
+    { kind: "member.setRole", userId: "u2", role: "owner" },
+    { kind: "project.create", projectId, key: "API", name: "Backend", visibility: "private" },
+    { kind: "project.create", projectId, key: "API", name: "Backend", visibility: "workspace", color: "teal" },
+    { kind: "project.update", projectId: "p1", patch: { key: "APP", name: "App", visibility: "workspace", color: "rose" } },
+    { kind: "project.update", projectId: "p1", patch: { visibility: "private" } },
+    { kind: "project.setMembers", projectId: "p1", userIds: ["u1", "u2"] },
+    { kind: "project.setMembers", projectId: "p1", userIds: [] },
+  ];
+
+  it.each(workspaceOps.map((o, i) => [i, o] as const))("round-trips workspace op %i on the socket", (_i, o) => {
+    const m = { t: "tx", tx: tx({ projectId: null, ops: [o] }) };
+    expect(roundTrip(parseClientMessage, m)).toEqual(m);
+  });
+
+  it("every new kind is workspace scope", () => {
+    for (const kind of ["member.setRole", "member.remove", "project.create", "project.update", "project.setMembers"] as const) {
+      expect(OP_SCOPE[kind]).toBe("workspace");
+    }
+  });
+
+  it("member.remove is a valid transaction but never a socket frame", () => {
+    const remove = tx({ projectId: null, ops: [{ kind: "member.remove", userId: "u2" }] });
+    expect(transaction.parse(remove)).toEqual(remove);
+    const raw = JSON.stringify({ t: "tx", tx: remove });
+    expect(() => parseClientMessage(raw)).toThrow(ZodError);
+    // Answerable: the object rejects it `invalid` rather than closing the socket.
+    expect(rejectableTxId(raw)).toBe(remove.id);
+    const mixed = tx({ projectId: null, ops: [workspaceOps[0]!, { kind: "member.remove", userId: "u2" }] });
+    expect(() => parseClientMessage(JSON.stringify({ t: "tx", tx: mixed }))).toThrow(ZodError);
+  });
+
+  it("rejects bad values", () => {
+    const bad: unknown[] = [
+      { kind: "member.setRole", userId: "u2", role: "god" },
+      { kind: "member.setRole", userId: "", role: "admin" },
+      { kind: "project.create", projectId: "p1", key: "API", name: "Backend", visibility: "workspace" },
+      { kind: "project.create", projectId, key: "api", name: "Backend", visibility: "workspace" },
+      { kind: "project.create", projectId, key: "API", name: " ", visibility: "workspace" },
+      { kind: "project.create", projectId, key: "API", name: "Backend", visibility: "secret" },
+      { kind: "project.create", projectId, key: "API", name: "Backend", visibility: "workspace", color: "#123456" },
+      { kind: "project.update", projectId: "p1", patch: {} },
+      { kind: "project.update", projectId: "p1", patch: { archivedAt: 1 } },
+      { kind: "project.update", projectId: "p1", patch: { key: "1AB" } },
+      { kind: "project.setMembers", projectId: "p1", userIds: [""] },
+      { kind: "project.setMembers", projectId: "p1", userIds: Array.from({ length: 1001 }, (_, i) => `u${i}`) },
+    ];
+    for (const o of bad) {
+      const t = tx({ projectId: null, ops: [o as Op] });
+      expect(() => roundTrip(parseClientMessage, { t: "tx", tx: t }), JSON.stringify(o).slice(0, 80)).toThrow(ZodError);
+    }
+  });
+
+  it("a project change carries its colour", () => {
+    const c: Change = {
+      ...change,
+      entity: "project",
+      entityId: "p1",
+      projectId: "p1",
+      action: "update",
+      data: { color: "teal" },
+    };
+    expect(roundTrip(parseServerMessage, { t: "changes", changes: [c], more: false })).toEqual({ t: "changes", changes: [c], more: false });
   });
 });

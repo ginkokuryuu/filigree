@@ -116,11 +116,15 @@ describe("projectSwatch", () => {
   it("is stable for an id and never grey", () => {
     const ids = Array.from({ length: 200 }, (_, i) => `project-${i}`);
     for (const id of ids) {
-      expect(projectSwatch(id)).toBe(projectSwatch(id));
-      expect(projectSwatch(id)).not.toBe("grey");
-      expect(LABEL_KEYS).toContain(projectSwatch(id));
+      expect(projectSwatch({ id })).toBe(projectSwatch({ id, color: null }));
+      expect(projectSwatch({ id })).not.toBe("grey");
+      expect(LABEL_KEYS).toContain(projectSwatch({ id }));
     }
     // Spread over the keys rather than stuck on one.
-    expect(new Set(ids.map(projectSwatch)).size).toBeGreaterThan(5);
+    expect(new Set(ids.map((id) => projectSwatch({ id }))).size).toBeGreaterThan(5);
+  });
+
+  it("is the stored colour when the project has one", () => {
+    expect(projectSwatch({ id: "project-1", color: "teal" })).toBe("teal");
   });
 });

@@ -8,6 +8,7 @@ import {
   CLOSE_UPDATE_REQUIRED,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
+  EXPECTED_USER_HEADER,
   type Change,
   type ClientMessage,
   type EntityName,
@@ -32,6 +33,7 @@ const project = (id: string, key: string): Project => ({
   visibility: "workspace",
   createdAt: 1,
   archivedAt: null,
+  color: null,
 });
 const state = (id: string, projectId: string): WorkflowState => ({
   id,
@@ -133,6 +135,8 @@ class FakeServer {
   readonly requests: (Query & { path: string })[] = [];
   /** The protocol header of each request, in order. */
   readonly protocols: (string | null)[] = [];
+  /** The expected-user header of each request, in order. */
+  readonly users: (string | null)[] = [];
   constructor(private readonly handler: (q: Query) => Reply) {}
 
   readonly fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -141,6 +145,7 @@ class FakeServer {
     const q: Query = { cursor: url.searchParams.get("cursor"), projects: projects === null ? null : projects.split(",") };
     this.requests.push({ ...q, path: url.pathname });
     this.protocols.push(new Headers(init?.headers).get(PROTOCOL_HEADER));
+    this.users.push(new Headers(init?.headers).get(EXPECTED_USER_HEADER));
     const aborted = new Promise<never>((_, reject) =>
       init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
     );
@@ -1637,5 +1642,45 @@ describe("liveness deadlines", () => {
     await chatter((KEEPALIVE_MS + LIVENESS_TIMEOUT_MS) * 2);
     expect(client.status).toBe("live");
     expect(sockets).toHaveLength(2);
+  });
+});
+
+describe("Task 2.2", () => {
+  it("member and project ops are workspace transactions; member.remove never goes on the socket", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    await goLive(socket(), 10);
+
+    const ops = [
+      { kind: "member.setRole" as const, userId: "u2", role: "admin" as const },
+      { kind: "project.create" as const, projectId: uuidv7(), key: "OPS", name: "Ops", visibility: "workspace" as const, color: "teal" as const },
+      { kind: "project.update" as const, projectId: "p1", patch: { name: "Website" } },
+      { kind: "project.setMembers" as const, projectId: "p2", userIds: [ME] },
+    ];
+    for (const op of ops) client.mutate([op]);
+    const sent = socket().messages().flatMap((m) => (m.t === "tx" ? [m.tx] : []));
+    expect(sent.map((t) => [t.projectId, t.ops[0]!.kind])).toEqual(ops.map((o) => [null, o.kind]));
+    expect(store.projects.get("p1")?.name).toBe("Website");
+
+    expect(() => client.mutate([{ kind: "member.remove", userId: "u2" }])).toThrow(/not accepted on the socket/);
+    expect(store.pendingTransactions()).toHaveLength(4);
+  });
+
+  it("the snapshot and the socket name the user the store belongs to", async () => {
+    const { store } = await newStore();
+    const { client, server, socket } = newClient(store, pagedServer([fullSnapshot()]), { userId: ME });
+    await client.start();
+    expect(server.users).toEqual([ME]);
+    expect(new URL(socket().url).searchParams.get("user")).toBe(ME);
+  });
+
+  it("a snapshot answered 401 (another user's session) ends the session as 4401 does", async () => {
+    const { store } = await newStore();
+    const { client, onSignedOut, sockets } = newClient(store, new FakeServer(() => 401), { userId: ME });
+    await client.start();
+    expect(onSignedOut).toHaveBeenCalledOnce();
+    expect(sockets).toHaveLength(0);
+    expect(client.status).toBe("offline");
   });
 });

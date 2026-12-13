@@ -1,6 +1,7 @@
 // Google and GitHub sign-in (decision 0005): our own authorization-code flows (providers.ts) and our own code
 // for users, accounts and linking. The callback keeps the measured shape of spikes/auth/src/raw-auth.ts: the
 // provider's own requests, one D1 read and one batched D1 write. No JWKS fetch and no other round trip.
+// An invite link (Task 2.2) rides along in the state cookie and can admit a sign-up past the allowlist.
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import type { Env } from "../env";
@@ -13,7 +14,9 @@ import {
   type Credentials,
   type Provider,
 } from "./providers";
-import { clearSessionCookie, createSession, deleteSession, sessionToken, setSessionCookie } from "./session";
+import { forEachHost } from "../workspace/cross-project";
+import { inviteStatus, type InviteState } from "../routes/invites";
+import { clearSessionCookie, createSession, deleteSession, sessionToken, setSessionCookie, sha256, TOKEN_SHAPE } from "./session";
 
 export type { Provider } from "./providers";
 const PROVIDERS: readonly Provider[] = ["google", "github"];
@@ -138,6 +141,12 @@ function clearStateCookie(c: C): void {
   setCookie(c, STATE_COOKIE, "", { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 0 });
 }
 
+/** The invite lookup, run in the same `DB.batch` as `LOOKUP_SQL` when the sign-in carries an invite token. */
+const INVITE_SQL = "SELECT id, expires_at, used_count, max_uses, signups FROM invites WHERE token_hash = ?";
+
+/** The CHECK on `invites` a bypass sign-up fails when another took the last slot first (db/schema.ts). */
+const SIGNUPS_CHECK = /CHECK constraint failed: invites_signups_max\b/;
+
 /** The (account, user) lookup: the account by (provider, account id) first, else the user by email. */
 const LOOKUP_SQL =
   "SELECT u.id AS userId, u.email_verified AS emailVerified, 1 AS linked FROM account a JOIN user u ON u.id = a.user_id WHERE a.provider_id = ?1 AND a.account_id = ?2 " +
@@ -153,8 +162,9 @@ async function callback(c: C, provider: Provider): Promise<Response> {
   const cred = credentials(c.env, provider);
   if (!cred) return c.notFound();
 
-  // 1. state
-  const [cookieProvider, cookieState, verifier] = (stateCookie ?? "").split(".");
+  // 1. state (and the invite token, validated again: the cookie is ours, but cheap to check)
+  const [cookieProvider, cookieState, verifier, cookieInvite] = (stateCookie ?? "").split(".");
+  const inviteToken = cookieInvite !== undefined && TOKEN_SHAPE.test(cookieInvite) ? cookieInvite : null;
   const state = c.req.query("state");
   if (!cookieState || !state || cookieState !== state || cookieProvider !== provider) return refuse(c, "state_mismatch");
   if (provider === "google" && !verifier) return refuse(c, "state_mismatch");
@@ -169,15 +179,24 @@ async function callback(c: C, provider: Provider): Promise<Response> {
   const email = id.email === null ? null : normaliseEmail(id.email);
   const emailVerified = id.emailVerified && email !== null;
 
-  // 4. one D1 read
+  // 4. one D1 read: with an invite, the invite lookup goes in the same batch
   const db = c.env.DB;
   const now = Date.now();
-  let found: { userId: string; emailVerified: number; linked: number } | null;
+  type Found = { userId: string; emailVerified: number; linked: number };
+  let found: Found | null;
+  let invite: (InviteState & { id: string }) | null = null;
   try {
-    found = await db
-      .prepare(LOOKUP_SQL)
-      .bind(provider, id.accountId, email)
-      .first<{ userId: string; emailVerified: number; linked: number }>();
+    const lookup = db.prepare(LOOKUP_SQL).bind(provider, id.accountId, email);
+    if (inviteToken === null) {
+      found = await lookup.first<Found>();
+    } else {
+      const [accounts, invites] = await db.batch<Found | (InviteState & { id: string })>([
+        lookup,
+        db.prepare(INVITE_SQL).bind(await sha256(inviteToken)),
+      ]);
+      found = (accounts!.results[0] as Found | undefined) ?? null;
+      invite = (invites!.results[0] as (InviteState & { id: string }) | undefined) ?? null;
+    }
   } catch {
     return refuse(c, "sign_in_failed");
   }
@@ -197,9 +216,13 @@ async function callback(c: C, provider: Provider): Promise<Response> {
     userId = found.userId;
     writes.push(insertAccount(userId));
   } else {
-    // rule 3: a new user only from a provider-verified email on the allowlist
+    // rule 3: a new user only from a provider-verified email on the allowlist, or (the email still verified
+    // first) one a valid invite admits; that sign-up is counted, so a leaked link admits at most max_uses
     if (!emailVerified || email === null) return refuse(c, "email_not_verified");
-    if (!signUpAllowed(c.env, email)) return refuse(c, "signup_not_allowed");
+    if (!signUpAllowed(c.env, email)) {
+      if (invite === null || inviteStatus(invite, now) !== "valid") return refuse(c, "signup_not_allowed");
+      writes.push(db.prepare("UPDATE invites SET signups = signups + 1 WHERE id = ?").bind(invite.id));
+    }
     userId = crypto.randomUUID();
     writes.push(
       db
@@ -216,24 +239,40 @@ async function callback(c: C, provider: Provider): Promise<Response> {
   writes.push(session.statement);
   try {
     await db.batch(writes);
-  } catch {
+  } catch (e) {
+    // The invite's last sign-up slot went to another sign-up since the read: D1 rolled the batch back.
+    if (SIGNUPS_CHECK.test(String(e))) return refuse(c, "signup_not_allowed");
     return refuse(c, "sign_in_failed"); // e.g. two first sign-ups racing on the unique email
   }
 
   // 7. session cookie. The marker tells the app to drop the previous user's cached session and local
-  // data before it reads them (apps/web/src/lib/session.ts).
+  // data before it reads them (apps/web/src/lib/session.ts), on any path. With an invite that exists, the
+  // user lands on its page; the path is built here from the validated token, never taken from a request.
   setSessionCookie(c, session.token);
-  return c.redirect("/?signed-in=1", 302);
+  return c.redirect(invite !== null && inviteToken !== null ? `/invite/${inviteToken}?signed-in=1` : "/?signed-in=1", 302);
 }
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
 authRoutes.get("/providers", (c) => c.json({ providers: configuredProviders(c.env) }));
 
+/**
+ * Deletes the session, then asks each object of the user's workspaces to close that session's sockets
+ * (4401), so an open tab stops receiving changes at once. Only this session's: the user's other devices
+ * stay signed in. A failed close is logged; the session is gone either way.
+ */
 authRoutes.post("/sign-out", async (c) => {
   const token = sessionToken(c);
-  if (token) await deleteSession(c.env.DB, token);
+  const ended = token ? await deleteSession(c.env.DB, token) : null;
   clearSessionCookie(c);
+  if (ended !== null) {
+    const closes = ended.workspaceIds.map((workspaceId) =>
+      forEachHost(c.env, workspaceId, (stub) => stub.closeSessionSockets(ended.sessionId)),
+    );
+    for (const r of await Promise.allSettled(closes)) {
+      if (r.status === "rejected") console.error("filigree: closing sockets at sign-out failed", r.reason);
+    }
+  }
   return c.json({ ok: true });
 });
 
@@ -244,11 +283,15 @@ authRoutes.get("/:provider{google|github}", async (c) => {
   if (!cred) return c.notFound();
   const state = randomToken();
   const verifier = provider === "google" ? randomToken() : "";
+  // An invite token rides along as the cookie's fourth part, only in its own shape (it has no "."); anything
+  // else is ignored and sign-in goes on without it.
+  const invite = c.req.query("invite");
+  const inviteToken = invite !== undefined && TOKEN_SHAPE.test(invite) ? invite : null;
   const url =
     provider === "google"
       ? await googleAuthorizationUrl(cred, redirectUri(c, provider), state, verifier)
       : githubAuthorizationUrl(cred, redirectUri(c, provider), state);
-  setCookie(c, STATE_COOKIE, `${provider}.${state}.${verifier}`, {
+  setCookie(c, STATE_COOKIE, `${provider}.${state}.${verifier}${inviteToken === null ? "" : `.${inviteToken}`}`, {
     httpOnly: true,
     secure: true,
     sameSite: "Lax",

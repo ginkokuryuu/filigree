@@ -27,4 +27,9 @@ export const OP_SCOPE: Record<Op["kind"], "project" | "workspace"> = {
   "comment.update": "project",
   "label.create": "workspace",
   "label.update": "workspace",
+  "member.setRole": "workspace",
+  "member.remove": "workspace",
+  "project.create": "workspace",
+  "project.update": "workspace",
+  "project.setMembers": "workspace",
 };

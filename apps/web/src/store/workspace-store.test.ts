@@ -10,8 +10,8 @@ const W = "w1";
 const ME = "u1";
 
 const member: Member = { userId: ME, role: "member", name: "Ada", image: null, joinedAt: 1 };
-const p1: Project = { id: "p1", key: "WEB", name: "Web", visibility: "workspace", createdAt: 1, archivedAt: null };
-const p2: Project = { id: "p2", key: "API", name: "Api", visibility: "private", createdAt: 1, archivedAt: null };
+const p1: Project = { id: "p1", key: "WEB", name: "Web", visibility: "workspace", createdAt: 1, archivedAt: null, color: "red" };
+const p2: Project = { id: "p2", key: "API", name: "Api", visibility: "private", createdAt: 1, archivedAt: null, color: null };
 const pm2: ProjectMember = { projectId: "p2", userId: ME };
 const s1Backlog: WorkflowState = { id: "s1", projectId: "p1", name: "Backlog", category: "backlog", position: 0 };
 const s1Todo: WorkflowState = { id: "s2", projectId: "p1", name: "Todo", category: "unstarted", position: 1 };
@@ -774,7 +774,7 @@ describe("workspace store", () => {
     expect(store.issues.size).toBe(0);
     expect(store.pendingTransactions()).toEqual([tx1]);
     expect(await outboxInDb()).toEqual([tx1]);
-    expect(STORE_SCHEMA_VERSION).toBe(2);
+    expect(STORE_SCHEMA_VERSION).toBe(3);
 
     // The resnapshot it now needs; the next start keeps what it loads.
     store.loadSnapshotPage(fullSnapshot());
@@ -784,4 +784,55 @@ describe("workspace store", () => {
     expect(next.store.issues.get("i1")).toMatchObject({ priority: 0, title: "Unsent", pending: true });
   });
 
+  it("member and project ops show at once, as the server would apply them", async () => {
+    const { store } = await newStore();
+    const snap = fullSnapshot();
+    const other: Member = { userId: "u2", role: "member", name: "Bo", image: null, joinedAt: 2 };
+    snap.entities[0]!.rows.push({ ...other });
+    snap.entities[2]!.rows.push({ projectId: "p2", userId: "u2" });
+    store.loadSnapshotPage(snap);
+
+    store.applyLocal({ id: "tx-role", projectId: null, ops: [{ kind: "member.setRole", userId: "u2", role: "admin" }] });
+    expect(store.members.get("u2")?.role).toBe("admin");
+
+    store.applyLocal({
+      id: "tx-new",
+      projectId: null,
+      ops: [{ kind: "project.create", projectId: "p9", key: "OPS", name: "Ops", visibility: "private", color: "teal" }],
+    });
+    expect(store.projects.get("p9")).toMatchObject({ id: "p9", key: "OPS", name: "Ops", visibility: "private", color: "teal", archivedAt: null });
+
+    store.applyLocal({ id: "tx-upd", projectId: null, ops: [{ kind: "project.update", projectId: "p1", patch: { key: "SITE", color: "olive" } }] });
+    expect(store.projects.get("p1")).toMatchObject({ key: "SITE", name: "Web", color: "olive" });
+    // Its issues are rekeyed with it.
+    expect(store.issues.get("i1")?.key).toBe("SITE-1");
+
+    // The whole set is replaced: u2 leaves p2, ME stays, u3 joins.
+    store.applyLocal({ id: "tx-pm", projectId: null, ops: [{ kind: "project.setMembers", projectId: "p2", userIds: [ME, "u3"] }] });
+    const membersOf = (projectId: string) =>
+      [...store.projectMembers.values()].filter((m) => m.projectId === projectId).map((m) => m.userId).sort();
+    expect(membersOf("p2")).toEqual([ME, "u3"]);
+
+    // Rolled back, the confirmed rows show again.
+    for (const id of ["tx-role", "tx-new", "tx-upd", "tx-pm"]) store.rollback(id);
+    expect(store.members.get("u2")?.role).toBe("member");
+    expect(store.projects.has("p9")).toBe(false);
+    expect(store.projects.get("p1")).toMatchObject({ key: "WEB", color: "red" });
+    expect(store.issues.get("i1")?.key).toBe("WEB-1");
+    expect(membersOf("p2")).toEqual([ME, "u2"]);
+  });
+
+  it("a pending project.setMembers still applies over a server change to the set", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    store.applyLocal({ id: "tx-pm", projectId: null, ops: [{ kind: "project.setMembers", projectId: "p2", userIds: ["u3"] }] });
+    // Another admin adds u4 meanwhile: the pending set wins until the server answers.
+    store.applyChanges(W, [
+      change({ syncId: 11, entity: "project_member", entityId: "p2\u0000u4", projectId: "p2", action: "insert", data: { projectId: "p2", userId: "u4" } }),
+    ]);
+    const membersOf = () => [...store.projectMembers.values()].filter((m) => m.projectId === "p2").map((m) => m.userId).sort();
+    expect(membersOf()).toEqual(["u3"]);
+    store.rollback("tx-pm");
+    expect(membersOf()).toEqual([ME, "u4"]);
+  });
 });

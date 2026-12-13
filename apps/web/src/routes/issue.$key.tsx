@@ -277,7 +277,7 @@ export const IssuePage = observer(function IssuePage() {
             <span
               aria-hidden
               className="mr-1 size-2.5 shrink-0 rounded-[1px]"
-              style={{ background: `var(--label-${projectSwatch(project.id)})` }}
+              style={{ background: `var(--label-${projectSwatch(project)})` }}
             />
           )}
           <Link

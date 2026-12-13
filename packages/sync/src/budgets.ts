@@ -16,6 +16,18 @@ import type { Op } from "./protocol";
  *   `applied_tx` 1. As a no-op (the label already on, or not on, the issue): `applied_tx` 1.
  * - `label.create` 4: label 2 (row, `id` autoindex), `sync_log` 1, `applied_tx` 1.
  * - `label.update` 3: label 1, `sync_log` 1, `applied_tx` 1.
+ *
+ * Task 2.2 (workspace ops, admin-rare; measured):
+ * - `member.setRole` 3: member 1 (`role` is not indexed), `sync_log` 1, `applied_tx` 1.
+ * - `member.remove` 3 with no `project_members` row: member 1 (a delete counts the row, not its
+ *   autoindex entry), `sync_log` 1, `applied_tx` 1; plus `PROJECT_MEMBER_DELETE_BUDGET` per
+ *   `project_members` row deleted.
+ * - `project.create` 21: project 3 (the row, its `id` and `key` autoindexes), counter 1, 5 states × 2
+ *   (the row and its `id` autoindex), `sync_log` 6 (the project and its 5 states), `applied_tx` 1.
+ * - `project.update` 4 (a new key, the heaviest field): project 2 (the row and its `key` autoindex
+ *   entry), `sync_log` 1, `applied_tx` 1. Name, visibility and colour cost 3.
+ * - `project.setMembers` 1 for a set that changes nothing (`applied_tx` only); plus
+ *   `PROJECT_MEMBER_INSERT_BUDGET` per user added and `PROJECT_MEMBER_DELETE_BUDGET` per user removed.
  */
 export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "issue.create": 9,
@@ -26,7 +38,17 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "comment.update": 3,
   "label.create": 4,
   "label.update": 3,
+  "member.setRole": 3,
+  "member.remove": 3,
+  "project.create": 21,
+  "project.update": 4,
+  "project.setMembers": 1,
 };
+
+/** Rows written per `project_members` row a `project.setMembers` adds: the row and its autoindex 2, its change 1. */
+export const PROJECT_MEMBER_INSERT_BUDGET = 3;
+/** Rows written per `project_members` row a `member.remove` or `project.setMembers` deletes: the delete 1, its change 1. */
+export const PROJECT_MEMBER_DELETE_BUDGET = 2;
 
 /**
  * Maximum `rowsWritten` of an `issue.update` whose patch sets every field (all five changed): issue 4,

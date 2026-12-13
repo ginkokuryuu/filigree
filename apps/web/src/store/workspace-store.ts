@@ -110,7 +110,11 @@ export function projectOfRow(entity: EntityName, row: Row): string | null {
 }
 const projectOf = projectOfRow;
 
-/** The entities an op writes optimistically. The issue's `updatedAt` bump of a comment or label op waits for the server. */
+/**
+ * The entities an op writes optimistically. The issue's `updatedAt` bump of a comment or label op waits
+ * for the server. `project.setMembers` names only the users it keeps: the rows it removes depend on the
+ * store (`WorkspaceStore.targetsOf`), and `targets` tells whether it touches a row.
+ */
 function targetsOf(op: Op): [EntityName, string][] {
   switch (op.kind) {
     case "issue.create":
@@ -125,7 +129,23 @@ function targetsOf(op: Op): [EntityName, string][] {
     case "label.create":
     case "label.update":
       return [["label", op.labelId]];
+    case "member.setRole":
+    case "member.remove":
+      return [["member", op.userId]];
+    case "project.create":
+    case "project.update":
+      return [["project", op.projectId]];
+    case "project.setMembers":
+      return op.userIds.map((userId) => ["project_member", projectMemberId(op.projectId, userId)]);
   }
+}
+
+const projectMemberId = (projectId: string, userId: string): string => `${projectId}\u0000${userId}`;
+
+/** Whether `op` writes the row `entity`/`id`: a `project.setMembers` writes every membership row of its project. */
+function targets(op: Op, entity: EntityName, id: string): boolean {
+  if (op.kind === "project.setMembers") return entity === "project_member" && id.startsWith(`${op.projectId}\u0000`);
+  return targetsOf(op).some(([e, i]) => e === entity && i === id);
 }
 
 /** `WEB-7` → 7. */
@@ -146,6 +166,9 @@ function reportWriteError(e: unknown): void {
 
 /** What one store call changed: confirmed rows to persist, visible rows to rebuild, cursors, outbox. */
 class Pass {
+  /** `targetsOf`: the rows an op writes, as the store reads them (`WorkspaceStore.targetsOf`). */
+  constructor(private readonly targetsOf: (op: Op) => [EntityName, string][]) {}
+
   readonly dirty = entitySets();
   readonly touched = entitySets();
   readonly lastSyncIds: Record<ObjectName, SyncId | null> = {};
@@ -160,7 +183,7 @@ class Pass {
   }
 
   touchTx(p: PendingTx): void {
-    for (const op of p.tx.ops) for (const [entity, id] of targetsOf(op)) this.touch(entity, id);
+    for (const op of p.tx.ops) for (const [entity, id] of this.targetsOf(op)) this.touch(entity, id);
   }
 }
 
@@ -214,6 +237,22 @@ export class WorkspaceStore {
       clearObject: action,
     });
   }
+
+  private newPass(): Pass {
+    return new Pass(this.targetsOf);
+  }
+
+  /**
+   * `targetsOf`, plus, for a `project.setMembers`, every membership row of its project the store holds,
+   * confirmed or visible: the ones it removes are rebuilt too.
+   */
+  private readonly targetsOf = (op: Op): [EntityName, string][] => {
+    if (op.kind !== "project.setMembers") return targetsOf(op);
+    const ids = new Set(op.userIds.map((userId) => projectMemberId(op.projectId, userId)));
+    for (const [id, c] of this.confirmed.project_member) if (c.row.projectId === op.projectId) ids.add(id);
+    for (const [id, row] of this.visible.project_member) if (row.projectId === op.projectId) ids.add(id);
+    return [...ids].map((id) => ["project_member", id]);
+  };
 
   /** The sync cursor of each object (decision 0004 rule 4). */
   get lastSyncIds(): Readonly<Record<ObjectName, SyncId>> {
@@ -270,7 +309,7 @@ export class WorkspaceStore {
     const state = await this.persistence.load();
     if (state === null) return;
     runInAction(() => {
-      const pass = new Pass();
+      const pass = this.newPass();
       for (const e of state.entities) {
         // An entity this bundle does not know cannot be stored: the store schema version (persist.ts) changes with the entities.
         const confirmed = this.confirmed[e.entity];
@@ -299,7 +338,7 @@ export class WorkspaceStore {
    * page (`nextCursor === null`), so an interrupted snapshot restarts from page 1 on the next start.
    */
   loadSnapshotPage(page: SnapshotPage): void {
-    const pass = new Pass();
+    const pass = this.newPass();
     if (page.object !== null) {
       if (page.syncId === null) throw new Error("snapshot page 1 has no syncId");
       const previous = this.pendingSnapshot;
@@ -333,7 +372,7 @@ export class WorkspaceStore {
 
   /** Rows of a `?projects=` backfill page. Never touches `lastSyncIds` or `loadedProjects`. */
   loadBackfillPage(object: ObjectName, page: SnapshotPage): void {
-    const pass = new Pass();
+    const pass = this.newPass();
     for (const group of page.entities) {
       for (const row of group.rows) this.putRow(pass, object, group.entity, identityOf(group.entity, row), { ...row });
     }
@@ -341,7 +380,7 @@ export class WorkspaceStore {
   }
 
   markProjectsLoaded(object: ObjectName, projectIds: string[]): void {
-    const pass = new Pass();
+    const pass = this.newPass();
     const current = this.loaded[object] ?? [];
     this.setLoaded(pass, object, [...current, ...projectIds.filter((id) => !current.includes(id))]);
     this.finish(pass);
@@ -352,7 +391,7 @@ export class WorkspaceStore {
    * its pending transactions, which the server would reject `forbidden`.
    */
   dropProject(object: ObjectName, projectId: string): void {
-    const pass = new Pass();
+    const pass = this.newPass();
     this.removeProjectRows(pass, object, new Set([projectId]));
     this.pending = this.pending.filter((p) => {
       if (p.tx.projectId !== projectId) return true;
@@ -371,7 +410,7 @@ export class WorkspaceStore {
    * transactions, the outbox and `loadedProjects` are left alone.
    */
   clearProjects(object: ObjectName, projectIds: readonly string[]): void {
-    const pass = new Pass();
+    const pass = this.newPass();
     this.removeProjectRows(pass, object, new Set(projectIds));
     this.finish(pass);
   }
@@ -404,7 +443,7 @@ export class WorkspaceStore {
   applyChanges(object: ObjectName, changes: Change[]): void {
     this.refuseDuringSnapshot(object);
     if (changes.length === 0) return;
-    const pass = new Pass();
+    const pass = this.newPass();
     let upTo = this.cursors[object] ?? 0;
     for (const c of changes) {
       const current = this.confirmed[c.entity].get(c.entityId);
@@ -442,7 +481,7 @@ export class WorkspaceStore {
     const current = this.cursors[object];
     if (current === undefined) throw new Error(`no cursor for ${object}: its snapshot is not loaded`);
     if (syncId <= current) return;
-    const pass = new Pass();
+    const pass = this.newPass();
     this.setCursor(pass, object, syncId);
     this.retireApplied(pass);
     this.finish(pass);
@@ -451,7 +490,7 @@ export class WorkspaceStore {
   /** Queues a local transaction, shows its effect at once and writes the outbox without the debounce. */
   applyLocal(tx: Transaction): void {
     if (this.pending.some((p) => p.tx.id === tx.id)) throw new Error(`transaction ${tx.id} is already pending`);
-    const pass = new Pass();
+    const pass = this.newPass();
     const p: PendingTx = { tx, at: Date.now(), ack: null };
     this.pending.push(p);
     pass.touchTx(p);
@@ -466,7 +505,7 @@ export class WorkspaceStore {
   confirm(ack: AckMessage): void {
     const p = this.pending.find((x) => x.tx.id === ack.txId);
     if (p === undefined || p.ack !== null) return;
-    const pass = new Pass();
+    const pass = this.newPass();
     p.ack = ack;
     pass.touchTx(p);
     pass.outboxDelete.push(p.tx.id);
@@ -478,7 +517,7 @@ export class WorkspaceStore {
   rollback(txId: TxId): void {
     const i = this.pending.findIndex((p) => p.tx.id === txId);
     if (i < 0) return;
-    const pass = new Pass();
+    const pass = this.newPass();
     const [p] = this.pending.splice(i, 1);
     pass.touchTx(p!);
     if (p!.ack === null) pass.outboxDelete.push(txId);
@@ -487,7 +526,7 @@ export class WorkspaceStore {
 
   /** For `resnapshot`: clears only the rows `object` owns (derived activity lines too), its cursor and its `loadedProjects`. */
   clearObject(object: ObjectName): void {
-    const pass = new Pass();
+    const pass = this.newPass();
     this.clearObjectIn(pass, object);
     this.finish(pass);
   }
@@ -508,7 +547,7 @@ export class WorkspaceStore {
     if (candidates.size === 0) return;
     const persisted = new Set((await this.persistence.loadOutbox()).map((tx) => tx.id));
     runInAction(() => {
-      const pass = new Pass();
+      const pass = this.newPass();
       this.pending = this.pending.filter((p) => {
         if (p.ack !== null || !candidates.has(p.tx.id) || persisted.has(p.tx.id)) return true;
         pass.touchTx(p);
@@ -693,8 +732,8 @@ export class WorkspaceStore {
     let pending = false;
     for (const p of this.pending) {
       for (const op of p.tx.ops) {
-        if (!targetsOf(op).some(([e, i]) => e === entity && i === id)) continue;
-        const next = this.applyOp(row, op, p);
+        if (!targets(op, entity, id)) continue;
+        const next = this.applyOp(row, op, p, id);
         if (next !== row && p.ack === null) pending = true;
         row = next;
       }
@@ -702,8 +741,8 @@ export class WorkspaceStore {
     return { row, pending };
   }
 
-  /** One op over a row, as the server would apply it. Returns `row` itself when the op does nothing. */
-  private applyOp(row: Row | undefined, op: Op, p: PendingTx): Row | undefined {
+  /** One op over the row `id`, as the server would apply it. Returns `row` itself when the op does nothing. */
+  private applyOp(row: Row | undefined, op: Op, p: PendingTx, id: string): Row | undefined {
     switch (op.kind) {
       case "issue.create": {
         // The server's row for this create has arrived: it wins.
@@ -763,11 +802,36 @@ export class WorkspaceStore {
         const label: Label = { id: op.labelId, name: op.name, color: op.color, archivedAt: null };
         return { ...label };
       }
-      case "label.update": {
+      case "label.update":
+      case "project.update": {
         if (row === undefined) return row;
         const patch: Row = {};
         for (const [field, value] of Object.entries(op.patch)) if (value !== undefined) patch[field] = value;
         return { ...row, ...patch };
+      }
+      case "member.setRole":
+        return row === undefined ? row : { ...row, role: op.role };
+      case "member.remove":
+        return undefined;
+      case "project.create": {
+        if (row !== undefined) return row;
+        // The server picks a default colour when none is given; the dialog always sends one.
+        const project: Project = {
+          id: op.projectId,
+          key: op.key,
+          name: op.name,
+          visibility: op.visibility,
+          createdAt: p.at,
+          archivedAt: null,
+          color: op.color ?? null,
+        };
+        return { ...project };
+      }
+      case "project.setMembers": {
+        const userId = id.slice(id.indexOf("\u0000") + 1);
+        if (!op.userIds.includes(userId)) return undefined;
+        const link: ProjectMember = { projectId: op.projectId, userId };
+        return row ?? { ...link };
       }
     }
   }

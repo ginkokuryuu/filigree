@@ -358,6 +358,31 @@ describe("auth", () => {
       expect(shape()).toEqual(["read", "write:batch"]);
     });
 
+    it("a sign-up with an invite: 1 read (one batch of SELECTs), 1 write batch", async () => {
+      const owner = "u-invite-count";
+      const workspaceId = crypto.randomUUID();
+      const token = "a".repeat(43);
+      const hash = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)))))
+        .replace(/=+$/, "")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_");
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO user (id, email, email_verified, created_at, updated_at) VALUES (?, ?, 1, 0, 0)").bind(owner, `${owner}@x.example`),
+        env.DB.prepare("INSERT INTO workspaces (id, name, slug, created_by, created_at) VALUES (?, 'W', ?, ?, 0)").bind(workspaceId, workspaceId, owner),
+        env.DB.prepare(
+          "INSERT INTO invites (id, workspace_id, token_hash, role, created_by, created_at, expires_at) VALUES (?, ?, ?, 'member', ?, 0, ?)",
+        ).bind(crypto.randomUUID(), workspaceId, hash, owner, Date.now() + 60_000),
+      ]);
+      calls = [];
+      const listed = worker({ DB: countingDb, ALLOWED_EMAIL_DOMAINS: "allowed.example" });
+      const r = await oauthSignIn(listed, "google", { sub: "g-count-inv", email: "count-inv@elsewhere.example", email_verified: true }, token);
+      expect(r.status).toBe(302);
+      expect(r.location).toBe(`/invite/${token}?signed-in=1`);
+      expect(shape()).toEqual(["read", "write:batch"]);
+      expect(calls[0]).toMatchObject({ kind: "batch" });
+      expect(calls[0]!.sql).toHaveLength(2);
+    });
+
     it("a new link: 1 read, 1 write batch; GitHub's three requests are the only outbound calls", async () => {
       await oauthSignIn(handler, "google", { sub: "g-count3", email: "count3@example.com", email_verified: true });
       calls = [];

@@ -116,9 +116,10 @@ export async function openPersistence({ userId, workspaceId }: { userId: string;
  * The shape of the stored entity rows (not the IndexedDB structure, which `DB_VERSION` versions).
  * Bump it whenever an entity is added or an entity's shape changes (the Phase 2 rule that bumps
  * `PROTOCOL_VERSION`): rows stored by the previous bundle lack the new fields. A database without the
- * key was written before Task 2.1 (version 1). History: 2, Task 2.1 (priority, labels, comments, activity).
+ * key was written before Task 2.1 (version 1). History: 2, Task 2.1 (priority, labels, comments, activity);
+ * 3, Task 2.2 (a project's `color`).
  */
-export const STORE_SCHEMA_VERSION = 2;
+export const STORE_SCHEMA_VERSION = 3;
 /** The `meta` key holding `STORE_SCHEMA_VERSION`. It has no colon, so `load` never reads it as an object's record. */
 const SCHEMA_KEY = "storeSchema";
 

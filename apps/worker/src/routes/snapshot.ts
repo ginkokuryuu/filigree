@@ -8,7 +8,7 @@ import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "@filigree/sync";
 import { Hono, type MiddlewareHandler } from "hono";
 import { requireSession, type SessionVariables } from "../auth/session";
 import type { Env } from "../env";
-import { forwardToWorkspace, requireWorkspaceMembership } from "./sync";
+import { forwardToWorkspace, requireExpectedUser, requireWorkspaceMembership } from "./sync";
 
 export const snapshotRoutes = new Hono<{ Bindings: Env; Variables: SessionVariables }>();
 
@@ -22,6 +22,6 @@ const requireProtocol: MiddlewareHandler = async (c, next) => {
   await next();
 };
 
-snapshotRoutes.get("/:workspaceId/snapshot", requireProtocol, requireSession, requireWorkspaceMembership, (c) =>
+snapshotRoutes.get("/:workspaceId/snapshot", requireProtocol, requireSession, requireExpectedUser, requireWorkspaceMembership, (c) =>
   forwardToWorkspace(c),
 );

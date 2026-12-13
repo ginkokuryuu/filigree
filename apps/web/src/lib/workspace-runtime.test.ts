@@ -15,6 +15,7 @@ import { databaseName, openPersistence } from "@/store/persist";
 import type { WebSocketLike } from "@/sync/sync-client";
 import { CACHE_KEY, me, meConfirmed, restoreSession, setMe, type Me } from "./session";
 import {
+  announceDiscarded,
   beginSignIn,
   endLocalSession,
   installSessionListener,
@@ -308,6 +309,51 @@ describe("session and local data", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("unsent changes at session end (B-M2)", () => {
+  it("are counted before the wipe and announced once after the next sign-in", async () => {
+    cacheUser("x");
+    restoreSession();
+    await localCopy("x");
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, network().deps);
+    expect(runtime.store.pendingTransactions()).toHaveLength(1);
+    stubFetch(meOf("x"));
+    vi.mocked(toast).mockClear();
+
+    await signOut();
+    expect(await filigreeDatabases()).toEqual([]);
+    // Nothing is said until the user signs in again.
+    announceDiscarded();
+    expect(toast).not.toHaveBeenCalled();
+
+    window.history.replaceState(null, "", "/?signed-in=1");
+    try {
+      await startSession();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+    announceDiscarded();
+    expect(toast).toHaveBeenCalledOnce();
+    expect(vi.mocked(toast).mock.calls[0]![0]).toBe("1 unsent change was discarded");
+    announceDiscarded();
+    expect(toast).toHaveBeenCalledOnce();
+  });
+
+  it("nothing is announced when no change was pending", async () => {
+    setMe(meOf("x"));
+    stubFetch(meOf("x"));
+    vi.mocked(toast).mockClear();
+    await signOut();
+    window.history.replaceState(null, "", "/?signed-in=1");
+    try {
+      await startSession();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+    announceDiscarded();
+    expect(toast).not.toHaveBeenCalled();
   });
 });
 

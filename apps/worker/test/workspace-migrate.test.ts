@@ -81,15 +81,28 @@ describe("workspace migrations", () => {
   it("an object at version 1 migrates to version 2 and keeps its issues", async () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
-      // Back to the version 1 shape: no v2 tables, no priority column.
+      // Back to the version 1 shape: no v2 tables, no priority column, no project colour (v3).
       for (const t of ["labels", "issue_labels", "comments", "activity"]) sql.exec(`DROP TABLE ${t}`);
       sql.exec("ALTER TABLE issues DROP COLUMN priority");
+      sql.exec("ALTER TABLE projects DROP COLUMN color");
       sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
       sql.exec("INSERT INTO issues (id, project_id, number, title) VALUES ('i1', 'p1', 1, 't')");
 
-      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 1, to: 2 });
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 1, to: latest });
       expect(sql.exec("SELECT id, priority FROM issues").toArray()).toEqual([{ id: "i1", priority: 0 }]);
       expect(tableNames(sql)).toEqual(expect.arrayContaining(["labels", "issue_labels", "comments", "activity"]));
+    });
+  });
+
+  it("an object at version 2 migrates to version 3: its projects keep a null colour", async () => {
+    await runInDurableObject(fresh(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec("ALTER TABLE projects DROP COLUMN color");
+      sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
+      sql.exec("INSERT INTO projects (id, key, name, visibility, created_at, archived_at) VALUES ('p1', 'WEB', 'Web', 'workspace', 0, NULL)");
+
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 2, to: 3 });
+      expect(sql.exec("SELECT id, color FROM projects").toArray()).toEqual([{ id: "p1", color: null }]);
     });
   });
 

@@ -1,8 +1,9 @@
 // The sidebar (UI layout spec §1): workspace switcher, primary nav, the project rows (colour swatch,
-// key, name), and the footer with the user and the sync status. Rows for
-// screens that arrive later (Search, Inbox, My issues, Settings, Views) are left out until their phases.
+// key, name) with "+" for admins and owners, and the footer with the user and the sync status. Rows
+// for screens that arrive later (Search, Inbox, My issues, Views) are left out until their phases.
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Check, ChevronsUpDown, LayoutList, LogOut, Plus, SquarePen } from "lucide-react";
+import { can } from "@filigree/domain";
+import { Check, ChevronsUpDown, LayoutList, LogOut, Plus, Settings, SquarePen } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useId, type ReactNode } from "react";
 import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
@@ -19,6 +20,7 @@ import { projectSwatch } from "@/lib/legend";
 import { displayName, me } from "@/lib/session";
 import { signOut, useWorkspace } from "@/lib/workspace-runtime";
 import { cn, initialOf } from "@/lib/utils";
+import { useProjectDialog } from "./project-dialog";
 import { SyncStatus } from "./sync-status";
 
 // 32px rows on a fine pointer; 44px in the drawer and on touch screens (B-M6).
@@ -34,7 +36,10 @@ function Kbd({ children }: { children: ReactNode }) {
 export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { workspace, store, user } = useWorkspace();
   const createIssue = useCreateIssue();
+  const projectDialog = useProjectDialog();
   const navigate = useNavigate();
+  const role = store.members.get(user.id)?.role;
+  const managesProjects = role !== undefined && can(role, "project.manage");
   const state = me();
   const workspaces = typeof state === "object" && state !== null ? state.workspaces : [workspace];
   const projects = activeProjects(store);
@@ -112,12 +117,38 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
             <LayoutList aria-hidden className="size-4 text-ink-2" />
             All issues
           </Link>
+          <Link
+            to="/w/$slug/settings"
+            params={{ slug: workspace.slug }}
+            className={row}
+            activeProps={{ className: ACTIVE, "aria-current": "page" }}
+            onClick={onNavigate}
+          >
+            <Settings aria-hidden className="size-4 text-ink-2" />
+            Settings
+          </Link>
         </div>
 
         <section aria-labelledby={projectsHeading} className="flex flex-col">
-          <h2 id={projectsHeading} className="caps flex h-7 items-center px-2">
-            Projects
-          </h2>
+          <div className="flex h-7 items-center justify-between pr-0.5 pl-2 pointer-coarse:h-11">
+            <h2 id={projectsHeading} className="caps">
+              Projects
+            </h2>
+            {managesProjects && (
+              <button
+                type="button"
+                aria-label="New project"
+                title="New project"
+                className="flex size-6 items-center justify-center rounded-md text-ink-2 outline-none transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:outline-2 focus-visible:outline-sidebar-ring pointer-coarse:size-11"
+                onClick={() => {
+                  onNavigate?.();
+                  projectDialog.open();
+                }}
+              >
+                <Plus aria-hidden className="size-4" />
+              </button>
+            )}
+          </div>
           {projects.map((p) => (
             <Link
               key={p.id}
@@ -132,7 +163,7 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
               <span
                 aria-hidden
                 className="mx-[3px] size-2.5 shrink-0 rounded-[1px]"
-                style={{ background: `var(--label-${projectSwatch(p.id)})` }}
+                style={{ background: `var(--label-${projectSwatch(p)})` }}
               />
               <span className="w-key-sm shrink-0 key-ref text-xs text-ink-2 group-hover/row:text-ink group-aria-[current=page]/row:text-ink">
                 {p.key}

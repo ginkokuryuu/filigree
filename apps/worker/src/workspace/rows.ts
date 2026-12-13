@@ -49,6 +49,7 @@ export const ENTITY_COLUMNS: { readonly [E in EntityName]: { readonly [F in keyo
     visibility: "visibility",
     createdAt: "created_at",
     archivedAt: "archived_at",
+    color: "color",
   },
   issue: {
     id: "id",

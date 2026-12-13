@@ -6,12 +6,13 @@ import { getCookie, setCookie } from "hono/cookie";
 import type { Env } from "../env";
 
 export type SessionUser = { id: string; name: string | null; email: string; image: string | null };
-export type SessionVariables = { user: SessionUser; sessionExpiresAt: number };
+/** `sessionId`: the session row's id (not its token), which tags the session's sync sockets. */
+export type SessionVariables = { user: SessionUser; sessionExpiresAt: number; sessionId: string };
 
 export const SESSION_COOKIE = "__Host-filigree_session";
 const SESSION_TTL_S = 7 * 24 * 60 * 60;
-// 32 random bytes, base64url without padding.
-const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+/** 32 random bytes, base64url without padding: a session token and an invite token alike. */
+export const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
 export const base64url = (bytes: Uint8Array): string =>
   btoa(String.fromCharCode(...bytes))
@@ -19,8 +20,12 @@ export const base64url = (bytes: Uint8Array): string =>
     .replace(/\+/g, "-")
     .replace(/\//g, "_");
 
-const sha256 = async (s: string): Promise<string> =>
+/** The SHA-256 of a token, base64url: the only form a session or invite token is stored in. */
+export const sha256 = async (s: string): Promise<string> =>
   base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
+
+/** A new random token (`TOKEN_SHAPE`). */
+export const newToken = (): string => base64url(crypto.getRandomValues(new Uint8Array(32)));
 
 /** A new session for `userId`. The insert is returned unexecuted so the caller can batch it. */
 export async function createSession(
@@ -28,7 +33,7 @@ export async function createSession(
   userId: string,
   now: number,
 ): Promise<{ statement: D1PreparedStatement; token: string; expiresAt: number }> {
-  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const token = newToken();
   const expiresAt = now + SESSION_TTL_S * 1000;
   const statement = db
     .prepare("INSERT INTO session (id, token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)")
@@ -56,22 +61,35 @@ export async function createDevSession(db: D1Database, userId: string): Promise<
 export async function validateSession(
   db: D1Database,
   token: string,
-): Promise<{ user: SessionUser; expiresAt: number } | null> {
+): Promise<{ user: SessionUser; expiresAt: number; sessionId: string } | null> {
   if (!TOKEN_SHAPE.test(token)) return null;
   const row = await db
     .prepare(
-      "SELECT u.id, u.name, u.email, u.image, s.expires_at AS expiresAt FROM session s JOIN user u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
+      "SELECT u.id, u.name, u.email, u.image, s.expires_at AS expiresAt, s.id AS sessionId FROM session s JOIN user u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
     )
     .bind(await sha256(token), Date.now())
-    .first<SessionUser & { expiresAt: number }>();
+    .first<SessionUser & { expiresAt: number; sessionId: string }>();
   if (!row) return null;
-  return { user: { id: row.id, name: row.name, email: row.email, image: row.image }, expiresAt: row.expiresAt };
+  return {
+    user: { id: row.id, name: row.name, email: row.email, image: row.image },
+    expiresAt: row.expiresAt,
+    sessionId: row.sessionId,
+  };
 }
 
-/** Deletes the session the token names, if any. */
-export async function deleteSession(db: D1Database, token: string): Promise<void> {
-  if (!TOKEN_SHAPE.test(token)) return;
-  await db.prepare("DELETE FROM session WHERE token_hash = ?").bind(await sha256(token)).run();
+/**
+ * Deletes the session the token names, if any. Returns its id and the workspaces its user belongs to
+ * (read by the same statement), so sign-out can close that session's sockets; null when there was none.
+ */
+export async function deleteSession(db: D1Database, token: string): Promise<{ sessionId: string; workspaceIds: string[] } | null> {
+  if (!TOKEN_SHAPE.test(token)) return null;
+  const row = await db
+    .prepare(
+      "DELETE FROM session WHERE token_hash = ? RETURNING id, (SELECT json_group_array(workspace_id) FROM workspace_memberships WHERE user_id = session.user_id) AS workspaceIds",
+    )
+    .bind(await sha256(token))
+    .first<{ id: string; workspaceIds: string }>();
+  return row ? { sessionId: row.id, workspaceIds: JSON.parse(row.workspaceIds) as string[] } : null;
 }
 
 export function setSessionCookie(c: Context, token: string): void {
@@ -90,13 +108,14 @@ export function clearSessionCookie(c: Context): void {
 
 export const sessionToken = (c: Context): string | undefined => getCookie(c, SESSION_COOKIE);
 
-/** 401 `{ error: "unauthenticated" }` unless the request carries a valid session; sets `user` and
- *  `sessionExpiresAt` otherwise. */
+/** 401 `{ error: "unauthenticated" }` unless the request carries a valid session; sets `user`,
+ *  `sessionExpiresAt` and `sessionId` otherwise. */
 export const requireSession: MiddlewareHandler<{ Bindings: Env; Variables: SessionVariables }> = async (c, next) => {
   const token = sessionToken(c);
   const session = token ? await validateSession(c.env.DB, token) : null;
   if (!session) return c.json({ error: "unauthenticated" }, 401);
   c.set("user", session.user);
   c.set("sessionExpiresAt", session.expiresAt);
+  c.set("sessionId", session.sessionId);
   await next();
 };

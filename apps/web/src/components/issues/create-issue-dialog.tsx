@@ -165,7 +165,7 @@ const CreateIssueForm = observer(function CreateIssueForm({
                   <span
                     aria-hidden
                     className="size-2.5 shrink-0 rounded-[1px]"
-                    style={{ background: `var(--label-${projectSwatch(project.id)})` }}
+                    style={{ background: `var(--label-${projectSwatch(project)})` }}
                   />
                 )}
                 <span className="key-ref text-xs text-ink-2">{project?.key}</span>
@@ -186,7 +186,7 @@ const CreateIssueForm = observer(function CreateIssueForm({
                     <span
                       aria-hidden
                       className="size-2.5 shrink-0 rounded-[1px]"
-                      style={{ background: `var(--label-${projectSwatch(p.id)})` }}
+                      style={{ background: `var(--label-${projectSwatch(p)})` }}
                     />
                     <span className="w-key-sm key-ref text-xs text-ink-2">{p.key}</span>
                     {p.name}

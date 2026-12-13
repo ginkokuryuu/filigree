@@ -73,7 +73,8 @@ interface SocketSwitch {
   open: Set<{ page: WebSocketRoute; server: WebSocketRoute }>;
 }
 
-const SYNC_SOCKET = /\/api\/w\/[^/]+\/sync$/;
+// The app adds `?user=<id>` (the user its store belongs to) to the upgrade URL.
+const SYNC_SOCKET = /\/api\/w\/[^/]+\/sync(\?|$)/;
 
 /**
  * Routes the person's sync sockets to the server through a switch that `dropSocket` turns off. Only
@@ -142,6 +143,14 @@ async function createTeam(browser: Browser, request: APIRequestContext): Promise
     viewer: await person(viewerId, viewerToken),
     issuesUrl: `/w/${slug}/issues`,
   };
+}
+
+/** A signed-in user who belongs to no workspace yet (an invitee). Close their context when done. */
+export async function outsider(browser: Browser, request: APIRequestContext): Promise<Person> {
+  const userId = uid("outsider");
+  const token = await devSession(request, userId);
+  const context = await signedInContext(browser, token);
+  return { userId, token, context, page: await context.newPage(), sockets: null };
 }
 
 export const test = base.extend<{ team: Team }>({

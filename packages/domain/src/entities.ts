@@ -29,6 +29,11 @@ export interface Project {
   createdAt: number;
   /** null while the project is active. */
   archivedAt: number | null;
+  /**
+   * The project's swatch, a `LABEL_COLORS` key. null on a project created before Task 2.2: it shows
+   * `projectColorOf`'s hash pick instead.
+   */
+  color: LabelColor | null;
 }
 
 export interface ProjectMember {
@@ -81,6 +86,31 @@ export type IssuePatch = Partial<Pick<Issue, "title" | "description" | "stateId"
  */
 export const LABEL_COLORS = ["grey", "red", "orange", "amber", "olive", "green", "teal", "blue", "brown", "rose"] as const;
 export type LabelColor = (typeof LABEL_COLORS)[number];
+
+/** The keys a project takes by default and in the pickers: every key but grey, which reads as "no colour". */
+export const PROJECT_COLORS: readonly LabelColor[] = LABEL_COLORS.filter((k) => k !== "grey");
+
+/** A project's swatch: its stored colour, else a stable hash of its id (the same on every device). */
+export function projectColorOf(p: { id: string; color?: LabelColor | null | undefined }): LabelColor {
+  if (p.color != null) return p.color;
+  let h = 0;
+  for (let i = 0; i < p.id.length; i++) h = (h * 31 + p.id.charCodeAt(i)) >>> 0;
+  return PROJECT_COLORS[h % PROJECT_COLORS.length]!;
+}
+
+/**
+ * The colour a new project gets when none is chosen: the first `PROJECT_COLORS` key that no active
+ * project shows (`projectColorOf`), so two projects share a swatch only once every key is taken;
+ * then the new project's own hash pick.
+ */
+export function defaultProjectColor(
+  projectId: string,
+  activeProjects: Iterable<{ id: string; color?: LabelColor | null | undefined }>,
+): LabelColor {
+  const used = new Set<LabelColor>();
+  for (const p of activeProjects) used.add(projectColorOf(p));
+  return PROJECT_COLORS.find((k) => !used.has(k)) ?? projectColorOf({ id: projectId });
+}
 
 /** Workspace-wide (decision 0004, L1): one label is shared by every project. */
 export interface Label {

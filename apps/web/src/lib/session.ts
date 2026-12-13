@@ -141,6 +141,34 @@ export async function fetchMe(): Promise<Me | null | "error"> {
   }
 }
 
+/**
+ * Unsent changes a session end deleted with the local databases (B-M2): counted before the wipe and
+ * kept in localStorage (the wipe and the sign-in redirect lie between), then taken once after the next
+ * sign-in to tell the user.
+ */
+export const DISCARDED_KEY = "filigree:discarded";
+
+/** Adds `n` to the discarded count. */
+export function addDiscarded(n: number): void {
+  if (n <= 0) return;
+  try {
+    localStorage.setItem(DISCARDED_KEY, String(takeDiscarded() + n));
+  } catch {
+    // Storage refused: the count is lost, the wipe goes on.
+  }
+}
+
+/** The discarded count, removed as it is read; 0 when there is none. */
+export function takeDiscarded(): number {
+  try {
+    const n = Number(localStorage.getItem(DISCARDED_KEY));
+    localStorage.removeItem(DISCARDED_KEY);
+    return Number.isInteger(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Display name: the user's name, else their email. */
 export function displayName(user: SessionUser): string {
   return user.name ?? user.email;

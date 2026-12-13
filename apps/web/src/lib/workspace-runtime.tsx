@@ -16,6 +16,7 @@ import { deleteLocalDatabases, openPersistence, type Persistence } from "@/store
 import { WorkspaceStore } from "@/store/workspace-store";
 import { SyncClient, type AccessCheck, type SyncClientOptions } from "@/sync/sync-client";
 import {
+  addDiscarded,
   CACHE_KEY,
   currentUserId,
   fetchMe,
@@ -25,6 +26,7 @@ import {
   parseCache,
   restoreSession,
   setMe,
+  takeDiscarded,
   type SessionUser,
   type WorkspaceSummary,
 } from "./session";
@@ -88,13 +90,28 @@ function wipeLocalDatabases(): Promise<void> {
   return pendingWipe;
 }
 
+/** Unsent changes the previous session end discarded, to announce after this sign-in (`announceDiscarded`). */
+let discardedAtSignIn = 0;
+
 /**
  * Restores the session for this page load (`restoreSession`) and, after a fresh sign-in, deletes
  * every local database before any workspace opens. Call once, before the router reads the location.
  */
 export function startSession(): Promise<void> {
   const { freshSignIn } = restoreSession();
-  return freshSignIn ? wipeLocalDatabases() : pendingWipe;
+  if (!freshSignIn) return pendingWipe;
+  discardedAtSignIn += takeDiscarded();
+  return wipeLocalDatabases();
+}
+
+/**
+ * After a fresh sign-in, tells the user how many unsent changes the previous session's end discarded
+ * (B-M2), once. The app root calls it when it mounts, after the toaster.
+ */
+export function announceDiscarded(): void {
+  const n = discardedAtSignIn;
+  discardedAtSignIn = 0;
+  if (n > 0) toast(n === 1 ? "1 unsent change was discarded" : `${n} unsent changes were discarded`);
 }
 
 /**
@@ -137,6 +154,7 @@ async function open(
     workspaceId: workspace.id,
     object: workspaceObjectName(workspace.id),
     store,
+    userId: user.id,
     onReject: (code, message) => toast.error(rejectMessage(code, message)),
     onSignedOut: handlers.onSignedOut,
     onRemoved: () => handlers.onRemoved(workspace),
@@ -194,14 +212,26 @@ export async function closeWorkspace(): Promise<void> {
  */
 let sessionGeneration = 0;
 
+/** Unsent transactions in the open workspace's store; 0 when none is open. */
+async function pendingInOpenWorkspace(): Promise<number> {
+  const open = current;
+  if (open === null) return 0;
+  try {
+    return (await open.opening).runtime.store.pendingTransactions().length;
+  } catch {
+    return 0; // it never opened
+  }
+}
+
 /**
  * The session is over on this browser (signed out, or the server said 401 or named another user):
- * closes the open workspace, deletes every local database (rows and outbox) and forgets the cached
- * user.
+ * counts the open workspace's unsent changes for the next sign-in to announce, closes it, deletes every
+ * local database (rows and outbox) and forgets the cached user.
  */
 export async function endLocalSession(): Promise<void> {
   sessionGeneration++;
   stopMeRetry();
+  addDiscarded(await pendingInOpenWorkspace());
   await closeWorkspace();
   await wipeLocalDatabases();
   setMe(null);

@@ -1,10 +1,10 @@
-import { DEFAULT_WORKFLOW_STATES, isValidProjectKey, type Member, type Project, type WorkflowState } from "@filigree/domain";
-import { describeZodError, transaction, type Actor, type Transaction } from "@filigree/sync";
+import { defaultProjectColor, isValidProjectKey, type Member, type Project, type Role } from "@filigree/domain";
+import { describeZodError, transaction, type Actor, type RejectCode, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { IsolateStart, markRoute } from "../tail/trace";
-import { CountingSql, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
-import { upsertDevMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
+import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
+import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
 import { WORKSPACE_MIGRATIONS } from "./schema";
@@ -15,6 +15,9 @@ export type InitOptions = {
   owner: { userId: string; name: string; image: string | null };
   firstProject: { key: string; name: string };
 };
+
+/** A member an invite adds (`addMember`): the user's profile from D1 and the invite's role. */
+export type NewMember = { userId: string; name: string; image: string | null; role: Exclude<Role, "owner"> };
 
 /** One `sync_log` row as `GET /api/dev/sync-log` returns it. */
 export type DevSyncLogChange = { syncId: number; txId: string; entity: string; entityId: string; action: string };
@@ -126,27 +129,63 @@ export class WorkspaceObject extends DurableObject<Env> {
       const actor: Actor = { userId: opts.owner.userId, via: null };
       const { userId, name, image } = opts.owner;
       const member: Member = { userId, role: "owner", name, image, joinedAt: now };
+      const id = crypto.randomUUID();
       const project: Project = {
-        id: crypto.randomUUID(),
+        id,
         key: opts.firstProject.key,
         name: opts.firstProject.name,
         visibility: "workspace",
         createdAt: now,
         archivedAt: null,
+        color: defaultProjectColor(id, []),
       };
       insertEntity(db, "member", member);
       logInsert(db, txId, actor, "member", member, now);
-      insertEntity(db, "project", project);
-      logInsert(db, txId, actor, "project", project, now);
-      // The counter is internal and not synced (rule 9 exemption).
-      db.all("INSERT INTO counters (project_id, issue_counter) VALUES (?, 0)", project.id);
-      DEFAULT_WORKFLOW_STATES.forEach((s, position) => {
-        const state: WorkflowState = { id: crypto.randomUUID(), projectId: project.id, ...s, position };
-        insertEntity(db, "workflow_state", state);
-        logInsert(db, txId, actor, "workflow_state", state, now);
-      });
+      createProject(db, txId, actor, project, now);
       return { projectId: project.id };
     });
+  }
+
+  /** The user's role in this workspace, or null when they are not a member (the invite route's permission check). */
+  async memberRole(userId: string): Promise<Role | null> {
+    markRoute(this.env, "rpc memberRole", isolateStart.next());
+    const row = this.ctx.storage.sql.exec<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", userId).toArray()[0];
+    return row?.role ?? null;
+  }
+
+  /**
+   * An invite accept (`POST /api/invites/:token/accept`): adds the user as a member with the invite's
+   * role, logs the insert (so other clients see them) and refreshes their visibility. Not a client op:
+   * the user is not a member yet, and apply rejects non-members. Idempotent: an existing member is left
+   * as they are (`added: false`; an invite never changes a role).
+   */
+  async addMember(m: NewMember): Promise<{ added: boolean }> {
+    markRoute(this.env, "rpc addMember", isolateStart.next());
+    this.requireInitialized();
+    const storage = this.ctx.storage;
+    const now = Date.now();
+    const change = storage.transactionSync(() => {
+      const db = new CountingSql(storage.sql);
+      if (db.first("SELECT 1 AS x FROM members WHERE user_id = ?", m.userId)) return null;
+      const member: Member = { userId: m.userId, role: m.role, name: m.name, image: m.image, joinedAt: now };
+      upsertMember(storage.sql, member);
+      return logInsert(db, `invite:${crypto.randomUUID()}`, { userId: m.userId, via: null }, "member", member, now);
+    });
+    if (change === null) return { added: false };
+    this.hub.publish([change], [{ table: "members", userId: m.userId }]);
+    return { added: true };
+  }
+
+  /** The dry run before a member removal (`DELETE /api/w/:id/members/:userId`): `member.remove`'s checks, no write. */
+  async checkRemoval(actorUserId: string, targetUserId: string): Promise<{ ok: true } | { ok: false; code: RejectCode; message: string }> {
+    markRoute(this.env, "rpc checkRemoval", isolateStart.next());
+    return checkRemoval(this.ctx.storage.sql, actorUserId, targetUserId);
+  }
+
+  /** Sign-out: closes every socket opened under that session with 4401 (the session ended). */
+  async closeSessionSockets(sessionId: string): Promise<void> {
+    markRoute(this.env, "rpc closeSessionSockets", isolateStart.next());
+    this.hub.closeSession(sessionId);
   }
 
   /** Dev seed (behind the dev-endpoint guard): upserts validated seed rows. No `sync_log`, no `onMirrorChanged`. */

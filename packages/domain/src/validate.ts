@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { LABEL_COLORS, PRIORITIES } from "./entities";
+import { isValidProjectKey } from "./keys";
+import type { Role } from "./roles";
 
 export const issueTitle = z.string().trim().min(1).max(255);
 export const issueDescription = z.string().max(100_000);
@@ -22,3 +24,16 @@ export const labelColor = z.enum(LABEL_COLORS);
 export function labelNameKey(name: string): string {
   return name.trim().toLowerCase();
 }
+
+/** 1-100 characters after trimming (the create-workspace form's first project takes the same rule). */
+export const projectName = z.string().trim().min(1).max(100);
+/** `isValidProjectKey`: 2-10 capital letters or digits, starting with a letter. */
+export const projectKey = z.string().refine(isValidProjectKey, "invalid project key");
+export const projectVisibility = z.enum(["workspace", "private"]);
+/** A palette key, validated as a label's `color`. */
+export const projectColor = labelColor;
+
+export const ROLES = ["owner", "admin", "member", "viewer"] as const satisfies readonly Role[];
+export const role = z.enum(ROLES);
+/** The roles an invite link can grant: an owner is only ever made by another owner (`member.setRole`). */
+export const inviteRole = z.enum(["admin", "member", "viewer"]);

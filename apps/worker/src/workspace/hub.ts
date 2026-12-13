@@ -29,7 +29,11 @@ import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visib
 export type SocketAttachment = {
   userId: string;
   sessionExpiresAt: number;
-  visibleProjectIds: string[];
+  /**
+   * The projects this socket sees, sorted; null for an owner or admin, who sees every project (read
+   * from `projects` when needed). workerd refuses an attachment over 16,384 bytes, about 420 UUIDs.
+   */
+  visibleProjectIds: string[] | null;
   role: Role;
   /** True once `caught-up` was sent since the last `hello`; only caught-up sockets get fan-out. */
   caughtUp: boolean;
@@ -39,7 +43,11 @@ export type SocketAttachment = {
 
 /** The header the Worker sets on the upgrade it forwards. Trusted only here: the object is not publicly addressable. */
 export const ACTOR_HEADER = "x-filigree-actor";
-export type ActorHeader = { userId: string; sessionExpiresAt: number };
+/** `sessionId`: the D1 session's id, so a sign-out can close that session's sockets (`closeSession`). */
+export type ActorHeader = { userId: string; sessionExpiresAt: number; sessionId?: string };
+
+/** The socket tag of a session's sockets. */
+const sessionTag = (sessionId: string): string => `session:${sessionId}`;
 
 /** The close codes (the full list is next to `CLOSE_UPDATE_REQUIRED`, 4426, in @filigree/sync's constants.ts). */
 export const CLOSE_INVALID_FRAME = 1007;
@@ -95,14 +103,15 @@ export class Hub {
     const attachment: SocketAttachment = {
       userId: actor.userId,
       sessionExpiresAt: actor.sessionExpiresAt,
-      visibleProjectIds: visibleProjectIds(this.sql, actor.userId, role),
+      visibleProjectIds: this.visibleTo(actor.userId, role),
       role,
       caughtUp: false,
       helloed: false,
     };
     const { 0: client, 1: server } = new WebSocketPair();
     server.serializeAttachment(attachment);
-    this.ctx.acceptWebSocket(server, [actor.userId]);
+    const tags = actor.sessionId === undefined ? [actor.userId] : [actor.userId, sessionTag(actor.sessionId)];
+    this.ctx.acceptWebSocket(server, tags);
     await this.scheduleExpiry(actor.sessionExpiresAt);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -168,6 +177,11 @@ export class Hub {
     if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 
+  /** Closes every socket opened under this session (sign-out) with 4401. */
+  closeSession(sessionId: string): void {
+    for (const ws of this.ctx.getWebSockets(sessionTag(sessionId))) close(ws, CLOSE_SESSION_EXPIRED, "signed out");
+  }
+
   /**
    * The one write path, for socket `tx` frames and the `submit` RPC alike: apply, then (on ok)
    * refresh visibility for any mirrored rows written and broadcast the changes. No `await` between
@@ -185,11 +199,28 @@ export class Hub {
       console.error("filigree: applying a transaction failed", tx.id, e);
       return { ok: false, code: "internal", message: "internal error" };
     }
-    if (result.ok) {
-      if (mirrored.length > 0) this.onMirrorChanged(mirrored);
-      this.broadcast(result.changes);
-    }
+    if (result.ok) this.publish(result.changes, mirrored);
     return result;
+  }
+
+  /**
+   * After a commit: refreshes visibility for the mirrored rows it wrote, then broadcasts its changes.
+   * The transaction is committed whatever happens here, so an error is logged, never thrown: the
+   * caller's `ack` and the broadcast still go out (final review A-M1).
+   */
+  publish(changes: Change[], mirrored: MirrorRow[]): void {
+    if (mirrored.length > 0) {
+      try {
+        this.onMirrorChanged(mirrored);
+      } catch (e) {
+        console.error("filigree: refreshing visibility after a commit failed", e);
+      }
+    }
+    try {
+      this.broadcast(changes);
+    } catch (e) {
+      console.error("filigree: broadcasting a commit failed", e);
+    }
   }
 
   /** Mirrored workspace rows changed (1.6's hook): recompute visibility for whoever they affect. */
@@ -205,16 +236,21 @@ export class Hub {
     if (users.size === 0) return;
     // One read of `projects` for the whole event, not one per user.
     const projects = listProjects(this.sql);
-    for (const userId of users) this.refreshVisibility(userId, projects);
+    for (const userId of users) this.refreshVisibility(userId, projects, everyone);
   }
 
   /**
    * Recomputes `visibleProjectIds` and `role` for every socket of `userId`. A removed member's
    * sockets are closed with 4403. `caughtUp`, `helloed` and `sessionExpiresAt` carry over unchanged:
    * resetting `caughtUp` would silently stop fan-out to a socket that already got `caught-up`.
-   * Each socket whose visible set changed is sent `visibility` with the new set.
+   * Each socket whose visible set changed is sent `visibility` with the new set. An owner's or admin's
+   * set is not stored, so for them `projectsChanged` (a `projects` row was written) counts as a change.
    */
-  refreshVisibility(userId: string, projects: readonly ProjectVisibility[] = listProjects(this.sql)): void {
+  refreshVisibility(
+    userId: string,
+    projects: readonly ProjectVisibility[] = listProjects(this.sql),
+    projectsChanged = false,
+  ): void {
     const sockets = this.ctx.getWebSockets(userId);
     if (sockets.length === 0) return;
     const role = this.roleOf(userId);
@@ -222,14 +258,28 @@ export class Hub {
       for (const ws of sockets) close(ws, CLOSE_NOT_A_MEMBER, "not a member");
       return;
     }
-    const ids = visibleProjectIds(this.sql, userId, role, projects);
+    const ids = this.visibleTo(userId, role, projects);
     for (const ws of sockets) {
       const att = attachmentOf(ws);
-      const changed = !sameIds(att.visibleProjectIds, ids);
+      const changed =
+        ids === null
+          ? att.visibleProjectIds !== null || projectsChanged
+          : att.visibleProjectIds === null || !sameIds(att.visibleProjectIds, ids);
       if (!changed && att.role === role) continue;
       ws.serializeAttachment({ ...att, visibleProjectIds: ids, role } satisfies SocketAttachment);
-      if (changed) send(ws, { t: "visibility", projectIds: ids });
+      if (changed) send(ws, { t: "visibility", projectIds: ids ?? projects.map((p) => p.id) });
     }
+  }
+
+  /** The visible set a socket stores: null (every project) for an owner or admin. */
+  private visibleTo(userId: string, role: Role, projects?: readonly ProjectVisibility[]): string[] | null {
+    if (role === "owner" || role === "admin") return null;
+    return visibleProjectIds(this.sql, userId, role, projects);
+  }
+
+  /** A socket's visible set as a list, read from `projects` for an owner or admin. */
+  private visibleIds(att: SocketAttachment): string[] {
+    return att.visibleProjectIds ?? listProjects(this.sql).map((p) => p.id);
   }
 
   private hello(ws: WebSocket, att: SocketAttachment, object: string, lastSyncId: number): void {
@@ -245,7 +295,7 @@ export class Hub {
     }
     // `helloed` only on an accepted hello: a client told to resnapshot cannot keep pulling.
     att = save(ws, { ...att, caughtUp: false, helloed: true });
-    send(ws, { t: "visibility", projectIds: att.visibleProjectIds });
+    send(ws, { t: "visibility", projectIds: this.visibleIds(att) });
     this.sendBatch(ws, att, lastSyncId, pos.current);
   }
 
@@ -276,7 +326,8 @@ export class Hub {
 
   /** Sends the catch-up batch after `after`; on reaching `current`, sends `caught-up` and starts fan-out. */
   private sendBatch(ws: WebSocket, att: SocketAttachment, after: number, current: number): void {
-    const { items, upTo } = this.readBatch(after, current, new Set(att.visibleProjectIds));
+    const visible = att.visibleProjectIds === null ? null : new Set(att.visibleProjectIds);
+    const { items, upTo } = this.readBatch(after, current, visible);
     const more = upTo < current;
     sendFrames(ws, changeFrames(items, { more, upTo }));
     if (!more) send(ws, { t: "caught-up", syncId: upTo });
@@ -294,7 +345,7 @@ export class Hub {
    * and the batch stops after it (so a single larger change is read and sent alone); `upTo` is then
    * that row's `sync_id`. Split-decomposable (rule 2): rows are filtered one by one.
    */
-  private readBatch(after: number, current: number, visible: ReadonlySet<string>): { items: Encoded[]; upTo: number } {
+  private readBatch(after: number, current: number, visible: ReadonlySet<string> | null): { items: Encoded[]; upTo: number } {
     const end = Math.min(after + CATCHUP_BATCH, current);
     const cursor = this.sql.exec<SyncLogRow>(
       `SELECT sync_id, tx_id, actor, entity, entity_id, project_id, action, data
@@ -307,7 +358,7 @@ export class Hub {
     for (const row of cursor) {
       const dataBytes = byteLength(row.data);
       read += dataBytes;
-      if (row.project_id === null || visible.has(row.project_id)) items.push(encodeLogRow(row, dataBytes));
+      if (row.project_id === null || visible === null || visible.has(row.project_id)) items.push(encodeLogRow(row, dataBytes));
       if (read >= CHANGES_MAX_BYTES) return { items, upTo: row.sync_id };
     }
     return { items, upTo: end };
@@ -329,8 +380,9 @@ export class Hub {
         close(ws, CLOSE_SESSION_EXPIRED, "session expired");
         continue;
       }
-      const visible = new Set(att.visibleProjectIds);
-      const mine = items.filter((c) => c.projectId === null || visible.has(c.projectId));
+      // null: an owner or admin, who sees every project.
+      const visible = att.visibleProjectIds === null ? null : new Set(att.visibleProjectIds);
+      const mine = visible === null ? items : items.filter((c) => c.projectId === null || visible.has(c.projectId));
       if (mine.length === items.length) sendFrames(ws, (allFrames ??= changeFrames(items, { more: false })));
       else if (mine.length > 0) sendFrames(ws, changeFrames(mine, { more: false }));
     }
@@ -372,7 +424,9 @@ export function parseActorHeader(value: string | null): ActorHeader | null {
     const v = JSON.parse(value) as Partial<ActorHeader>;
     if (typeof v.userId !== "string" || v.userId === "") return null;
     if (typeof v.sessionExpiresAt !== "number" || !Number.isFinite(v.sessionExpiresAt)) return null;
-    return { userId: v.userId, sessionExpiresAt: v.sessionExpiresAt };
+    if (v.sessionId === undefined) return { userId: v.userId, sessionExpiresAt: v.sessionExpiresAt };
+    if (typeof v.sessionId !== "string" || v.sessionId === "") return null;
+    return { userId: v.userId, sessionExpiresAt: v.sessionExpiresAt, sessionId: v.sessionId };
   } catch {
     return null;
   }

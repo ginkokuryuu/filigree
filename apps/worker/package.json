@@ -7,7 +7,7 @@
     "deploy": "wrangler deploy",
     "cf-typegen": "wrangler types",
     "typecheck": "tsc --noEmit",
-    "db:generate": "drizzle-kit generate --name init"
+    "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
     "@filigree/domain": "workspace:*",

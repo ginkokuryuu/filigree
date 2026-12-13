@@ -270,7 +270,7 @@ Five levels (0 none, 1 urgent, 2 high, 3 medium, 4 low), always a 16px shape and
 | urgent | its own mark: a filled 12px square (2px radius) with an exclamation mark cut out (an SVG mask), so whatever lies beneath shows through | urgent |
 
 ### Labels
-Ten label keys, in this order: `grey red orange amber olive green teal blue brown rose`. `LABEL_KEYS` in `apps/web/src/lib/legend.ts` holds the list; Task 2.1 mirrors it as `LABEL_COLORS` in `@filigree/domain`. Light values are the `label-*` tokens and night values the `night-label-*` tokens. Project swatches draw from the same keys minus grey (`projectSwatch`, a stable hash of the project id) until projects carry a stored colour.
+Ten label keys, in this order: `grey red orange amber olive green teal blue brown rose`. `LABEL_KEYS` in `apps/web/src/lib/legend.ts` holds the list; Task 2.1 mirrors it as `LABEL_COLORS` in `@filigree/domain`. Light values are the `label-*` tokens and night values the `night-label-*` tokens. Project swatches draw from the same keys minus grey (`PROJECT_COLORS`): each project stores one (`projects.color`), chosen in the new project dialog and in Settings → Projects with the legend swatches as a radio group (the chosen one ringed in water, its name written beside), and a new project defaults to the first key no active project shows. A project from before Task 2.2 has none and shows a stable hash of its id (`projectSwatch`).
 
 ### Named Rules
 **The One Meaning Rule.** A legend colour means one thing everywhere. Contour brown is high priority, so in-progress is ochre; water is the only action and selection colour. Never borrow a legend ink for decoration.

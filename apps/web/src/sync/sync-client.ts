@@ -5,6 +5,8 @@
 // workspace object, and each tab runs its own (no leader tab in Phase 1).
 import {
   CLOSE_UPDATE_REQUIRED,
+  EXPECTED_USER_HEADER,
+  EXPECTED_USER_PARAM,
   KEEPALIVE_MS,
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
@@ -15,8 +17,8 @@ import {
   TX_MAX_BYTES,
   parseServerMessage,
   projectObjectName,
+  clientTransaction,
   snapshotPage,
-  transaction,
   workspaceObjectName,
   type AckMessage,
   type Change,
@@ -61,6 +63,11 @@ export interface SyncClientOptions {
   object: ObjectName;
   /** Must already be loaded (`await store.load()`). */
   store: WorkspaceStore;
+  /**
+   * The user the store belongs to. Sent with every snapshot request and on the socket upgrade, so a
+   * session of another user is answered 401 (treated as 4401) instead of syncing into this store.
+   */
+  userId?: string;
   socketFactory?: (url: string) => WebSocketLike;
   fetch?: typeof fetch;
   /** A permanent reject: the transaction was rolled back (show a toast). */
@@ -187,6 +194,7 @@ export class SyncClient {
   private readonly workspaceId: string;
   private readonly object: ObjectName;
   private readonly store: WorkspaceStore;
+  private readonly userId: string | undefined;
   private readonly socketFactory: (url: string) => WebSocketLike;
   private readonly fetchFn: typeof fetch;
   private readonly onReject: ((code: RejectCode, message: string) => void) | undefined;
@@ -227,6 +235,7 @@ export class SyncClient {
     this.workspaceId = opts.workspaceId;
     this.object = opts.object;
     this.store = opts.store;
+    this.userId = opts.userId;
     this.socketFactory = opts.socketFactory ?? ((url) => new WebSocket(url));
     this.fetchFn = opts.fetch ?? ((input, init) => fetch(input, init));
     this.onReject = opts.onReject;
@@ -277,14 +286,14 @@ export class SyncClient {
 
   /**
    * Applies `ops` locally as one transaction and returns its ID. Throws, applying nothing, when the
-   * ops mix projects or scopes, update an issue the store does not have, are invalid, or make a
-   * frame over `TX_MAX_BYTES`. Sent at once only when live; otherwise it waits in the outbox for
+   * ops mix projects or scopes, update an issue the store does not have, are invalid (an op the socket
+   * never takes, such as `member.remove`, included), or make a frame over `TX_MAX_BYTES`. Sent at once only when live; otherwise it waits in the outbox for
    * the resend after `caught-up` (the server sends no fan-out during catch-up, so an earlier send
    * would be acked before its change arrives and the edit would flicker back).
    */
   mutate(ops: Op[]): TxId {
     const tx: Transaction = { id: uuidv7(), projectId: this.scopeOf(ops), ops };
-    const valid = transaction.safeParse(tx);
+    const valid = clientTransaction.safeParse(tx);
     if (!valid.success) throw new Error(`invalid transaction: ${valid.error.message}`);
     const frame = JSON.stringify({ t: "tx", tx } satisfies ClientMessage);
     const bytes = utf8.encode(frame).byteLength;
@@ -399,7 +408,9 @@ export class SyncClient {
     if (projects !== null) params.set("projects", projects.join(","));
     const query = params.toString();
     const path = `/api/w/${encodeURIComponent(this.workspaceId)}/snapshot${query === "" ? "" : `?${query}`}`;
-    const res = await this.fetchFn(path, { signal, headers: { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) } });
+    const headers: Record<string, string> = { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) };
+    if (this.userId !== undefined) headers[EXPECTED_USER_HEADER] = this.userId;
+    const res = await this.fetchFn(path, { signal, headers });
     if (!res.ok) throw new HttpError(res.status);
     // A body that is not JSON is retried like a network failure: it is most likely not ours (a captive
     // portal's sign-in page answers 200). Only JSON of the wrong shape means this bundle is outdated.
@@ -412,8 +423,10 @@ export class SyncClient {
   private openSocket(): void {
     this.setStatus("connecting");
     const { protocol, host } = globalThis.location;
+    // A browser sets no headers on a WebSocket upgrade, so the expected user rides in the query.
+    const query = this.userId === undefined ? "" : `?${EXPECTED_USER_PARAM}=${encodeURIComponent(this.userId)}`;
     const ws = this.socketFactory(
-      `${protocol === "https:" ? "wss:" : "ws:"}//${host}/api/w/${encodeURIComponent(this.workspaceId)}/sync`,
+      `${protocol === "https:" ? "wss:" : "ws:"}//${host}/api/w/${encodeURIComponent(this.workspaceId)}/sync${query}`,
     );
     this.ws = ws;
     let everOpened = false;
@@ -904,7 +917,7 @@ export class SyncClient {
     return [...scopes][0]!;
   }
 
-  /** An op's project: null for a workspace-scope op (`label.*`), else the project of the issue or comment it writes. */
+  /** An op's project: null for a workspace-scope op (`label.*`, `member.*`, `project.*`), else the project of the issue or comment it writes. */
   private projectOf(op: Op): string | null {
     if (OP_SCOPE[op.kind] === "workspace") return null;
     switch (op.kind) {
@@ -922,6 +935,11 @@ export class SyncClient {
       }
       case "label.create":
       case "label.update":
+      case "member.setRole":
+      case "member.remove":
+      case "project.create":
+      case "project.update":
+      case "project.setMembers":
         return null;
     }
   }
