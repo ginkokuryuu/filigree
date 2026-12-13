@@ -3,10 +3,10 @@
 // selection) and renders its own trigger. Changes are optimistic; `applyToIssues` sends one transaction per
 // project (decision 0004: one scope per transaction) of at most `BULK_TX_MAX_ISSUES` issues each.
 //
-// Each picker mounts its menu on demand (Task 2.8): until the pointer enters its trigger, the trigger takes the
-// focus, or a press, a key or the keymap (S, P, A, L) opens it, it is one plain button with the same look, name
-// and popup semantics. A list page shows a few dozen rows of four pickers each, and mounting every Radix menu
-// up front cost more than the 16 ms a page change has.
+// Each picker mounts its menu on demand (Task 2.8): until a mouse enters its trigger, or a click, a tap, a key or
+// the keymap (S, P, A, L) opens it, it is one plain button with the same look, name and popup semantics. A list
+// page shows a few dozen rows of four pickers each, and mounting every Radix menu up front cost more than a page
+// change has (one frame; two for a 10,000-issue list).
 import {
   can,
   canSeeProject,
@@ -186,26 +186,34 @@ interface PickerProps {
 // --- mounting a picker on demand ---
 
 /**
- * What woke a picker's menu: the pointer entering its trigger or the trigger taking the focus (mounted closed,
- * ready for the press or key that follows), or a press, a key or the keymap (mounted open).
+ * What woke a picker's menu: a mouse entering its trigger (mounted closed, ready for the press that follows), or
+ * a press, a tap, a click, a key or the keymap (mounted open). `focused`: the sleeping trigger had the focus,
+ * so the menu's trigger, which replaces it, takes it back.
  */
-type Wake = "hover" | "focus" | "open";
+interface Wake {
+  open: boolean;
+  focused: boolean;
+}
 
 interface MenuProps extends PickerProps {
   wake: Wake;
 }
 
-/** A menu woken by the focus: its trigger replaced the one that had it, so it takes the focus back. */
+/** A closed menu whose sleeping trigger had the focus: its own trigger takes the focus back, once, on mount. */
 function useWakeFocus(trigger: RefObject<HTMLButtonElement | null>, wake: Wake) {
   useLayoutEffect(() => {
-    if (wake === "focus" && document.activeElement !== trigger.current) trigger.current?.focus({ preventScroll: true });
+    if (wake.focused && !wake.open && document.activeElement !== trigger.current) trigger.current?.focus({ preventScroll: true });
     // Once, on mount: later focus moves are the user's.
   }, []);
 }
 
 /**
  * The picker before its menu mounts: a plain button with the menu trigger's look, name and popup semantics
- * (closed). Entering it, focusing it, pressing it, a key that opens the menu, or the keymap wake the menu.
+ * (closed). It is never swapped on focus, so an activation (a screen reader's or voice control's click, which
+ * focuses then clicks) lands on it and opens the menu. A mouse entering it mounts the menu closed, so the mouse's
+ * own press reaches Radix's trigger; a mouse press that beats that render opens it. Touch and pen open on the tap's
+ * click, never on the press, so a pan that starts on a chip scrolls. Enter, Space (and ↓ for a menu) and the
+ * keymap (S, P, A, L) open it too.
  */
 function SleepingTrigger({
   field,
@@ -217,7 +225,7 @@ function SleepingTrigger({
   onWake,
 }: {
   field: PickerField;
-  /** A menu (Radix opens it on press and on Enter, Space, ↓), or the labels' dialog (on click, Enter, Space). */
+  /** A menu (Radix opens it on a press and on Enter, Space, ↓), or the labels' dialog (on click, Enter, Space). */
   popup: "menu" | "dialog";
   label: string;
   className?: string | undefined;
@@ -225,7 +233,8 @@ function SleepingTrigger({
   children: ReactNode;
   onWake: (wake: Wake) => void;
 }) {
-  const trigger = usePickerOpener(() => onWake("open"));
+  const wake = (open: boolean) => onWake({ open, focused: document.activeElement === trigger.current });
+  const trigger = usePickerOpener(() => wake(true));
   const menu = popup === "menu";
   return (
     <button
@@ -239,19 +248,21 @@ function SleepingTrigger({
       data-disabled={menu && disabled ? "" : undefined}
       disabled={disabled}
       className={cn(PICKER_TRIGGER, className)}
-      onPointerEnter={() => onWake("hover")}
-      onFocus={() => onWake("focus")}
-      // A press that lands before the hover's render (on touch, enter and press come together) opens it at once,
-      // menu or dialog: the press's own click would reach no trigger, since this button is gone by then.
-      onPointerDown={(e) => {
-        if (e.button !== 0 || e.ctrlKey) return;
-        e.preventDefault();
-        onWake("open");
+      onPointerEnter={(e) => {
+        if (e.pointerType === "mouse") wake(false);
       }}
+      // A mouse press that lands before the hover's render opens it at once: its click would reach no trigger,
+      // since this button is gone by then.
+      onPointerDown={(e) => {
+        if (e.pointerType !== "mouse" || e.button !== 0 || e.ctrlKey) return;
+        e.preventDefault();
+        wake(true);
+      }}
+      onClick={() => wake(true)}
       onKeyDown={(e) => {
         if ((menu ? ["Enter", " ", "ArrowDown"] : ["Enter", " "]).includes(e.key)) {
           e.preventDefault();
-          onWake("open");
+          wake(true);
         }
       }}
     >
@@ -266,7 +277,15 @@ function onDemand(field: PickerField, popup: "menu" | "dialog", Menu: ComponentT
     const [wake, setWake] = useState<Wake | null>(null);
     if (wake !== null) return <Menu {...props} wake={wake} />;
     return (
-      <SleepingTrigger field={field} popup={popup} label={props.label} className={props.className} disabled={props.disabled} onWake={setWake}>
+      <SleepingTrigger
+        field={field}
+        popup={popup}
+        label={props.label}
+        className={props.className}
+        disabled={props.disabled}
+        // Wakes batched into one render (a hover, then the press that beat its render): an open one wins.
+        onWake={(next) => setWake((w) => (w === null ? next : { open: w.open || next.open, focused: w.focused || next.focused }))}
+      >
         {props.children}
       </SleepingTrigger>
     );
@@ -279,7 +298,7 @@ function onDemand(field: PickerField, popup: "menu" | "dialog", Menu: ComponentT
 
 const StatusMenu = observer(function StatusMenu({ issues, children, label, className, align = "start", disabled, wake }: MenuProps) {
   const { store, client } = useWorkspace();
-  const [open, setOpen] = useState(wake === "open");
+  const [open, setOpen] = useState(wake.open);
   const trigger = usePickerOpener(() => setOpen(true));
   useWakeFocus(trigger, wake);
   const entries = open ? stateEntries(store, issues) : [];
@@ -318,7 +337,7 @@ const StatusMenu = observer(function StatusMenu({ issues, children, label, class
 const PriorityMenu = observer(function PriorityMenu({ issues, children, label, className, align = "start", disabled, wake }: MenuProps) {
   const { client } = useWorkspace();
   const current = shared(issues, (i) => i.priority);
-  const [open, setOpen] = useState(wake === "open");
+  const [open, setOpen] = useState(wake.open);
   const trigger = usePickerOpener(() => setOpen(true));
   useWakeFocus(trigger, wake);
   return (
@@ -348,7 +367,7 @@ const PriorityMenu = observer(function PriorityMenu({ issues, children, label, c
 
 const AssigneeMenu = observer(function AssigneeMenu({ issues, children, label, className, align = "end", disabled, wake }: MenuProps) {
   const { store, client } = useWorkspace();
-  const [open, setOpen] = useState(wake === "open");
+  const [open, setOpen] = useState(wake.open);
   const trigger = usePickerOpener(() => setOpen(true));
   useWakeFocus(trigger, wake);
   const members = open ? assignableMembers(store, issues) : [];
@@ -414,7 +433,7 @@ export function LabelChip({ label, className, pending = false }: { label: Pick<L
  */
 const LabelMenu = observer(function LabelMenu({ issues, children, label, className, align = "start", disabled, wake }: MenuProps) {
   const { store, client } = useWorkspace();
-  const [open, setOpen] = useState(wake === "open");
+  const [open, setOpen] = useState(wake.open);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();

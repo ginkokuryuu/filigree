@@ -1,10 +1,13 @@
-// Click to new page (Task 2.8; Global Constraints: 16 ms, one frame, no network request). Every navigation
-// is measured with the User Timing API: `nav-start` on the pointerdown of a link (the list's rows and the
-// board's cards are links) or on the keydown that navigates (Enter on a focused link, the keymap's Enter on
-// the focused row, Esc back, the palette's Enter); `nav-end` at the first animation frame after the
-// destination route's commit, scheduled from its `useLayoutEffect` (router.tsx). So the measure covers the
-// frame the new page is drawn in, not only React's commit: `performance.measure("nav", "nav-start", "nav-end")`.
-// The e2e perf spec reads the measures; nothing here sends them anywhere.
+// Click to new page (Task 2.8; Global Constraints: 16 ms, one frame, and no network request; two frames for a
+// 10,000-issue list, by the user's ruling of 2026-12-14). Every navigation is measured with the User Timing API:
+// `nav-start` on the pointerdown of a link (the list's rows and the board's cards are links) or on the keydown that
+// navigates (Enter on a focused link, the keymap's Enter on the focused row, Esc back, the palette's Enter);
+// `nav-end` after the frame that draws the destination route's commit: from the commit's `useLayoutEffect`
+// (router.tsx), a `requestAnimationFrame`, and from its callback a `MessageChannel` message, the first task after
+// that frame. rAF callbacks run at the start of a frame's rendering, before its style, layout and paint; the
+// message runs once they are done (review fix round 1). So the measure covers the whole frame the user sees:
+// `performance.measure("nav", "nav-start", "nav-end")`. The e2e perf spec reads the measures; nothing here sends
+// them anywhere.
 import { useLayoutEffect } from "react";
 
 const NAV_START = "nav-start";
@@ -36,10 +39,22 @@ export function markNavEnd(start: number | null = pending): void {
   performance.clearMarks(NAV_END);
 }
 
+/** Runs `done` in the first task after the next frame's rendering (style, layout, paint). */
+function afterNextFrame(done: () => void): void {
+  requestAnimationFrame(() => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      done();
+    };
+    channel.port2.postMessage(null);
+  });
+}
+
 /**
- * Called from a destination route's `useLayoutEffect`, right after React's commit: `nav-end` at the first
- * animation frame from here, which is the frame that draws the commit. Nothing when no navigation is
- * pending (the first load, a filter written to the URL).
+ * Called from a destination route's `useLayoutEffect`, right after React's commit: `nav-end` once the next
+ * frame, the one that draws the commit, has been rendered. Nothing when no navigation is pending (the first
+ * load, a filter written to the URL).
  */
 export function scheduleNavEnd(): void {
   if (pending === null) return;
@@ -49,7 +64,7 @@ export function scheduleNavEnd(): void {
     return;
   }
   const start = pending;
-  requestAnimationFrame(() => markNavEnd(start));
+  afterNextFrame(() => markNavEnd(start));
 }
 
 /** A route's nav-end: on its commit, and again on each commit where `at` (its match: params, search) changed. */
@@ -57,11 +72,15 @@ export function useNavEnd(at: string): void {
   useLayoutEffect(() => scheduleNavEnd(), [at]);
 }
 
-/** The in-app link an event lands in: same origin, same tab, not a download. */
+/**
+ * The in-app link an event lands in that opens another page: same origin, same tab, not a download, and not the
+ * page already shown (which commits nothing, and would leave a start for an unrelated commit to end).
+ */
 function appLink(target: EventTarget | null): HTMLAnchorElement | null {
   if (!(target instanceof Element)) return null;
   const link = target.closest<HTMLAnchorElement>("a[href]");
   if (link === null || link.origin !== location.origin || link.hasAttribute("download")) return null;
+  if (link.href === location.href) return null;
   const opens = link.getAttribute("target");
   return opens === null || opens === "" || opens === "_self" ? link : null;
 }

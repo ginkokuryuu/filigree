@@ -35,7 +35,7 @@ export default defineConfig({
   // channel "chromium" needs the full browser: CI must run `playwright install --with-deps chromium`.
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" }, testIgnore: "perf.spec.ts" },
-    // The 16 ms budget (Task 2.8): alone on the machine (after every other spec, one worker), never retried
+    // The click-to-page budgets (Task 2.8): alone on the machine (after every other spec, one worker), never retried
     // (a retry would be a second chance at the gate), and run `PERF_REPEAT` times (default 1) to see the spread.
     {
       name: "perf",

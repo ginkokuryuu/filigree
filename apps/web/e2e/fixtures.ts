@@ -283,6 +283,9 @@ function routed(person: Person): SocketSwitch {
 
 // --- the perf seed (Task 2.5) ---
 
+/** The host of the seed's member pictures (tools/seed): it does not exist, so tests answer it themselves. */
+export const SEED_AVATAR_HOST = "https://avatars.example.com/";
+
 /** The environment variable global-setup.ts passes the perf workspace in. */
 export const PERF_SEED_ENV = "FILIGREE_E2E_PERF_SEED";
 
@@ -317,7 +320,7 @@ export async function personAs(
   const token = await devSession(request, userId);
   const context = await signedInContext(browser, token, options);
   // The seed's members have pictures on a host that does not exist: answer at once instead of a DNS failure each.
-  await context.route("https://avatars.example.com/**", (route) => route.fulfill({ status: 404 }));
+  await context.route(`${SEED_AVATAR_HOST}**`, (route) => route.fulfill({ status: 404 }));
   return { userId, token, context, page: await context.newPage(), sockets: null };
 }
 

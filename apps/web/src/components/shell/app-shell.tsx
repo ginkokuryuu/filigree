@@ -9,12 +9,14 @@ import { useEffect, useState, type ReactNode } from "react";
 import { RemoveScrollBar } from "react-remove-scroll-bar";
 import { toast } from "sonner";
 import { CommandPaletteProvider, useCommandPalette } from "@/components/command-palette";
-import { CreateIssueProvider, useCreateIssue } from "@/components/issues/create-issue-dialog";
+import { activeProjects, CreateIssueProvider, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { issueParam } from "@/components/issues/issue-row";
 import { canEditIssues, openPickerOn } from "@/components/issues/pickers";
 import { focusedIssue, setShortcutUser, useKeymap } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
+import { displayKey, EMPTY_FILTER } from "@/lib/display";
+import { prepareListViews } from "@/lib/list-view";
 import { me, meConfirmed } from "@/lib/session";
 import { useMediaQuery, WIDE } from "@/lib/use-media-query";
 import {
@@ -63,11 +65,39 @@ function useShellKeymap() {
   });
 }
 
+/**
+ * The sidebar's list pages (All issues, My issues, the projects), as each opens with its saved display settings and
+ * no filter: their views are derived at idle time, so a first visit is as quick as a return (Task 2.8).
+ */
+function usePreparedListViews() {
+  const { workspace, store, user, display } = useWorkspace();
+  useEffect(
+    () =>
+      prepareListViews(store, () => [
+        { mine: false, userId: user.id, projectId: undefined, display: display.get(displayKey(workspace.slug, "issues")), filter: EMPTY_FILTER },
+        { mine: true, userId: user.id, projectId: undefined, display: display.get(displayKey(workspace.slug, "my-issues")), filter: EMPTY_FILTER },
+        ...activeProjects(store).map((p) => ({
+          mine: false,
+          userId: user.id,
+          projectId: p.id,
+          display: display.get(displayKey(workspace.slug, "issues", p.key)),
+          filter: EMPTY_FILTER,
+        })),
+      ]),
+    [store, user.id, display, workspace.slug],
+  );
+}
+
 function Shell({ workspaceName, children }: { workspaceName: string; children: ReactNode }) {
   const [drawer, setDrawer] = useState(false);
   // The sidebar is static from 768px up (Tailwind's `md`), a drawer below.
   const wide = useMediaQuery(WIDE);
   useShellKeymap();
+  usePreparedListViews();
+  // The scroll lock below mounts after the shell's first commit: it measures the page's scrollbar when it
+  // renders, and before that commit the page this came from (which may scroll the body) is still in place.
+  const [locked, setLocked] = useState(false);
+  useEffect(() => setLocked(true), []);
   // Exactly one Sidebar is mounted, so its landmarks, ids and sync status are never duplicated.
   return (
     <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
@@ -75,7 +105,7 @@ function Shell({ workspaceName, children }: { workspaceName: string; children: R
           that each dialog takes (Radix, through react-remove-scroll) is held for as long as the shell is shown.
           Taken and dropped per dialog, it added and removed a stylesheet and changed an inherited property on
           <body>, which restyled the whole page: closing the palette onto a list cost about 18 ms (Task 2.8). */}
-      <RemoveScrollBar />
+      {locked && <RemoveScrollBar />}
       {wide ? (
         <aside className="w-sidebar shrink-0 border-r border-sidebar-border">
           <Sidebar />

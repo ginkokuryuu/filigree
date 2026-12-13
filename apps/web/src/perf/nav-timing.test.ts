@@ -1,20 +1,33 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installNavTiming, markNavEnd, markNavStart, NAV_START_TTL_MS, scheduleNavEnd } from "./nav-timing";
 
-/** The animation frames requested so far; `frame()` runs them, as the browser's next frame would. */
+/** The animation frames requested so far, and the tasks posted (MessageChannel) meanwhile. */
 let frames: FrameRequestCallback[] = [];
+let tasks: (() => void)[] = [];
+/** The browser's next frame: its rAF callbacks, its rendering, then the tasks queued after it. */
 const frame = () => {
   const run = frames;
   frames = [];
   for (const cb of run) cb(performance.now());
+  const after = tasks;
+  tasks = [];
+  for (const task of after) task();
 };
+
+/** A MessageChannel whose messages become tasks that `frame()` runs after the frame. */
+class FakeChannel {
+  port1: { onmessage: (() => void) | null; close: () => void } = { onmessage: null, close: () => {} };
+  port2 = { postMessage: () => tasks.push(() => this.port1.onmessage?.()) };
+}
 
 const navs = () => performance.getEntriesByName("nav", "measure");
 const marks = (name: string) => performance.getEntriesByName(name, "mark");
 
 beforeEach(() => {
   frames = [];
+  tasks = [];
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+  vi.stubGlobal("MessageChannel", FakeChannel);
   performance.clearMarks();
   performance.clearMeasures();
 });
@@ -29,14 +42,17 @@ afterEach(() => {
 });
 
 describe("nav timing", () => {
-  it("measures from nav-start to the first frame after the destination's commit", () => {
+  it("measures from nav-start to the task after the frame that draws the destination's commit", () => {
     markNavStart();
     expect(marks("nav-start")).toHaveLength(1);
     scheduleNavEnd();
-    // The commit alone ends nothing: the frame does.
+    // The commit alone ends nothing, nor does the frame's rAF: the first task after the frame does.
     expect(navs()).toHaveLength(0);
     expect(frames).toHaveLength(1);
-    frame();
+    frames.shift()!(performance.now());
+    expect(navs()).toHaveLength(0);
+    expect(tasks).toHaveLength(1);
+    tasks.shift()!();
     expect(navs()).toHaveLength(1);
     expect(navs()[0]!.duration).toBeGreaterThanOrEqual(0);
     // The marks go once measured, so the next navigation pairs its own.
@@ -88,6 +104,7 @@ describe("installNavTiming", () => {
   beforeEach(() => {
     document.body.innerHTML = `
       <a href="/w/acme/issues" id="link"><span id="inner">All issues</span></a>
+      <a href="${location.href}" id="here">This page</a>
       <a href="https://example.com/" id="external">Elsewhere</a>
       <a href="/w/acme/issues" target="_blank" id="blank">New tab</a>
       <button id="button">Menu</button>
@@ -106,8 +123,9 @@ describe("installNavTiming", () => {
     expect(marks("nav-start")).toHaveLength(1);
   });
 
-  it("does not mark a press that opens no page here: a button, another button, a modifier, another site, a new tab", () => {
+  it("does not mark a press that opens no page here: a button, another button, a modifier, another site, a new tab, this page", () => {
     press("button");
+    press("here");
     press("link", { button: 1 });
     press("link", { ctrlKey: true });
     press("link", { metaKey: true });

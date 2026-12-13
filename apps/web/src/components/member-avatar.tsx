@@ -6,8 +6,11 @@ import { cn, initialOf } from "@/lib/utils";
 /**
  * Picture URLs that failed to load in this tab: an avatar never asks for one again, it shows the initial (or
  * the fallback picture) at once. Without this, each row or page that showed a broken picture asked again.
+ * Cleared when the browser comes back online.
  */
 const failedImages = new Set<string>();
+// A picture that failed while the network was down gets another try once it is back.
+globalThis.addEventListener?.("online", () => failedImages.clear());
 
 /**
  * A person's avatar: their image, else their initial. With no person, an empty dashed circle ("unassigned").

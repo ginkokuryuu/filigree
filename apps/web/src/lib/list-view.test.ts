@@ -2,11 +2,11 @@ import "fake-indexeddb/auto";
 import type { Issue, WorkflowState } from "@filigree/domain";
 import type { SnapshotPage } from "@filigree/sync";
 import { autorun } from "mobx";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openPersistence, type Persistence } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
 import { DEFAULT_DISPLAY, EMPTY_FILTER } from "./display";
-import { listView, type ListInputs } from "./list-view";
+import { findIssue, listView, prepareListViews, type ListInputs } from "./list-view";
 
 const ME = "u1";
 const todo: WorkflowState = { id: "s1", projectId: "p1", name: "Todo", category: "unstarted", position: 0 };
@@ -31,7 +31,7 @@ afterEach(async () => {
   for (const p of opened.splice(0)) await p.close();
 });
 
-async function storeWith(issues: Issue[]): Promise<WorkspaceStore> {
+async function storeWith(issues: Issue[], labels: Record<string, unknown>[] = []): Promise<WorkspaceStore> {
   const persistence = await openPersistence({ userId: ME, workspaceId: `w-${crypto.randomUUID()}` });
   opened.push(persistence);
   const store = new WorkspaceStore(persistence, { userId: ME });
@@ -45,6 +45,7 @@ async function storeWith(issues: Issue[]): Promise<WorkspaceStore> {
       { entity: "project", rows: [{ id: "p1", key: "WEB", name: "Web", visibility: "workspace", createdAt: 1, archivedAt: null, color: null }] },
       { entity: "workflow_state", rows: [{ ...todo }] },
       { entity: "issue", rows: issues.map((i) => ({ ...i })) },
+      { entity: "label", rows: labels },
     ],
   };
   store.loadSnapshotPage(page);
@@ -87,6 +88,19 @@ describe("listView", () => {
     expect(next.shown[0]!.title).toBe("Renamed");
   });
 
+  it("a label added to an issue and a cleared object each give a new view", async () => {
+    const store = await storeWith([issue("a", 1)], [{ id: "l1", name: "Bug", color: "red", archivedAt: null }]);
+    const byLabel = inputs({ filter: { text: "", clauses: [{ field: "label", values: ["l1"] }] } });
+    expect(listView(store, byLabel).shown).toHaveLength(0);
+    store.applyLocal({ id: "tx1", projectId: "p1", ops: [{ kind: "issue.addLabel", issueId: "a", labelId: "l1" }] });
+    expect(listView(store, byLabel).shown.map((i) => i.id)).toEqual(["a"]);
+
+    store.clearObject("w1");
+    const cleared = listView(store, inputs());
+    expect(cleared.hasIssues).toBe(false);
+    expect(cleared.shown).toEqual([]);
+  });
+
   it("a page observes the store's change counter, not each issue, and re-renders on a change", async () => {
     const store = await storeWith([issue("a", 1), issue("b", 2)]);
     const seen: number[] = [];
@@ -95,5 +109,54 @@ describe("listView", () => {
     store.applyLocal({ id: "tx1", projectId: "p1", ops: [{ kind: "issue.update", issueId: "a", patch: { title: "Renamed" } }] });
     stop();
     expect(seen).toEqual([2, 1]);
+  });
+});
+
+describe("findIssue", () => {
+  it("finds an issue by key or by id from the key index, and follows a key the server assigns", async () => {
+    const store = await storeWith([issue("a", 1), issue("b", 2)]);
+    expect(findIssue(store, "WEB-2")?.id).toBe("b");
+    expect(findIssue(store, "a")?.id).toBe("a");
+    expect(findIssue(store, "WEB-9")).toBeUndefined();
+    // A pending create has no key until the server assigns one; it is found by id meanwhile.
+    store.applyLocal({ id: "tx-c", projectId: "p1", ops: [{ kind: "issue.create", issueId: "c", projectId: "p1", title: "New" }] });
+    expect(findIssue(store, "c")?.id).toBe("c");
+  });
+
+  it("an issue page waiting for its issue re-renders when it arrives", async () => {
+    const store = await storeWith([issue("a", 1)]);
+    const seen: (string | undefined)[] = [];
+    const stop = autorun(() => seen.push(findIssue(store, "b")?.id));
+    store.loadSnapshotPage({ object: "w1", syncId: 2, nextCursor: null, entities: [{ entity: "issue", rows: [{ ...issue("b", 2) }] }] });
+    stop();
+    expect(seen.at(-1)).toBe("b");
+  });
+});
+
+describe("prepareListViews", () => {
+  it("derives the pages' views at idle time, so a first visit gets the prepared view", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const store = await storeWith([issue("a", 1)]);
+      const page = inputs({ projectId: undefined });
+      const stop = prepareListViews(store, () => [page]);
+      // From here (the key index is built when the cache is first made), each derive reads the issues once.
+      const derive = vi.spyOn(store.issues, "values");
+      expect(derive).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(250);
+      expect(derive).toHaveBeenCalledTimes(1);
+      const prepared = listView(store, page);
+      expect(derive).toHaveBeenCalledTimes(1);
+      expect(listView(store, { ...page, display: { ...DEFAULT_DISPLAY } })).toBe(prepared);
+      // A change prepares it again.
+      store.applyLocal({ id: "tx1", projectId: "p1", ops: [{ kind: "issue.update", issueId: "a", patch: { title: "Renamed" } }] });
+      vi.advanceTimersByTime(250);
+      const next = listView(store, page);
+      expect(next).not.toBe(prepared);
+      expect(next.shown[0]!.title).toBe("Renamed");
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

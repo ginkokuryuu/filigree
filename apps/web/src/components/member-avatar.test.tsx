@@ -42,6 +42,15 @@ describe("MemberAvatar", () => {
     expect(second.textContent).toBe("B");
   });
 
+  it("tries a failed picture again once the browser is back online", () => {
+    const url = "https://pics.example/blip.png";
+    const first = mount(<MemberAvatar name="Di" image={url} />);
+    act(() => first.querySelector("img")!.dispatchEvent(new Event("error")));
+    expect(mount(<MemberAvatar name="Di" image={url} />).querySelector("img")).toBeNull();
+    window.dispatchEvent(new Event("online"));
+    expect(mount(<MemberAvatar name="Di" image={url} />).querySelector("img")?.getAttribute("src")).toBe(url);
+  });
+
   it("falls back to the fallback picture when the first one failed", () => {
     const broken = "https://pics.example/gone.png";
     const host = mount(<MemberAvatar name="Cy" image={broken} fallbackImage="https://pics.example/provider.png" />);

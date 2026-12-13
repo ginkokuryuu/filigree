@@ -17,6 +17,7 @@ import { PropertiesPanel } from "@/components/issues/properties-panel";
 import { registerFocusedIssue, useShortcutLayer } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { findIssue } from "@/lib/list-view";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import { markNavStart } from "@/perf/nav-timing";
 import type { IssueView } from "@/store/workspace-store";
@@ -30,18 +31,11 @@ function update(client: WorkspaceRuntime["client"], issue: IssueView, patch: Iss
   }
 }
 
-/** The issue named by the route: by key, or by id while its key is provisional. */
-function findIssue(issues: ReadonlyMap<string, IssueView>, param: string): IssueView | undefined {
-  const byId = issues.get(param);
-  if (byId !== undefined) return byId;
-  for (const issue of issues.values()) if (issue.key === param) return issue;
-  return undefined;
-}
-
 export const IssuePage = observer(function IssuePage() {
   const { key } = useParams({ from: "/w/$slug/issue/$key" });
   const { workspace, store } = useWorkspace();
-  const issue = findIssue(store.issues, key);
+  // By key, or by id while its key is provisional (list-view.ts keeps the key index).
+  const issue = findIssue(store, key);
   // Loaded once the store holds a snapshot of the workspace (B-M1): from IndexedDB at once on a return
   // visit, after the first snapshot on a first one. Until then a missing issue may still be on its way.
   const loaded = store.lastSyncIds[workspaceObjectName(workspace.id)] !== undefined;
