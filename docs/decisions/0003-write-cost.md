@@ -274,7 +274,7 @@ The user approved these as recommended on 2026-12-12 (the shape changes, the per
   - **Restrict the update trigger to `AFTER UPDATE OF title, description`.** Without the column list, every state, assignee, priority, comment and label change also rewrites the FTS document: +2 counted rows and 3 or more shadow rows per edit, and 3–4× as many merges.
   - Raise `issue.create` to 10 and the all-fields budget to 13.
 
-  The FTS triggers are affordable once restricted. The one-time `'rebuild'` in the migration is a single FTS5 statement. `'optimize'` was measured at 1 counted row; `'rebuild'` was not measured.
+  The FTS triggers are affordable once restricted. The one-time `'rebuild'` in the migration is a single FTS5 statement. *2026-12-13 (Phase 2 plan review): the plan no longer runs `'rebuild'` in the migration; Task 3.4 indexes existing issues in alarm batches of at most 10 ms.* `'optimize'` was measured at 1 counted row; `'rebuild'` was not measured.
 - **Task 3.8.** `issue.delete` (soft) budget 5. The trash purge is a hard delete, which costs 1 row per issue plus 1 for the FTS delete trigger, plus 1 per comment and `activity` row deleted with it.
 - **Task 4.2.** Changes:
   - **Never delete the newest `sync_log` row**, for example `… WHERE created_at < ? AND sync_id < (SELECT max(sync_id) FROM sync_log)`. Without `AUTOINCREMENT`, an idle workspace whose whole log is older than 30 days would otherwise restart `sync_id` at 1. Clients would then sit "ahead" of the server and miss changes without any error.

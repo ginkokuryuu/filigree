@@ -75,7 +75,7 @@ Every table lives in exactly one owning object. "Mirror" means the project objec
 | `activity` | project | Written in the same transaction as the edit it records (0003 budgets). Label changes record label **IDs**, not names. |
 | `attachments` | project | Per-issue metadata, checked against project visibility on download. The R2 key prefix is per **workspace** (`<workspaceId>/…`, Task 2.3), so neither a split nor a move copies R2 objects. If R2 is not enabled, the table stays empty. |
 | `counters` | project (**new; replaces `projects.issue_counter`**) | `issue.create` increments the counter in the same transaction as the insert, and that transaction must stay inside one object. One row per project: `counters(project_id TEXT PRIMARY KEY, issue_counter INTEGER NOT NULL) WITHOUT ROWID`. An `UPDATE` costs 1 row, the same as the column it replaces, so 0003's `issue.create` budget (9, or 10 with FTS5) is unchanged. |
-| `notifications` | workspace (**add `project_id`**) | The inbox is one list per user across projects. Rows arrive through the Queue consumer (Task 2.4), which is asynchronous already, so they never need to be atomic with a project transaction. `project_id` lets the inbox hide a project the user can no longer see. |
+| `notifications` | workspace (**add `project_id`**) | The inbox is one list per user across projects. Rows arrive through the Queue consumer (Task 2.4), which is asynchronous already, so they never need to be atomic with a project transaction. `project_id` lets the inbox hide a project the user can no longer see. *2026-12-13 (user ruling): no Queue. The committing object writes the rows itself, after the commit, in its own transaction (still not atomic with it). After a split, a project host sends them through a per-host outbox that the workspace object applies (plan Tasks 2.4, 4.3).* |
 | `saved_searches` | workspace | Owned by a user, with a query string that can span projects. |
 | `sync_log` | every object, its own | Sync IDs are per object. |
 | `applied_tx` | every object, its own (**add `project_id`**, the transaction's scope) | A transaction is applied, and deduplicated, by the one object that owns its scope (rule 5). `project_id` lets a split copy a project's recent rows, so a client that resends an outbox transaction to the new object after the split gets a replay and not a second apply. |
@@ -458,6 +458,7 @@ These plan edits were approved by the user and applied to the plan text on 2026-
   - `notifications` gains `project_id`. A `WITHOUT ROWID` table with `project_id` as a non-key column costs the same rows as in 0003.
   - The host that commits the transaction sends the Queue message.
   - The consumer delivers it to the workspace object through `workspaceStub`.
+  - *2026-12-13 (user ruling): the two items above are superseded. There is no Queue and no consumer: the committing object writes notification rows directly after the commit. After a split, the host appends them to a per-host outbox and pushes it to the workspace object (plan Tasks 2.4, 4.3).*
   - Task 4.2 should also prune read notifications, because they grow forever in the workspace object.
 - **Task 2.5.** A bulk change over a selection that spans projects sends one transaction per project, of at most 50 ops each.
 

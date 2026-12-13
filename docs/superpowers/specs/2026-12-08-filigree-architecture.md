@@ -195,7 +195,7 @@ Everything around the core also runs on Cloudflare, with no outside services.
 | Observability | Workers Logs and Tail Workers; browser errors posted to a Worker endpoint and counted in Workers Analytics Engine | Trace each sync transaction by its ID |
 | Email | Cloudflare Email Service (beta), to addresses verified in the deployer's account only | Sending to anyone else needs the Paid plan, so the design doesn't rely on email |
 
-*2026-12-13 (user ruling, plan Task 2.4): in-app notifications do not use Queues. The Durable Object that commits a change writes the notification rows itself, after the commit, because at one Queue message per change the 10,000 Queue operations a day run out at about 3,333 changes, below the planned 5,000 edits a day.*
+*2026-12-13 (user ruling, plan Task 2.4): in-app notifications do not use Queues. The Durable Object that commits a change writes the notification rows itself, after the commit (after a project split, the workspace object writes them from the host's outbox), because at one Queue message per change the 10,000 Queue operations a day run out at about 3,333 changes, below the planned 5,000 edits a day. The Wrangler config therefore declares no Queue.*
 
 ## Limits, scaling and risks
 
@@ -234,7 +234,7 @@ Each person deploys their own copy to their own Cloudflare account, and the core
 
 **Deploying and upgrading:**
 
-- One Wrangler config declares the Worker, the Durable Object class, the D1 database, the R2 bucket and the Queue. A Deploy to Cloudflare button creates them in the deployer's account.
+- One Wrangler config declares the Worker, the Durable Object class, the D1 database, the R2 bucket and, until 2026-12-13, the Queue (since then no Queue: see the note under Supporting services). A Deploy to Cloudflare button creates them in the deployer's account.
 - The deployer sets up Google sign-in, GitHub sign-in or both, and the sign-in page shows whichever are set up. Google needs an OAuth client with basic scopes only, set to In production, so any Google account can sign in without Google verification. GitHub needs an OAuth App with the deployment's callback URL (up to 10 per app), asking for the user:email scope so a private email can still be read. Each client ID and secret goes in as a Wrangler secret. Without brand verification, Google's sign-in screen shows the deployment's domain instead of the app's name.
 - Each Durable Object stores its schema version and migrates itself on first start after an upgrade. The D1 database uses Drizzle migrations, run at deploy.
 - Upgrading means deploying a newer release over the old one.
