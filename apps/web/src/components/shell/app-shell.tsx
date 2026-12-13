@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
 import { displayKey, EMPTY_FILTER } from "@/lib/display";
 import { prepareListViews } from "@/lib/list-view";
+import { navigationPending } from "@/perf/nav-timing";
 import { me, meConfirmed } from "@/lib/session";
 import { useMediaQuery, WIDE } from "@/lib/use-media-query";
 import {
@@ -66,8 +67,9 @@ function useShellKeymap() {
 }
 
 /**
- * The sidebar's list pages (All issues, My issues, the projects), as each opens with its saved display settings and
- * no filter: their views are derived at idle time, so a first visit is as quick as a return (Task 2.8).
+ * The sidebar's list pages (All issues, My issues, each project), as each opens with its saved display settings and
+ * no filter: their views are prepared at idle time, never during a navigation, so a first visit is as quick as a
+ * return (Task 2.8).
  */
 function usePreparedListViews() {
   const { workspace, store, user, display } = useWorkspace();
@@ -83,7 +85,7 @@ function usePreparedListViews() {
           display: display.get(displayKey(workspace.slug, "issues", p.key)),
           filter: EMPTY_FILTER,
         })),
-      ]),
+      ], navigationPending),
     [store, user.id, display, workspace.slug],
   );
 }

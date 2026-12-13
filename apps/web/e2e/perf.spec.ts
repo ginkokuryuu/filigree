@@ -1,11 +1,11 @@
 // Task 2.8, on the `perf` seed (10,000 issues in one project): every page change appears fast and makes no HTTP
 // request. The app marks `nav-start` on the pointerdown or keydown that navigates and `nav-end` in the first task
 // after the frame that draws the destination route's commit (src/perf/nav-timing.ts), and measures `nav` between
-// them. This drives 23 navigations (a row, a sidebar link, the breadcrumb, Esc back, J then Enter, the palette, the
-// Inbox), discards the first 3 as warm-up and gates the other 20 by kind (the user's ruling, 2026-12-14):
+// them. This drives 123 navigations (a row, a sidebar link, the breadcrumb, Esc back, J then Enter, the palette, the
+// Inbox), discards the first 3 as warm-up and gates the other 120, 60 of each kind, by kind (the user's ruling,
+// 2026-12-14; 60 a kind by controller ruling, so the p95 is a real percentile):
 //   - to an issue page or the Inbox: p95 ≤ 16 ms (one frame);
 //   - to a list page, and from the palette to an issue: p95 ≤ 33 ms (two frames), on this 10,000-issue seed.
-// With fewer than 20 values a kind's nearest-rank p95 is its maximum.
 //
 // Settings is not among the navigations: Settings → Members asks the server for its pending invites when it
 // opens (server-only data the page renders around), so it is a page that fetches by design.
@@ -16,9 +16,10 @@ import { writeFileSync } from "node:fs";
 import type { Page, Request } from "@playwright/test";
 import { expect, openPerf, PERF_TIMEOUT_MS, perfSeed, personAs, SEED_AVATAR_HOST, test, type Person } from "./fixtures";
 
-/** Navigations discarded before measuring, then measured. */
+/** Navigations discarded before measuring, then measured: 60 of each kind (controller ruling), so p95 is a percentile. */
 const WARM_UP = 3;
-const MEASURED = 20;
+const PER_KIND = 60;
+const MEASURED = 2 * PER_KIND;
 /** The budgets (user ruling, 2026-12-14): one frame to an issue page or the Inbox, two to a list or from the palette. */
 type Kind = "issue or Inbox" | "list or palette";
 const BUDGET_MS: Record<Kind, number> = { "issue or Inbox": 16, "list or palette": 33 };
@@ -33,7 +34,7 @@ function p95(values: readonly number[]): number {
 interface NavEnd {
   path: string;
   heading: string | null;
-  /** Whether a dialog (the palette) was still open. */
+  /** Whether a dialog (the palette) was still on screen. */
   dialog: boolean;
 }
 
@@ -51,7 +52,8 @@ function recordNavEnds() {
       w.__navEnds.push({
         path: location.pathname + location.search,
         heading: document.querySelector("main h1")?.textContent ?? null,
-        dialog: document.querySelector("[role=dialog]") !== null,
+        // On screen: the palette may still be mounted, hidden, until the task after the frame.
+        dialog: [...document.querySelectorAll("[role=dialog]")].some((d) => d.getClientRects().length > 0),
       });
     }
     return entry;
@@ -95,37 +97,31 @@ async function drive(a: Person): Promise<Run> {
   const issuePath = /\/issue\/[^/?]+$/;
   const listPath = new RegExp(`/w/${seed.slug}/issues\\?project=${seed.projectKey}$`);
 
-  // From the project list, one cycle of nine navigations; the list rows are chosen anew each cycle.
+  // The keys the palette opens, one per cycle (the project list's first rows when the run starts).
+  const keys: string[] = [];
+  for (let i = 0; i < 12; i++) keys.push((await rows(page).nth(i).getByRole("link").getAttribute("aria-label"))!.split(" ")[0]!);
+
+  // From the project list, one cycle of twelve navigations that alternate the two kinds (an issue page or the
+  // Inbox, then a list or the palette), so each kind gets the same number; rows are chosen anew each cycle.
+  const rowClick = (round: number) => async () => {
+    await rows(page)
+      .nth(1 + (round % 8))
+      .getByRole("link")
+      .click();
+    return issuePath;
+  };
+  const jEnter = async () => {
+    await page.keyboard.press("j");
+    await expect(rows(page).first().getByRole("link")).toBeFocused();
+    await page.keyboard.press("Enter");
+    return issuePath;
+  };
+  const toInbox = async () => {
+    await nav(page).getByRole("link", { name: /^Inbox/ }).click();
+    return new RegExp(`/w/${seed.slug}/inbox$`);
+  };
   const cycle: { name: string; kind: Kind; go: (round: number) => Promise<RegExp> }[] = [
-    {
-      name: "row click → issue",
-      kind: "issue or Inbox",
-      go: async (round) => {
-        await rows(page)
-          .nth(2 + round * 3)
-          .getByRole("link")
-          .click();
-        return issuePath;
-      },
-    },
-    {
-      name: "Esc → back to the list",
-      kind: "list or palette",
-      go: async () => {
-        await page.keyboard.press("Escape");
-        return listPath;
-      },
-    },
-    {
-      name: "J, Enter → issue",
-      kind: "issue or Inbox",
-      go: async () => {
-        await page.keyboard.press("j");
-        await expect(rows(page).first().getByRole("link")).toBeFocused();
-        await page.keyboard.press("Enter");
-        return issuePath;
-      },
-    },
+    { name: "row click → issue", kind: "issue or Inbox", go: (round) => rowClick(round)() },
     {
       name: "breadcrumb → project list",
       kind: "list or palette",
@@ -134,14 +130,16 @@ async function drive(a: Person): Promise<Run> {
         return listPath;
       },
     },
+    { name: "J, Enter → issue", kind: "issue or Inbox", go: jEnter },
     {
-      name: "sidebar → Inbox",
-      kind: "issue or Inbox",
+      name: "Esc → back to the list",
+      kind: "list or palette",
       go: async () => {
-        await nav(page).getByRole("link", { name: /^Inbox/ }).click();
-        return new RegExp(`/w/${seed.slug}/inbox$`);
+        await page.keyboard.press("Escape");
+        return listPath;
       },
     },
+    { name: "sidebar → Inbox", kind: "issue or Inbox", go: toInbox },
     {
       name: "sidebar → My issues",
       kind: "list or palette",
@@ -150,21 +148,13 @@ async function drive(a: Person): Promise<Run> {
         return new RegExp(`/w/${seed.slug}/my-issues$`);
       },
     },
-    {
-      name: "sidebar → All issues",
-      kind: "list or palette",
-      go: async () => {
-        await nav(page).getByRole("link", { name: "All issues" }).click();
-        return new RegExp(`/w/${seed.slug}/issues$`);
-      },
-    },
+    { name: "My issues row click → issue", kind: "issue or Inbox", go: (round) => rowClick(round + 3)() },
     {
       name: "palette → issue",
       kind: "list or palette",
       go: async (round) => {
-        // The key of a row on screen; typing it in the palette is not a navigation, its Enter is.
-        const label = (await rows(page).nth(5 + round).getByRole("link").getAttribute("aria-label"))!;
-        const key = label.split(" ")[0]!;
+        // Another issue's key; typing it in the palette is not a navigation, its Enter is.
+        const key = keys[round % keys.length]!;
         await page.keyboard.press("ControlOrMeta+k");
         const palette = page.getByRole("dialog");
         await expect(palette).toBeVisible();
@@ -174,6 +164,16 @@ async function drive(a: Person): Promise<Run> {
         return new RegExp(`/issue/${key}$`);
       },
     },
+    { name: "sidebar → Inbox", kind: "issue or Inbox", go: toInbox },
+    {
+      name: "sidebar → All issues",
+      kind: "list or palette",
+      go: async () => {
+        await nav(page).getByRole("link", { name: "All issues" }).click();
+        return new RegExp(`/w/${seed.slug}/issues$`);
+      },
+    },
+    { name: "All issues J, Enter → issue", kind: "issue or Inbox", go: jEnter },
     {
       name: "sidebar → project list",
       kind: "list or palette",
@@ -238,7 +238,8 @@ interface Timings {
 
 test.describe("click to new page", () => {
   // Not serial: each test reads the one run `beforeAll` made (one worker), so a failing one skips none of the others.
-  test.describe.configure({ timeout: PERF_TIMEOUT_MS });
+  // 123 navigations on 10,000 issues: about a minute locally.
+  test.describe.configure({ timeout: 3 * PERF_TIMEOUT_MS });
 
   let run: Run | null = null;
   let timings: Timings | null = null;
@@ -294,18 +295,15 @@ test.describe("click to new page", () => {
     expect(others.map((r) => `${r.type} ${r.url}`)).toEqual([]);
   });
 
-  // Parked (review fix round 1, controller ruling: never loosen; fixme the failing kind and report). With nav-end
-  // after the frame's paint, 10 local runs (Ryzen 5 5600H, PERF_REPEAT=10):
-  //   - issue or Inbox: p95 14.7-16.6 ms, over 16 in 2 of 10 runs (one J+Enter or row click at 16.1-16.6 ms);
-  //   - list or palette: p95 28.8-37.8 ms, over 33 in 6 of 10 runs (palette → issue up to 37.8, a first visit to
-  //     All issues up to 35.3).
-  // A kind has 7 or 13 values a run, so its nearest-rank p95 is its maximum. The numbers go to the user. Unpark a
-  // kind (false below) once it passes.
-  const PARKED: Record<Kind, boolean> = { "issue or Inbox": true, "list or palette": true };
+  // Parked (controller ruling: never loosen; fixme the failing kind and report): issue or Inbox. Round 2, 10 local
+  // runs of 60 navigations a kind (Ryzen 5 5600H, PERF_REPEAT=10): p95 15.5-16.6 ms, over 16 in 3 of 10 runs; the
+  // Inbox alone has a median of 14.8 ms and a p95 of 15.6, J+Enter to an issue a p95 of 17.0. List or palette meets
+  // its budget in every run (p95 25.1-27.2 ms) and is live. Unpark a kind (false below) once it passes.
+  const PARKED: Record<Kind, boolean> = { "issue or Inbox": true, "list or palette": false };
   for (const kind of ["issue or Inbox", "list or palette"] as const) {
     (PARKED[kind] ? test.fixme : test)(`click to new page, ${kind}: p95 ≤ ${BUDGET_MS[kind]} ms`, async () => {
       const { p95: value, budget, values } = timings!.kinds[kind];
-      expect(values.length).toBeGreaterThan(0);
+      expect(values).toHaveLength(PER_KIND);
       const body = JSON.stringify(timings, null, 2);
       await test.info().attach("nav-timings.json", { body, contentType: "application/json" });
       expect(value, `${kind}: p95 ${value} ms over ${values.join(", ")}`).toBeLessThanOrEqual(budget);

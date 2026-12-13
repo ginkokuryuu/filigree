@@ -15,6 +15,7 @@ import { swatchColor } from "@/lib/legend";
 import type { Selection } from "@/lib/selection";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { useWorkspace } from "@/lib/workspace-runtime";
+import { flatOf } from "@/lib/list-view";
 import { cn } from "@/lib/utils";
 import { bulkBarSpace } from "./bulk-bar";
 import { IssueRow, ROW_GRID, rowGrid } from "./issue-row";
@@ -27,63 +28,10 @@ const GROUP_PX = 34;
 const TOUCH_PX = 44;
 export const OVERSCAN = 10;
 
-type Item = { kind: "group"; group: IssueGroup } | { kind: "row"; id: string; groupId: string };
 
 /** The scroll area's size the last time a list measured it. */
 let lastRect: Rect | null = null;
 
-/** The groups as the list's flat items, and what the list derives from them, in one pass. */
-interface Flat {
-  items: Item[];
-  /** Each item's virtualizer key. */
-  keys: string[];
-  /** The bands' indexes, in order. */
-  headerIndexes: number[];
-  /** Each row's position among the rows (bands left out), for `aria-posinset`, by item index. */
-  positions: Map<number, number>;
-  /** The issues as shown (J/K's order), and every issue the filter holds (a collapsed group's too); each once. */
-  shown: string[];
-  present: string[];
-}
-
-function flatten(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, headers: boolean): Flat {
-  const items: Item[] = [];
-  const keys: string[] = [];
-  const headerIndexes: number[] = [];
-  const positions = new Map<number, number>();
-  for (const group of groups) {
-    if (headers) {
-      headerIndexes.push(items.length);
-      keys.push(`g:${group.groupId}`);
-      items.push({ kind: "group", group });
-    }
-    if (collapsed.has(group.groupId)) continue;
-    for (const id of group.issueIds) {
-      positions.set(items.length, positions.size + 1);
-      keys.push(`r:${group.groupId}:${id}`);
-      items.push({ kind: "row", id, groupId: group.groupId });
-    }
-  }
-  // An issue in two label groups counts once.
-  const shown = [...new Set(items.flatMap((item) => (item.kind === "row" ? [item.id] : [])))];
-  const present = [...new Set(groups.flatMap((g) => g.issueIds))];
-  return { items, keys, headerIndexes, positions, shown, present };
-}
-
-/**
- * `flatten` with nothing collapsed, kept per groups array: the page's list view (list-view.ts) hands the same
- * groups back until the store or the page's settings change, so opening a list again rebuilds nothing (Task 2.8).
- */
-const flatCache = new WeakMap<readonly IssueGroup[], { headers: boolean; flat: Flat }>();
-
-function flatOf(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, headers: boolean): Flat {
-  if (collapsed.size > 0) return flatten(groups, collapsed, headers);
-  const hit = flatCache.get(groups);
-  if (hit !== undefined && hit.headers === headers) return hit.flat;
-  const flat = flatten(groups, collapsed, headers);
-  flatCache.set(groups, { headers, flat });
-  return flat;
-}
 
 /** What the page can ask of the list: the legend strip's jump. */
 export interface VirtualIssueListHandle {

@@ -42,7 +42,7 @@ import { PRIORITY_LABELS, PRIORITY_ORDER } from "@/lib/display";
 import { projectSwatch, swatchColor } from "@/lib/legend";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
-import { markNavStart } from "@/perf/nav-timing";
+import { afterNextFrame, markNavStart } from "@/perf/nav-timing";
 import type { IssueView } from "@/store/workspace-store";
 import { ShortcutHelp } from "./shortcut-help";
 import { keysOf, matchBinding, type PickerField, type ShortcutAction } from "./shortcuts";
@@ -255,15 +255,21 @@ const PaletteContent = observer(function PaletteContent({
     to();
   };
   /**
-   * A row that opens a page: its Enter or click starts the click-to-page measure (perf/nav-timing.ts). The
-   * palette closes once the new page has rendered, in the same frame: closed first, the page behind it was
-   * restyled for nothing (the modal's `aria-hidden` and focus restore landed on the old page), which doubled
-   * the cost of opening an issue from the palette (Task 2.8).
+   * A row that opens a page: its Enter or click starts the click-to-page measure (perf/nav-timing.ts). Once the
+   * new page has rendered, the palette leaves the screen in that same frame (its scrim and panel are hidden, a
+   * style change and no render), and unmounts in the task after the frame: the dialog's teardown (focus restore,
+   * `aria-hidden` and scroll-lock cleanup, the results' unmount) is not part of the page change. Closed before
+   * the navigation, that teardown restyled the old page for nothing (Task 2.8).
    */
   const goTo = (to: () => Promise<void>) => {
     markNavStart();
-    void to().finally(onClose);
+    void to().finally(() => {
+      for (const el of [overlay.current, content.current]) el?.style.setProperty("display", "none");
+      afterNextFrame(onClose);
+    });
   };
+  const overlay = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const openPage = (next: PalettePage) => {
     setPage(next);
@@ -362,8 +368,9 @@ const PaletteContent = observer(function PaletteContent({
   return (
     <DialogPortal>
       {/* No entrance: the scrim and the panel are there in the frame the key was pressed (DESIGN.md). */}
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-scrim" />
+      <DialogPrimitive.Overlay ref={overlay} className="fixed inset-0 z-50 bg-scrim" />
       <DialogPrimitive.Content
+        ref={content}
         aria-describedby={undefined}
         className="fixed top-4 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-palette max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col overflow-hidden rounded-md bg-popover text-popover-foreground shadow-overlay ring-1 ring-border outline-none sm:top-[12dvh] sm:max-h-[76dvh]"
       >

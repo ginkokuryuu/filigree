@@ -134,23 +134,29 @@ describe("findIssue", () => {
 });
 
 describe("prepareListViews", () => {
-  it("derives the pages' views at idle time, so a first visit gets the prepared view", async () => {
+  it("prepares the pages' views at idle time once the store is quiet, so a first visit gets the prepared view", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const store = await storeWith([issue("a", 1)]);
       const page = inputs({ projectId: undefined });
-      const stop = prepareListViews(store, () => [page]);
+      let navigating = false;
+      const stop = prepareListViews(store, () => [page], () => navigating);
       // From here (the key index is built when the cache is first made), each derive reads the issues once.
       const derive = vi.spyOn(store.issues, "values");
       expect(derive).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(250);
+      vi.advanceTimersByTime(400);
       expect(derive).toHaveBeenCalledTimes(1);
       const prepared = listView(store, page);
       expect(derive).toHaveBeenCalledTimes(1);
       expect(listView(store, { ...page, display: { ...DEFAULT_DISPLAY } })).toBe(prepared);
-      // A change prepares it again.
+      // A change prepares it again, but not while a navigation is in flight.
+      navigating = true;
       store.applyLocal({ id: "tx1", projectId: "p1", ops: [{ kind: "issue.update", issueId: "a", patch: { title: "Renamed" } }] });
-      vi.advanceTimersByTime(250);
+      vi.advanceTimersByTime(400);
+      expect(derive).toHaveBeenCalledTimes(1);
+      navigating = false;
+      vi.advanceTimersByTime(100);
+      expect(derive).toHaveBeenCalledTimes(2);
       const next = listView(store, page);
       expect(next).not.toBe(prepared);
       expect(next.shown[0]!.title).toBe("Renamed");

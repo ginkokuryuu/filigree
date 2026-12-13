@@ -39,8 +39,13 @@ export function markNavEnd(start: number | null = pending): void {
   performance.clearMarks(NAV_END);
 }
 
+/** Whether a navigation has started and not drawn its page yet: background work waits for it to end. */
+export function navigationPending(): boolean {
+  return pending !== null && performance.now() - pending <= NAV_START_TTL_MS;
+}
+
 /** Runs `done` in the first task after the next frame's rendering (style, layout, paint). */
-function afterNextFrame(done: () => void): void {
+export function afterNextFrame(done: () => void): void {
   requestAnimationFrame(() => {
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {

@@ -42,7 +42,7 @@ export interface ListView {
   groups: IssueGroup[];
 }
 
-/** Views kept per store: a few pages and filters back. */
+/** Views kept per store: a few pages and filters back, plus the pages `prepareListViews` keeps ready. */
 const KEPT = 8;
 
 interface Cache {
@@ -50,6 +50,8 @@ interface Cache {
   views: Map<string, { version: number; view: ListView }>;
   /** Issue id by key, kept in step with the issues map change by change (the issue page's lookup). */
   byKey: Map<string, string>;
+  /** How many pages `prepareListViews` keeps ready: kept on top of `KEPT`. */
+  prepared: number;
 }
 
 const caches = new WeakMap<WorkspaceStore, Cache>();
@@ -72,7 +74,7 @@ function cacheOf(store: WorkspaceStore): Cache {
       if (before?.key != null && byKey.get(before.key) === before.id) byKey.delete(before.key);
       if (after?.key != null) byKey.set(after.key, after.id);
     });
-    cache = { version, views: new Map(), byKey };
+    cache = { version, views: new Map(), byKey, prepared: 0 };
     caches.set(store, cache);
   }
   return cache;
@@ -110,7 +112,7 @@ export function listView(store: WorkspaceStore, inputs: ListInputs): ListView {
   const view = untracked(() => derive(store, inputs));
   cache.views.set(key, { version, view });
   for (const old of cache.views.keys()) {
-    if (cache.views.size <= KEPT) break;
+    if (cache.views.size <= KEPT + cache.prepared) break;
     cache.views.delete(old);
   }
   return view;
@@ -132,36 +134,126 @@ export function findIssue(store: WorkspaceStore, param: string): IssueView | und
   return issue;
 }
 
-/** Views `prepareListViews` keeps ready: half the cache, so the pages the user filtered stay cached too. */
-const PREPARED = KEPT / 2;
+/** How long the store must be quiet before views are prepared: a snapshot's pages, a burst of pushed changes. */
+const SETTLE_MS = 300;
+/** The idle time a view's derivation needs (a few milliseconds over 10,000 issues); less, and it waits. */
+const IDLE_NEEDED_MS = 8;
+const NOTHING_COLLAPSED: ReadonlySet<string> = new Set();
+
+/** Runs `run` in the browser's next idle period (`requestIdleCallback`, else a short timeout). Returns its cancel. */
+function whenIdle(run: (deadline: { timeRemaining(): number }) => void): () => void {
+  if (typeof requestIdleCallback === "function") {
+    const handle = requestIdleCallback(run);
+    return () => cancelIdleCallback(handle);
+  }
+  const timer = setTimeout(() => run({ timeRemaining: () => IDLE_NEEDED_MS }), 50);
+  return () => clearTimeout(timer);
+}
 
 /**
- * Derives the views of these pages (the sidebar's destinations, as they open) whenever the browser is idle after
- * a store change, so a first visit finds its view ready instead of deriving it inside the click's frames. At most
- * `PREPARED` pages. Returns the function that stops it.
+ * Prepares what a first visit to these pages (the sidebar's list pages, as they open) would compute anyway: each
+ * page's list view and the list's flat items. It starts once the store has been quiet for `SETTLE_MS` (after the
+ * first snapshot lands, after a burst of changes), and does one page per idle period, only with enough idle time
+ * left and never while `busy()` (a navigation in flight), so it never takes a frame's time. Those views are kept
+ * on top of the cache's own. Returns the function that stops it.
  */
-export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[]): () => void {
-  const idle = (run: () => void): (() => void) => {
-    if (typeof requestIdleCallback === "function") {
-      const handle = requestIdleCallback(run, { timeout: 2000 });
-      return () => cancelIdleCallback(handle);
-    }
-    const timer = setTimeout(run, 200);
-    return () => clearTimeout(timer);
+export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[], busy: () => boolean = () => false): () => void {
+  const cache = cacheOf(store);
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  let cancelIdle: (() => void) | null = null;
+  const step = (queue: ListInputs[]) => {
+    cancelIdle = whenIdle((deadline) => {
+      cancelIdle = null;
+      if (busy() || deadline.timeRemaining() < IDLE_NEEDED_MS) {
+        step(queue);
+        return;
+      }
+      const inputs = queue.shift();
+      if (inputs === undefined) return;
+      const view = listView(store, inputs);
+      if (inputs.display.layout !== "board") flatOf(view.groups, NOTHING_COLLAPSED, inputs.display.groupBy !== "none");
+      if (queue.length > 0) step(queue);
+    });
   };
-  let cancel = () => {};
+  const start = () => {
+    const queue = pages();
+    cache.prepared = queue.length;
+    step(queue);
+  };
+  const stopIdle = () => {
+    clearTimeout(settle);
+    cancelIdle?.();
+    cancelIdle = null;
+  };
   const stop = reaction(
-    () => cacheOf(store).version.get(),
+    () => cache.version.get(),
     () => {
-      cancel();
-      cancel = idle(() => {
-        for (const inputs of pages().slice(0, PREPARED)) listView(store, inputs);
-      });
+      stopIdle();
+      settle = setTimeout(start, SETTLE_MS);
     },
     { fireImmediately: true },
   );
   return () => {
     stop();
-    cancel();
+    stopIdle();
+    cache.prepared = 0;
   };
+}
+
+// --- the list's flat items (VirtualIssueList) ---
+
+/** One item of the virtualized list: a group's band, or a row. */
+export type ListItem = { kind: "group"; group: IssueGroup } | { kind: "row"; id: string; groupId: string };
+
+/** The groups as the list's flat items, and what the list derives from them, in one pass. */
+export interface ListFlat {
+  items: ListItem[];
+  /** Each item's virtualizer key. */
+  keys: string[];
+  /** The bands' indexes, in order. */
+  headerIndexes: number[];
+  /** Each row's position among the rows (bands left out), for `aria-posinset`, by item index. */
+  positions: Map<number, number>;
+  /** The issues as shown (J/K's order), and every issue the filter holds (a collapsed group's too); each once. */
+  shown: string[];
+  present: string[];
+}
+
+function flatten(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, headers: boolean): ListFlat {
+  const items: ListItem[] = [];
+  const keys: string[] = [];
+  const headerIndexes: number[] = [];
+  const positions = new Map<number, number>();
+  for (const group of groups) {
+    if (headers) {
+      headerIndexes.push(items.length);
+      keys.push(`g:${group.groupId}`);
+      items.push({ kind: "group", group });
+    }
+    if (collapsed.has(group.groupId)) continue;
+    for (const id of group.issueIds) {
+      positions.set(items.length, positions.size + 1);
+      keys.push(`r:${group.groupId}:${id}`);
+      items.push({ kind: "row", id, groupId: group.groupId });
+    }
+  }
+  // An issue in two label groups counts once.
+  const shown = [...new Set(items.flatMap((item) => (item.kind === "row" ? [item.id] : [])))];
+  const present = [...new Set(groups.flatMap((g) => g.issueIds))];
+  return { items, keys, headerIndexes, positions, shown, present };
+}
+
+/**
+ * `flatten` with nothing collapsed, kept per groups array: `listView` hands the same
+ * groups back until the store or the page's settings change, so opening a list again rebuilds nothing (Task 2.8).
+ */
+const flatCache = new WeakMap<readonly IssueGroup[], { headers: boolean; flat: ListFlat }>();
+
+export function flatOf(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, headers: boolean): ListFlat {
+  if (collapsed.size > 0) return flatten(groups, collapsed, headers);
+  const hit = flatCache.get(groups);
+  if (hit !== undefined && hit.headers === headers) return hit.flat;
+  const flat = flatten(groups, collapsed, headers);
+  flatCache.set(groups, { headers, flat });
+  return flat;
 }
