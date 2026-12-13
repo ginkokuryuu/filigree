@@ -8,9 +8,12 @@ import { meRoutes } from "./routes/me";
 import { snapshotRoutes } from "./routes/snapshot";
 import { syncRoutes } from "./routes/sync";
 import { workspaceRoutes } from "./routes/workspaces";
-import { markRoute } from "./tail/trace";
+import { IsolateStart, markRoute } from "./tail/trace";
 
 export const app = new Hono<{ Bindings: Env }>();
+
+/** Cold for the first request this Worker isolate handles, warm after (tail/trace.ts). */
+const isolateStart = new IsolateStart();
 
 // The route mark the Tail Worker labels this invocation with (tail/trace.ts; staging only, TRACE_ROUTES).
 // `routePath(c, -1)` is the pattern of the LAST route registered that matches the request, in registration
@@ -20,7 +23,7 @@ export const app = new Hono<{ Bindings: Env }>();
 // `use`): that route would then be labelled with the middleware's pattern. test/tail.test.ts pins the labels.
 // Read before `next()`: Hono restores `routeIndex` when `next()` returns, so only the index -1 is stable.
 app.use("*", async (c, next) => {
-  markRoute(c.env, `${c.req.method} ${routePath(c, -1)}`);
+  markRoute(c.env, `${c.req.method} ${routePath(c, -1)}`, isolateStart.next());
   await next();
 });
 

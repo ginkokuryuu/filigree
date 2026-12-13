@@ -17,7 +17,7 @@ import {
   type ServerMessage,
   type Transaction,
 } from "@filigree/sync";
-import { markRoute, type TraceEnv } from "../tail/trace";
+import { markRoute, type Start, type TraceEnv } from "../tail/trace";
 import { applyTransaction, type ApplyResult, type MirrorRow } from "./apply";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
@@ -102,7 +102,8 @@ export class Hub {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  message(ws: WebSocket, raw: string | ArrayBuffer): void {
+  /** `start`: the object isolate's cold/warm flag for this invocation, for its route mark (tail/trace.ts). */
+  message(ws: WebSocket, raw: string | ArrayBuffer, start: Start): void {
     // A socket the server already closed (4401, 4403, 1007) gets nothing more done for it.
     if (ws.readyState !== WebSocket.OPEN) return;
     let msg: ClientMessage;
@@ -110,12 +111,12 @@ export class Hub {
       if (typeof raw !== "string") throw new Error("binary frame");
       msg = parseClientMessage(raw);
     } catch {
-      markRoute(this.traceEnv, "ws invalid");
+      markRoute(this.traceEnv, "ws invalid", start);
       close(ws, CLOSE_INVALID_FRAME, "invalid frame");
       return;
     }
     // The Tail Worker's label for this invocation (tail/trace.ts).
-    markRoute(this.traceEnv, `ws ${msg.t}`, msg.t === "tx" ? msg.tx.id : undefined);
+    markRoute(this.traceEnv, `ws ${msg.t}`, start, msg.t === "tx" ? msg.tx.id : undefined);
     const att = attachmentOf(ws);
     if (Date.now() >= att.sessionExpiresAt) {
       close(ws, CLOSE_SESSION_EXPIRED, "session expired");

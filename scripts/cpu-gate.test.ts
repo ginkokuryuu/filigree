@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { evaluateGate, parseRouteCounts, waitDecision, weightedPercentile, type Point } from "./cpu-gate.ts";
+import { evaluateGate, parseRouteCounts, pointFromRow, waitDecision, weightedPercentile, type Point } from "./cpu-gate.ts";
 
 const at = Date.UTC(2026, 11, 13);
-const points = (route: string, cpus: number[], weight = 1): Point[] =>
-  cpus.map((cpu) => ({ route, outcome: "ok", txId: "", cpu, wall: cpu + 1, at, weight }));
+const points = (route: string, cpus: number[], weight = 1, cold = false): Point[] =>
+  cpus.map((cpu) => ({ route, outcome: "ok", txId: "", cpu, wall: cpu + 1, at, weight, cold }));
+const coldPoints = (route: string, cpus: number[]) => points(route, cpus, 1, true);
 const repeat = (n: number, cpu: number) => Array.from({ length: n }, () => cpu);
 const counts = (entries: Record<string, number>) => new Map(Object.entries(entries));
 
@@ -28,7 +29,7 @@ describe("cpu gate", () => {
   it("a listed route is p99-gated on its known n, whatever the sampled estimate", () => {
     const result = evaluateGate({ points: sampledMe94, overLine: [], overBudget: [] }, counts({ [ME]: 110 }));
     expect(result.routes).toEqual([
-      { route: ME, estimatedInvocations: 94, knownN: 110, points: 22, p50: 2, p99: 3, max: 3, over7: 0, p99Gated: true },
+      { route: ME, estimatedInvocations: 94, knownN: 110, points: 22, p50: 2, p99: 3, max: 3, over7: 0, cold: 0, maxCold: null, p99Gated: true },
     ]);
     expect(result.failures).toEqual([]);
   });
@@ -82,6 +83,51 @@ describe("cpu gate", () => {
     const meOver = { ...points(ME, [12])[0]!, outcome: "ok" };
     const listed = evaluateGate({ points: sampledMe94, overLine: [meOver], overBudget: [meOver] }, counts({ [ME]: 110 }));
     expect(listed.failures).toEqual([`over budget: ${ME} 12 ms CPU (limit 10), 13 ms wall, outcome ok, at 2026-12-13T00:00:00.000Z`]);
+  });
+
+  // Cold invocations (an isolate's first; staging showed 8 to 24 ms on routes whose median is 1 to 2 ms) fail only
+  // above COLD_CAP_MS; the 10 ms rule and the over-line rule count warm invocations only.
+  it("a cold invocation over 10 ms passes up to the cold cap; over it, it fails", () => {
+    const cold11 = { ...coldPoints(ME, [11])[0]!, wall: 25 };
+    const pass = evaluateGate({ points: [...sampledMe94, cold11], overLine: [cold11], overBudget: [cold11] }, counts({ [ME]: 110 }));
+    expect(pass.failures).toEqual([]);
+    expect(pass.routes[0]).toMatchObject({ cold: 1, maxCold: 11, over7: 0 });
+
+    const cold51 = coldPoints(ME, [51])[0]!;
+    const fail = evaluateGate({ points: [...sampledMe94, cold51], overLine: [cold51], overBudget: [cold51] }, counts({ [ME]: 110 }));
+    expect(fail.failures).toEqual([
+      `cold start over cap: ${ME} 51 ms CPU (cold cap 50), 52 ms wall, outcome ok, at 2026-12-13T00:00:00.000Z`,
+    ]);
+  });
+
+  it("a warm invocation over 10 ms fails", () => {
+    const warm11 = points(ME, [11])[0]!;
+    const result = evaluateGate({ points: [...sampledMe94, warm11], overLine: [warm11], overBudget: [warm11] }, counts({ [ME]: 110 }));
+    expect(result.failures).toEqual([`over budget: ${ME} 11 ms CPU (limit 10), 12 ms wall, outcome ok, at 2026-12-13T00:00:00.000Z`]);
+  });
+
+  it("the over-line rule counts warm invocations only", () => {
+    const n = counts({ [ME]: 110 });
+    // Staging's noise: 2 of 110 `GET /api/me` at 8 and 9 ms. Cold, they pass; warm, they are 2 % and fail.
+    const coldPass = evaluateGate({ points: sampledMe94, overLine: coldPoints(ME, [8, 9]), overBudget: [] }, n);
+    expect(coldPass.failures).toEqual([]);
+    expect(coldPass.routes[0]).toMatchObject({ over7: 0, maxCold: 9 });
+    expect(evaluateGate({ points: sampledMe94, overLine: points(ME, [8, 9]), overBudget: [] }, n).failures).toEqual([
+      `${ME}: 2 of 110 invocations over 7 ms, more than 1 % (p99 above 7 ms)`,
+    ]);
+  });
+
+  it("a point without the cold/warm blob (an old deploy) is warm", () => {
+    const row = { route: ME, outcome: "ok", txId: "", cpu: 11, wall: 12, at, weight: 1 };
+    expect(pointFromRow(row).cold).toBe(false);
+    expect(pointFromRow({ ...row, start: "" }).cold).toBe(false);
+    expect(pointFromRow({ ...row, start: "warm" }).cold).toBe(false);
+    expect(pointFromRow({ ...row, start: "cold" }).cold).toBe(true);
+    // The SQL API may return numbers as strings.
+    const old = pointFromRow({ ...row, cpu: "11", weight: "1" });
+    expect(old).toEqual({ ...row, cold: false });
+    const result = evaluateGate({ points: [...sampledMe94, old], overLine: [old], overBudget: [old] }, counts({ [ME]: 110 }));
+    expect(result.failures).toEqual([`over budget: ${ME} 11 ms CPU (limit 10), 12 ms wall, outcome ok, at 2026-12-13T00:00:00.000Z`]);
   });
 
   it("no points fails", () => {

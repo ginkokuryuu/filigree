@@ -3,14 +3,16 @@
 //   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso> [--min-invocations <n>] [--route-counts '<json>'] [--dataset <name>]
 //
 // Reads the staging Tail Worker's points (apps/worker/src/tail/trace.ts) through the Analytics Engine SQL API
-// for invocations at or after `--since`, and exits 1 when the rules in cpu-gate.ts fail: any invocation over
-// the 10 ms limit (an `over-budget` point); on a route listed in `--route-counts`, more than 1 % of its known
-// invocation count over 7 ms (`over-line` points, each counted by its `_sample_interval`); a listed route with
-// no points; or no points at all. `--route-counts` is load-staging.ts's `routeCounts`, a JSON object from route
+// for invocations at or after `--since`, and exits 1 when the rules in cpu-gate.ts fail: any warm invocation
+// over the 10 ms limit (an `over-budget` point); any cold one (the first its isolate handled, blob4 = "cold")
+// over 50 ms; on a route listed in `--route-counts`, more than 1 % of its known invocation count warm and over
+// 7 ms (`over-line` points, each counted by its `_sample_interval`); a listed route with no points; or no
+// points at all. `--route-counts` is load-staging.ts's `routeCounts`, a JSON object from route
 // mark to the exact number of invocations it drove (only routes with at least 100), so whether a route is
 // p99-gated never depends on Analytics Engine's sampled estimate. Over-budget and over-line points are written
 // under their own indexes so that sampling keeps them; they are never counted as invocations. The table it
-// prints shows the sampled estimate of each route's invocations and the weighted percentiles, for reading only.
+// prints shows the sampled estimate of each route's invocations, the weighted percentiles, the estimated cold
+// count and the highest cold CPU, for reading only.
 // A bad argument exits 2 with the usage.
 //
 // `--since` is compared with each invocation's own time (double3), not the point's write time, so warm-ups
@@ -21,7 +23,7 @@
 // (row count ≠ sum of `_sample_interval`), when 90 % is accepted with a warning (cpu-gate.ts `waitDecision`).
 // The token needs Account Analytics Read. CLOUDFLARE_API_BASE_URL overrides the API base (as for wrangler).
 import { parseArgs } from "node:util";
-import { CPU_LIMIT_MS, evaluateGate, P99_LINE_MS, parseRouteCounts, waitDecision, type Point, type Progress } from "./cpu-gate.ts";
+import { COLD_CAP_MS, CPU_LIMIT_MS, evaluateGate, P99_LINE_MS, parseRouteCounts, pointFromRow, waitDecision, type Point, type Progress } from "./cpu-gate.ts";
 
 const OVER_BUDGET_INDEX = "over-budget";
 const OVER_LINE_INDEX = "over-line";
@@ -121,20 +123,10 @@ if (minInvocations > 0) {
   await sleep(SETTLE_MS);
 }
 
-type RawPoint = Record<keyof Point, string | number>;
-
-const columns = `blob1 AS route, blob2 AS outcome, blob3 AS txId, double1 AS cpu, double2 AS wall, double3 AS at, _sample_interval AS weight`;
-const toPoint = (r: RawPoint): Point => ({
-  route: String(r.route),
-  outcome: String(r.outcome),
-  txId: String(r.txId),
-  cpu: Number(r.cpu),
-  wall: Number(r.wall),
-  at: Number(r.at),
-  weight: Number(r.weight),
-});
+// blob4 is "cold" or "warm"; points written before the flag have none and read back as "" (warm).
+const columns = `blob1 AS route, blob2 AS outcome, blob3 AS txId, blob4 AS start, double1 AS cpu, double2 AS wall, double3 AS at, _sample_interval AS weight`;
 const pointsWhere = async (indexTest: string): Promise<Point[]> =>
-  (await query<RawPoint>(`SELECT ${columns} FROM ${dataset} WHERE ${indexTest} AND ${window} LIMIT ${MAX_POINTS}`)).map(toPoint);
+  (await query<Record<string, unknown>>(`SELECT ${columns} FROM ${dataset} WHERE ${indexTest} AND ${window} LIMIT ${MAX_POINTS}`)).map(pointFromRow);
 
 const overBudget = await pointsWhere(`index1 = '${OVER_BUDGET_INDEX}'`);
 const overLine = await pointsWhere(`index1 = '${OVER_LINE_INDEX}'`);
@@ -158,6 +150,8 @@ if (routes.length > 0) {
       p99: r.p99,
       max: r.max,
       over7: r.over7,
+      cold: r.cold,
+      "max cold": r.maxCold ?? "",
     })),
   );
 }
@@ -169,5 +163,5 @@ console.log(`10 ms rule only (not listed): ${ungated.length > 0 ? ungated.join("
 if (failures.length > 0) fail(`CPU budget check failed since ${values.since}:\n  ${failures.join("\n  ")}`);
 console.log(
   `CPU budget check passed: ${points.length} points over ${routes.length} routes since ${values.since}, ` +
-    `none over ${CPU_LIMIT_MS} ms, at most 1 % over ${P99_LINE_MS} ms on every p99-gated route`,
+    `no warm invocation over ${CPU_LIMIT_MS} ms, no cold one over ${COLD_CAP_MS} ms, at most 1 % of warm ones over ${P99_LINE_MS} ms on every p99-gated route`,
 );

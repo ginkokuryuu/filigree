@@ -19,6 +19,14 @@ function captureMarks(): () => RouteMark[] {
       .map((m) => JSON.parse(m.slice(ROUTE_MARK_PREFIX.length)) as RouteMark);
 }
 
+/** The marks without their cold/warm flag, after checking every one has it (which one depends on test order). */
+function labels(marks: RouteMark[]): Omit<RouteMark, "start">[] {
+  return marks.map(({ start, ...rest }) => {
+    expect(["cold", "warm"]).toContain(start);
+    return rest;
+  });
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -54,7 +62,7 @@ describe("route marks", () => {
     expect(res.status).toBe(401);
     await app.fetch(new Request(`${ORIGIN}/api/health`), env);
     await app.fetch(new Request(`${ORIGIN}/api/nope/${workspaceId}`), env);
-    expect(marks()).toEqual([
+    expect(labels(marks())).toEqual([
       { route: "GET /api/w/:workspaceId/snapshot" },
       { route: "GET /api/health" },
       { route: "GET /api/*" },
@@ -63,9 +71,9 @@ describe("route marks", () => {
 
   it("workspace object invocations are marked by the object", async () => {
     const owner = uid("owner");
+    const marks = captureMarks();
     const ws = await createWorkspace(owner);
     const { cookie } = await signIn(owner);
-    const marks = captureMarks();
 
     const page = await app.fetch(new Request(`${ORIGIN}/api/w/${ws.workspaceId}/snapshot`, { headers: { cookie } }), env);
     expect(page.status).toBe(200);
@@ -95,8 +103,9 @@ describe("route marks", () => {
     });
     expect(rpcResult.ok).toBe(true);
 
-    expect(marks()).toEqual(
+    expect(labels(marks())).toEqual(
       expect.arrayContaining([
+        { route: "rpc init" },
         { route: "GET /api/w/:workspaceId/snapshot" },
         { route: "object GET /api/w/:workspaceId/snapshot" },
         { route: "GET /api/w/:workspaceId/sync" },
@@ -109,6 +118,44 @@ describe("route marks", () => {
       ]),
     );
   });
+
+  // A fresh module instance stands in for a fresh isolate: its module-scope IsolateStart has not been used.
+  it("the first request a Worker isolate handles is cold, every later one warm", async () => {
+    vi.resetModules();
+    const fresh = (await import("../src/app")).app;
+    const marks = captureMarks();
+    await fresh.fetch(new Request(`${ORIGIN}/api/health`), env);
+    await fresh.fetch(new Request(`${ORIGIN}/api/me`), env);
+    await fresh.fetch(new Request(`${ORIGIN}/api/health`), env);
+    expect(marks()).toEqual([
+      { route: "GET /api/health", start: "cold" },
+      { route: "GET /api/me", start: "warm" },
+      { route: "GET /api/health", start: "warm" },
+    ]);
+  });
+
+  // The workers pool re-evaluates src/index.ts (so object.ts) for objects created after vi.resetModules(): the
+  // object below is the first that fresh module instance serves, as in a fresh isolate.
+  it("the first invocation a workspace object isolate handles is cold, every later one warm", async () => {
+    vi.resetModules();
+    const marks = captureMarks();
+    const owner = uid("owner");
+    const ws = await createWorkspace(owner);
+    const stub = workspaceStub(env, ws.workspaceId);
+    await stub.devSyncLog({ txId: crypto.randomUUID() });
+    const txId = crypto.randomUUID();
+    const result = await submit(stub, { userId: owner, via: null }, {
+      id: txId,
+      projectId: ws.projectId,
+      ops: [{ kind: "issue.create", issueId: crypto.randomUUID(), projectId: ws.projectId, title: "t" }],
+    });
+    expect(result.ok).toBe(true);
+    expect(marks()).toEqual([
+      { route: "rpc init", start: "cold" },
+      { route: "rpc devSyncLog", start: "warm" },
+      { route: "rpc submit", txId, start: "warm" },
+    ]);
+  });
 });
 
 describe("tail data points", () => {
@@ -117,7 +164,7 @@ describe("tail data points", () => {
     // 7 ms is on the line, not over it: one point only.
     const points = dataPoints(item({ logs: [log(["other line"]), log([mark])], cpuTime: 7, wallTime: 40 }));
     expect(points).toEqual([
-      { blobs: ["ws tx", "ok", "tx-1"], doubles: [7, 40, 1_700_000_000_000], indexes: ["filigree-staging"] },
+      { blobs: ["ws tx", "ok", "tx-1", "warm"], doubles: [7, 40, 1_700_000_000_000], indexes: ["filigree-staging"] },
     ]);
   });
 
@@ -131,7 +178,7 @@ describe("tail data points", () => {
   it("an invocation over 7 ms also gets an over-line point", () => {
     const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "object GET /api/w/:workspaceId/snapshot" })}`;
     const points = dataPoints(item({ logs: [log([mark])], cpuTime: 8 }));
-    const blobs = ["object GET /api/w/:workspaceId/snapshot", "ok", ""];
+    const blobs = ["object GET /api/w/:workspaceId/snapshot", "ok", "", "warm"];
     const doubles = [8, 12, 1_700_000_000_000];
     expect(points).toEqual([
       { blobs, doubles, indexes: ["filigree-staging"] },
@@ -140,15 +187,33 @@ describe("tail data points", () => {
   });
 
   it("an invocation over 10 ms gets over-line and over-budget points", () => {
-    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me" })}`;
+    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me", start: "warm" })}`;
     const points = dataPoints(item({ logs: [log([mark])], cpuTime: 12, outcome: "exceededCpu" }));
-    const blobs = ["GET /api/me", "exceededCpu", ""];
+    const blobs = ["GET /api/me", "exceededCpu", "", "warm"];
     const doubles = [12, 12, 1_700_000_000_000];
     expect(points).toEqual([
       { blobs, doubles, indexes: ["filigree-staging"] },
       { blobs, doubles, indexes: ["over-line"] },
       { blobs, doubles, indexes: ["over-budget"] },
     ]);
+  });
+
+  it("the cold/warm flag reaches blob4 on every kind of point", () => {
+    const mark = (start: string) => `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me", start })}`;
+    // 12 ms: a regular, an over-line and an over-budget point.
+    const cold = dataPoints(item({ logs: [log([mark("cold")])], cpuTime: 12 }));
+    expect(cold.map((p) => [p.indexes![0], p.blobs![3]])).toEqual([
+      ["filigree-staging", "cold"],
+      ["over-line", "cold"],
+      ["over-budget", "cold"],
+    ]);
+    const warm = dataPoints(item({ logs: [log([mark("warm")])], cpuTime: 12 }));
+    expect(warm.map((p) => p.blobs![3])).toEqual(["warm", "warm", "warm"]);
+    // A mark from before the flag, an unknown value and no mark at all are warm.
+    const old = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me" })}`;
+    expect(dataPoints(item({ logs: [log([old])], cpuTime: 12 })).map((p) => p.blobs![3])).toEqual(["warm", "warm", "warm"]);
+    expect(dataPoints(item({ logs: [log([mark("frozen")])] }))[0]!.blobs![3]).toBe("warm");
+    expect(dataPoints(item({ cpuTime: 12 })).map((p) => p.blobs![3])).toEqual(["warm", "warm", "warm"]);
   });
 
   it("an unmarked invocation is labelled from its event", () => {

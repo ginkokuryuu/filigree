@@ -2,7 +2,7 @@ import { DEFAULT_WORKFLOW_STATES, isValidProjectKey, type Member, type Project, 
 import { transaction, type Actor, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
-import { markRoute } from "../tail/trace";
+import { IsolateStart, markRoute } from "../tail/trace";
 import { CountingSql, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
@@ -25,6 +25,12 @@ const DEV_SYNC_LOG_COLUMNS = "SELECT sync_id, tx_id, entity, entity_id, action F
 const DEV_SYNC_LOG_BY_TX = `${DEV_SYNC_LOG_COLUMNS} WHERE tx_id = ? ORDER BY sync_id LIMIT ?`;
 const DEV_SYNC_LOG_BY_ENTITY = `${DEV_SYNC_LOG_COLUMNS} WHERE entity_id = ? ORDER BY sync_id LIMIT ?`;
 
+/**
+ * Cold for the first invocation this object isolate handles, warm after (tail/trace.ts). Every entry point
+ * below marks, so that first invocation is the one tagged cold, whatever kind it is.
+ */
+const isolateStart = new IsolateStart();
+
 export class WorkspaceObject extends DurableObject<Env> {
   private readonly hub: Hub;
 
@@ -41,29 +47,32 @@ export class WorkspaceObject extends DurableObject<Env> {
    * (one snapshot page) and the sync WebSocket upgrade (everything else).
    */
   override async fetch(request: Request): Promise<Response> {
+    const start = isolateStart.next();
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname.endsWith("/snapshot")) {
-      markRoute(this.env, "object GET /api/w/:workspaceId/snapshot");
+      markRoute(this.env, "object GET /api/w/:workspaceId/snapshot", start);
       const actor = parseActorHeader(request.headers.get(ACTOR_HEADER));
       if (!actor) return Response.json({ error: "bad_actor" }, { status: 400 });
       return snapshotResponse(this.ctx.storage.sql, actor.userId, url);
     }
     // Only upgrades are served past this point (hub.accept answers anything else 426).
     const upgrade = request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
-    markRoute(this.env, upgrade ? "object GET /api/w/:workspaceId/sync" : `object ${request.method} (not an upgrade)`);
+    markRoute(this.env, upgrade ? "object GET /api/w/:workspaceId/sync" : `object ${request.method} (not an upgrade)`, start);
     return this.hub.accept(request);
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    this.hub.message(ws, message);
+    this.hub.message(ws, message, isolateStart.next());
   }
 
   override webSocketClose(ws: WebSocket): void {
+    markRoute(this.env, "ws close", isolateStart.next());
     this.hub.closed(ws);
   }
 
   /** Closes sockets whose session expired. */
   override async alarm(): Promise<void> {
+    markRoute(this.env, "alarm", isolateStart.next());
     await this.hub.alarm();
   }
 
@@ -72,7 +81,7 @@ export class WorkspaceObject extends DurableObject<Env> {
    * same serialized path as a socket `tx`. The transaction is validated here, at the object's boundary.
    */
   async submit(actor: Actor, tx: Transaction): Promise<ApplyResult> {
-    markRoute(this.env, "rpc submit", typeof tx?.id === "string" ? tx.id : undefined);
+    markRoute(this.env, "rpc submit", isolateStart.next(), typeof tx?.id === "string" ? tx.id : undefined);
     const parsed = transaction.safeParse(tx);
     if (!parsed.success) return { ok: false, code: "invalid", message: parsed.error.issues[0]?.message ?? "invalid" };
     return this.hub.commit(actor, parsed.data);
@@ -93,6 +102,7 @@ export class WorkspaceObject extends DurableObject<Env> {
    * `sync_log` (decision 0004 rule 9).
    */
   async init(opts: InitOptions): Promise<{ projectId: string }> {
+    markRoute(this.env, "rpc init", isolateStart.next());
     const storage = this.ctx.storage;
     return storage.transactionSync(() => {
       const db = new CountingSql(storage.sql);
@@ -141,6 +151,7 @@ export class WorkspaceObject extends DurableObject<Env> {
 
   /** Dev seed (behind the dev-endpoint guard): upserts validated seed rows. No `sync_log`, no `onMirrorChanged`. */
   async devSeedRows<T extends SeedTable>(table: T, rows: SeedRow<T>[]): Promise<void> {
+    markRoute(this.env, "rpc devSeedRows", isolateStart.next());
     this.requireInitialized();
     upsertSeedRows(this.ctx.storage, table, rows);
   }
@@ -151,6 +162,7 @@ export class WorkspaceObject extends DurableObject<Env> {
    * does not exist (nothing is written).
    */
   async devAddMember(member: DevMember): Promise<boolean> {
+    markRoute(this.env, "rpc devAddMember", isolateStart.next());
     this.requireInitialized();
     if (!upsertDevMember(this.ctx.storage, member)) return false;
     this.onMirrorChanged([
@@ -166,7 +178,7 @@ export class WorkspaceObject extends DurableObject<Env> {
    * log; for tests only.
    */
   async devSyncLog(filter: { txId: string } | { entityId: string }): Promise<{ changes: DevSyncLogChange[]; truncated: boolean }> {
-    markRoute(this.env, "rpc devSyncLog");
+    markRoute(this.env, "rpc devSyncLog", isolateStart.next());
     const [sql, value] = "txId" in filter ? [DEV_SYNC_LOG_BY_TX, filter.txId] : [DEV_SYNC_LOG_BY_ENTITY, filter.entityId];
     const rows = this.ctx.storage.sql
       .exec<{ sync_id: number; tx_id: string; entity: string; entity_id: string; action: string }>(sql, value, DEV_SYNC_LOG_MAX + 1)
