@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { commentBody, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
-import { DEFAULT_WORKFLOW_STATES, LABEL_COLORS } from "./entities";
+import { attachmentName, commentBody, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_TYPES, AVATAR_TYPES, DEFAULT_WORKFLOW_STATES, LABEL_COLORS } from "./entities";
 
 describe("issueTitle", () => {
   it("rejects whitespace-only", () => {
@@ -69,5 +69,22 @@ describe("labelColor and issuePriority", () => {
   });
   it("LABEL_COLORS is the legend's ten keys, in order", () => {
     expect(LABEL_COLORS).toEqual(["grey", "red", "orange", "amber", "olive", "green", "teal", "blue", "brown", "rose"]);
+  });
+});
+
+describe("attachments", () => {
+  it("attachmentName: 1-255 characters, no control characters or path separators, kept as written", () => {
+    expect(attachmentName.parse("Screenshot 2026-12-13 at 10.42.png")).toBe("Screenshot 2026-12-13 at 10.42.png");
+    expect(attachmentName.parse("  spaced.pdf ")).toBe("  spaced.pdf ");
+    expect(attachmentName.parse("ü".repeat(255))).toHaveLength(255);
+    // Counted in characters, not UTF-16 units: 255 emoji fit.
+    expect(attachmentName.parse("😀".repeat(255))).toBe("😀".repeat(255));
+    const bad = ["", "a".repeat(256), "😀".repeat(256), "a/b.png", "a\\b.png", "a\tb", "a\u0000b", "a\u007fb", "a\u0085b", "line\nbreak"];
+    for (const name of bad) expect(() => attachmentName.parse(name), JSON.stringify(name)).toThrow();
+  });
+  it("the limits and the type allowlists (decision 0006)", () => {
+    expect(ATTACHMENT_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect(ATTACHMENT_TYPES).toEqual(["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/webm", "application/pdf"]);
+    expect(AVATAR_TYPES).toEqual(["image/png", "image/jpeg", "image/gif", "image/webp"]);
   });
 });

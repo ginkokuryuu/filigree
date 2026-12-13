@@ -21,6 +21,8 @@ type EntityScan = {
   project: ((row: ColumnRow) => string) | null;
   /** Workspace entities are sent only by an object whose `meta.role` is `"workspace"` (decision 0004). */
   workspaceEntity: boolean;
+  /** Rows left out though visible (a removed attachment); they still count as scanned. */
+  skip?: (row: ColumnRow) => boolean;
 };
 
 const columnsOf = (entity: EntityName): string => Object.values(ENTITY_COLUMNS[entity]).join(", ");
@@ -75,6 +77,8 @@ const SCANS: readonly EntityScan[] = [
   byKey("comment", ["id"], byProjectId),
   // Snapshot-only: never logged (decision 0003, rule 9); the client derives later lines from changes.
   byKey("activity", ["issue_id", "created_at", "id"], byProjectId, ["created_at"]),
+  // Task 2.3. A removed attachment is left out: clients that saw it got the `removedAt` update.
+  { ...byKey("attachment", ["id"], byProjectId), skip: (row) => row.removed_at !== null },
 ];
 
 /** Each entity's page statement, exported for the query-plan test. */
@@ -177,7 +181,7 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
     // Row by row, so the byte cap stops the read itself.
     for (const row of result) {
       const projectId = scan.project?.(row);
-      if (projectId === undefined || visible === null || visible.has(projectId)) {
+      if ((projectId === undefined || visible === null || visible.has(projectId)) && scan.skip?.(row) !== true) {
         const json = JSON.stringify(rowToEntity(scan.entity, row));
         const size = byteLength(json) + (included > 0 ? 1 : 0);
         if (included > 0 && bytes + size > CHANGES_MAX_BYTES) {

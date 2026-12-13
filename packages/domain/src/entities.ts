@@ -163,3 +163,37 @@ export interface Activity {
   toValue: string | null;
   createdAt: number;
 }
+
+/**
+ * A file on an issue (Task 2.3, decision 0006). The bytes live in R2, reached only through the Worker's
+ * `FILES` binding, under `<workspaceId>/att/<id>` (`attachmentKey`), so a project split never copies an
+ * object; the row lives in the project's host. Removal is soft: `removedAt` is set and clients hide the
+ * row, and the object is deleted after the commit.
+ */
+export interface Attachment {
+  id: string;
+  issueId: string;
+  projectId: string;
+  /** The file's name as uploaded (`attachmentName`). */
+  name: string;
+  /** The type sniffed from the file's first bytes, one of `ATTACHMENT_TYPES`. */
+  contentType: AttachmentType;
+  /** Bytes. */
+  size: number;
+  uploaderId: string;
+  createdAt: number;
+  /** null while the attachment is shown. */
+  removedAt: number | null;
+}
+
+/** The largest attachment or avatar, in bytes: 10 MB (decision 0006). */
+export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+/**
+ * The types an attachment may be, as sniffed from its first bytes (never the declared type). Never SVG,
+ * HTML or anything else that a browser would run when served from our origin.
+ */
+export const ATTACHMENT_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/webm", "application/pdf"] as const;
+export type AttachmentType = (typeof ATTACHMENT_TYPES)[number];
+/** The types an uploaded avatar may be: the raster images every browser shows in an `<img>`. */
+export const AVATAR_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const satisfies readonly AttachmentType[];
+export type AvatarType = (typeof AVATAR_TYPES)[number];

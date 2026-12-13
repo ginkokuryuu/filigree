@@ -11,6 +11,9 @@ process.env.DEV_ENDPOINTS_KEY ||= randomBytes(32).toString("hex");
 const devKey = process.env.DEV_ENDPOINTS_KEY;
 
 const worker = "pnpm --filter @filigree/worker exec wrangler";
+// `env.local` (wrangler.jsonc): the top-level config plus a local R2 bucket, so the e2e tests run with
+// attachments and avatar uploads on. Migrations are applied under the same --env, to the same local D1.
+const local = "--env local";
 
 export default defineConfig({
   testDir: "e2e",
@@ -25,8 +28,8 @@ export default defineConfig({
   webServer: {
     command: [
       "pnpm --filter @filigree/web build",
-      `${worker} d1 migrations apply DB --local`,
-      `${worker} dev --port 8787 --var DEV_ENDPOINTS_KEY:${devKey}`,
+      `${worker} d1 migrations apply DB --local ${local}`,
+      `${worker} dev --port 8787 ${local} --var DEV_ENDPOINTS_KEY:${devKey}`,
     ].join(" && "),
     cwd: repoRoot,
     url: "http://localhost:8787/api/health",

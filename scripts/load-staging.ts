@@ -15,6 +15,12 @@
 //    - 110 `POST /api/auth/sign-out`, each on its own session (then the main session's own sign-out);
 //    - one sync socket: `hello`, then 50 one-field edits, each awaiting its ack. Edits stay at 50 (decision
 //      0003's rows-written reserve), so `ws tx` is gated by the 10 ms rule only.
+//    - attachments (Task 2.3), when `GET /api/me` reports `features.attachments` (staging has R2): 3 uploads of
+//      100 KB by the owner, 20 downloads, then `attachment.remove` of the 3 on the same socket, so staging's
+//      storage does not grow. Under 100 invocations each, so the upload and download routes are gated by the
+//      10 ms rule alone. A 429 `user_uploads_per_hour` or `deployment_uploads_per_day` skips the rest of the
+//      attachment load with a warning (3 a push leaves room for 10 pushes an hour and 100 a day); any other
+//      failure fails the run.
 //
 // Prints `{"since":"<iso>","invocations":<n>,"routeCounts":{"<route>":<n>,…}}` on stdout: `since` is the
 // timestamp for `check-cpu-budget.ts --since`, `invocations` the Worker plus object invocations the measured
@@ -27,7 +33,9 @@
 // Fails when the walk sees fewer issues than the loadtest preset has: a partially seeded workspace would
 // silently measure less than the worst case (delete the workspace and let CI seed it again).
 //
-// Rows written per run: 51 edits (about 7 object rows each); 112 sessions created and signed out in D1.
+// Rows written per run: 51 edits (about 7 object rows each); 112 sessions created and signed out in D1; with
+// R2 on, 3 uploads (4 object rows and 2 quota rows each), their 3 removals (3 rows and 1 quota row each) and
+// at most 1 download flush: about 31.
 import { parseArgs } from "node:util";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../packages/sync/src/constants.ts";
 import { PRESETS } from "../tools/seed/src/generate.ts";
@@ -37,6 +45,11 @@ const EDITS = 50;
 const ME_REQUESTS = 110;
 const SIGN_OUTS = 110;
 const SNAPSHOT_PAGES_MIN = 100;
+const UPLOADS = 3;
+const UPLOAD_BYTES = 100 * 1024;
+const DOWNLOADS = 20;
+/** The upload refusals that skip the attachment load instead of failing the run. */
+const SKIP_LIMITS = new Set(["user_uploads_per_hour", "deployment_uploads_per_day"]);
 const LOADTEST_ISSUES = PRESETS.loadtest.projects * PRESETS.loadtest.issuesPerProject;
 /** Route marks (apps/worker/src/tail/trace.ts) of the invocations this load causes. */
 const ROUTE = {
@@ -49,6 +62,14 @@ const ROUTE = {
   objectSync: "object GET /api/w/:workspaceId/sync",
   hello: "ws hello",
   tx: "ws tx",
+  upload: "POST /api/w/:workspaceId/issues/:issueId/attachments",
+  uploadTarget: "rpc uploadTarget",
+  reserve: "quota rpc reserve",
+  submit: "rpc submit",
+  download: "GET /api/w/:workspaceId/files/:attachmentId",
+  downloadTarget: "rpc downloadTarget",
+  countRead: "quota rpc countRead",
+  removed: "quota rpc removed",
 } as const;
 const SESSION_COOKIE = "__Host-filigree_session";
 const WAIT_MS = 30_000;
@@ -144,8 +165,69 @@ async function walkSnapshot(token: string, maxPages = Infinity): Promise<Walk> {
 
 type ServerMessage = { t: string; txId?: string; code?: string; message?: string };
 
-/** One sync socket: `hello`, then `edits` one-field issue updates, each awaiting its ack; then a clean close. */
-async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: string): Promise<void> {
+/** An attachment the load uploaded, to remove at the end. */
+type Uploaded = { id: string; projectId: string };
+
+/** `size` bytes that sniff as a PNG (the upload route reads the type from the first bytes). */
+function samplePng(size: number): Uint8Array {
+  const bytes = new Uint8Array(size);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (let i = 8; i < size; i++) bytes[i] = (i * 7) % 251;
+  return bytes;
+}
+
+/**
+ * `UPLOADS` uploads to `issue` and `DOWNLOADS` downloads of them (Task 2.3). Returns what was uploaded, to
+ * remove on the socket; stops early, with a warning, on a rate-limit refusal that skips the load.
+ */
+async function attachmentLoad(token: string, issue: IssueRef, stamp: string): Promise<Uploaded[]> {
+  const uploaded: Uploaded[] = [];
+  const body = samplePng(UPLOAD_BYTES);
+  for (let i = 0; i < UPLOADS; i++) {
+    count(ROUTE.upload);
+    count(ROUTE.uploadTarget);
+    count(ROUTE.reserve);
+    const res = await fetch(`${origin}/api/w/${workspaceId}/issues/${issue.id}/attachments`, {
+      method: "POST",
+      headers: {
+        origin,
+        cookie: `${SESSION_COOKIE}=${token}`,
+        "content-type": "image/png",
+        "x-filename": encodeURIComponent(`load ${stamp} ${i + 1}.png`),
+      },
+      body,
+    });
+    if (res.status === 429) {
+      const refusal = (await res.json()) as { limit?: string };
+      if (refusal.limit !== undefined && SKIP_LIMITS.has(refusal.limit)) {
+        console.error(`warning: attachment load skipped: upload ${i + 1} refused (${refusal.limit})`);
+        return uploaded;
+      }
+      fail(`upload ${i + 1} → 429 ${JSON.stringify(refusal)}`);
+    }
+    if (res.status !== 201) fail(`upload ${i + 1} → ${res.status} ${await res.text()}`);
+    count(ROUTE.submit);
+    uploaded.push({ id: String(((await res.json()) as { id: string }).id), projectId: issue.projectId });
+  }
+  for (let i = 0; i < DOWNLOADS; i++) {
+    const file = uploaded[i % uploaded.length]!;
+    count(ROUTE.download);
+    count(ROUTE.downloadTarget);
+    count(ROUTE.countRead);
+    const res = await fetch(`${origin}/api/w/${workspaceId}/files/${file.id}`, { headers: { cookie: `${SESSION_COOKIE}=${token}` } });
+    if (!res.ok) fail(`download ${i + 1} → ${res.status} ${await res.text()}`);
+    const got = (await res.arrayBuffer()).byteLength;
+    if (got !== UPLOAD_BYTES) fail(`download ${i + 1} returned ${got} bytes, not ${UPLOAD_BYTES}`);
+  }
+  console.error(`attachments: ${uploaded.length} uploaded, ${DOWNLOADS} downloads`);
+  return uploaded;
+}
+
+/**
+ * One sync socket: `hello`, then `edits` one-field issue updates, then an `attachment.remove` of each of
+ * `removals`, each awaiting its ack; then a clean close.
+ */
+async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: string, removals: Uploaded[] = []): Promise<void> {
   const url = new URL(`/api/w/${workspaceId}/sync`, origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   // The Worker's upgrade and the object's.
@@ -205,6 +287,15 @@ async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: 
     const reply = await next((m) => (m.t === "ack" || m.t === "reject") && m.txId === txId, `ack of ${txId}`);
     if (reply.t === "reject") fail(`edit ${i + 1} rejected: ${reply.code} ${reply.message}`);
   }
+  for (const file of removals) {
+    const txId = crypto.randomUUID();
+    ws.send(JSON.stringify({ t: "tx", tx: { id: txId, projectId: file.projectId, ops: [{ kind: "attachment.remove", attachmentId: file.id }] } }));
+    count(ROUTE.tx);
+    // The object deletes the R2 object and subtracts its bytes after the commit.
+    count(ROUTE.removed);
+    const reply = await next((m) => (m.t === "ack" || m.t === "reject") && m.txId === txId, `ack of ${txId}`);
+    if (reply.t === "reject") fail(`removing attachment ${file.id} rejected: ${reply.code} ${reply.message}`);
+  }
   ws.close(1000, "done");
   await new Promise<void>((resolve) => (closed ? resolve() : ws.addEventListener("close", () => resolve(), { once: true })));
 }
@@ -218,8 +309,10 @@ const signOutTokens: string[] = [];
 for (let i = 0; i < SIGN_OUTS; i++) signOutTokens.push(await devSession());
 console.error(`setup: ${invocations()} sessions`);
 
-// 2. Warm-up: one request per route (and one socket message of each kind).
-await call(ROUTE.me, "/api/me", { token: mainToken });
+// 2. Warm-up: one request per route (and one socket message of each kind). `/api/me` also says whether
+// staging has R2 for the attachment load.
+const attachmentsOn = ((await (await call(ROUTE.me, "/api/me", { token: mainToken })).json()) as { features?: { attachments?: boolean } }).features
+  ?.attachments === true;
 await call(ROUTE.signOut, "/api/auth/sign-out", { token: warmUpSignOut });
 const first = await walkSnapshot(mainToken, 1);
 const warmUpIssue = first.issues[0];
@@ -244,8 +337,10 @@ console.error(`snapshot: ${walks} walks, ${pages} pages, ${walk.issues.length} i
 for (let i = 0; i < ME_REQUESTS; i++) await call(ROUTE.me, "/api/me", { token: mainToken });
 for (const token of signOutTokens) await call(ROUTE.signOut, "/api/auth/sign-out", { token });
 console.error(`me: ${ME_REQUESTS}, sign-out: ${SIGN_OUTS}`);
-await syncSession(mainToken, walk, walk.issues.slice(0, EDITS), stamp);
-console.error(`edits: ${EDITS}`);
+const uploaded = attachmentsOn ? await attachmentLoad(mainToken, walk.issues[0]!, stamp) : [];
+if (!attachmentsOn) console.error("attachments: off (no R2)");
+await syncSession(mainToken, walk, walk.issues.slice(0, EDITS), stamp, uploaded);
+console.error(`edits: ${EDITS}, attachments removed: ${uploaded.length}`);
 // Leave no session behind.
 await call(ROUTE.signOut, "/api/auth/sign-out", { token: mainToken });
 

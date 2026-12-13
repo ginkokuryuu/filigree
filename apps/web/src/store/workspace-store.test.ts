@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import type { Activity, Issue, Label, Member, Project, ProjectMember, WorkflowState } from "@filigree/domain";
+import type { Activity, Attachment, Issue, Label, Member, Project, ProjectMember, WorkflowState } from "@filigree/domain";
 import type { AckMessage, Change, EntityName, Notification, SnapshotPage, Transaction } from "@filigree/sync";
 import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -774,7 +774,7 @@ describe("workspace store", () => {
     expect(store.issues.size).toBe(0);
     expect(store.pendingTransactions()).toEqual([tx1]);
     expect(await outboxInDb()).toEqual([tx1]);
-    expect(STORE_SCHEMA_VERSION).toBe(3);
+    expect(STORE_SCHEMA_VERSION).toBe(4);
 
     // The resnapshot it now needs; the next start keeps what it loads.
     store.loadSnapshotPage(fullSnapshot());
@@ -782,6 +782,66 @@ describe("workspace store", () => {
     const next = await newStore();
     expect(next.store.lastSyncIds).toEqual({ [W]: 10 });
     expect(next.store.issues.get("i1")).toMatchObject({ priority: 0, title: "Unsent", pending: true });
+  });
+
+  it("a store written by the previous schema (3, before attachments) resnapshots and keeps its outbox", async () => {
+    const tx1 = update("i1", { title: "Unsent" }, "tx-unsent");
+    const old = await openDB(databaseName(ME, workspaceId), DB_VERSION, {
+      upgrade(db) {
+        db.createObjectStore("entities", { keyPath: ["entity", "id"] });
+        db.createObjectStore("meta");
+        db.createObjectStore("outbox", { autoIncrement: true }).createIndex("id", "id", { unique: true });
+      },
+    });
+    await old.put("entities", { entity: "issue", id: "i1", object: W, row: { ...i1 } });
+    await old.put("meta", 3, "storeSchema");
+    await old.put("meta", 10, `lastSyncId:${W}`);
+    await old.add("outbox", tx1);
+    old.close();
+
+    const { store } = await newStore();
+    // Its catch-up would never carry the attachments it missed: it loads a snapshot again.
+    expect(store.lastSyncIds).toEqual({});
+    expect(store.issues.size).toBe(0);
+    expect(store.pendingTransactions()).toEqual([tx1]);
+    expect(await outboxInDb()).toEqual([tx1]);
+  });
+
+  it("attachments: a removed one is hidden, a pending removal hides it at once, a rollback shows it again", async () => {
+    const { store, persistence } = await newStore();
+    const file = (id: string, over: Partial<Attachment> = {}): Attachment => ({
+      id,
+      issueId: "i1",
+      projectId: "p1",
+      name: `${id}.png`,
+      contentType: "image/png",
+      size: 10,
+      uploaderId: "u2",
+      createdAt: 1,
+      removedAt: null,
+      ...over,
+    });
+    const snap = fullSnapshot();
+    snap.entities.push({ entity: "attachment", rows: [{ ...file("a1") }, { ...file("a2") }] });
+    store.loadSnapshotPage(snap);
+    expect([...store.attachments.keys()].sort()).toEqual(["a1", "a2"]);
+
+    // Another client removed a2: the logged update hides it.
+    store.applyChanges(W, [change({ syncId: 11, entity: "attachment", entityId: "a2", action: "update", data: { removedAt: 5 } })]);
+    expect([...store.attachments.keys()]).toEqual(["a1"]);
+    // An upload elsewhere arrives as an insert.
+    store.applyChanges(W, [change({ syncId: 12, entity: "attachment", entityId: "a3", action: "insert", data: { ...file("a3") } })]);
+    expect([...store.attachments.keys()].sort()).toEqual(["a1", "a3"]);
+
+    store.applyLocal({ id: "tx-rm", projectId: "p1", ops: [{ kind: "attachment.remove", attachmentId: "a1" }] });
+    expect([...store.attachments.keys()]).toEqual(["a3"]);
+    store.rollback("tx-rm");
+    expect(store.attachments.get("a1")).toEqual(file("a1"));
+
+    // Removed rows survive a reload hidden.
+    await settle(persistence);
+    const next = await newStore();
+    expect([...next.store.attachments.keys()].sort()).toEqual(["a1", "a3"]);
   });
 
   it("member and project ops show at once, as the server would apply them", async () => {

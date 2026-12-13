@@ -1,10 +1,11 @@
 // Shared worker-test helpers. A plain module of exported helpers; later tasks add theirs here.
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import type { Role } from "@filigree/domain";
 import { parseServerMessage, type Actor, type ClientMessage, type ServerMessage, type Transaction } from "@filigree/sync";
 import { createDevSession } from "../src/auth/session";
 import type { ApplyResult } from "../src/workspace/apply";
+import { quotaStub } from "../src/quota/stub";
 import { workspaceStub } from "../src/workspace/cross-project";
 import type { WorkspaceObject } from "../src/workspace/object";
 
@@ -262,4 +263,60 @@ export class TestSocket {
     const raw = await this.nextRaw((r) => !predicate || predicate(parseServerMessage(r)), timeoutMs);
     return parseServerMessage(raw);
   }
+}
+
+// --- files (Task 2.3) ---
+
+const ascii = (s: string): number[] => [...s].map((ch) => ch.charCodeAt(0));
+
+/** The first bytes of each allowlisted type, and of files that must be refused. */
+export const SIGNATURES = {
+  png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  jpeg: [0xff, 0xd8, 0xff, 0xe0],
+  gif: ascii("GIF89a"),
+  webp: [...ascii("RIFF"), 0x24, 0, 0, 0, ...ascii("WEBPVP8 ")],
+  mp4: [0, 0, 0, 0x18, ...ascii("ftypisom"), 0, 0, 2, 0],
+  webm: [0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0x82, 0x84, ...ascii("webm")],
+  pdf: ascii("%PDF-1.7\n"),
+  svg: ascii('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+  html: ascii("<!doctype html><html><script>alert(1)</script></html>"),
+  exe: [0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00],
+  matroska: [0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x88, ...ascii("matroska")],
+} as const;
+
+/** `size` bytes: `signature`, then a repeating filler. */
+export function sampleFile(signature: readonly number[], size: number): Uint8Array {
+  const bytes = new Uint8Array(size);
+  for (let i = 0; i < size; i++) bytes[i] = i < signature.length ? signature[i]! : (i * 7) % 251;
+  return bytes;
+}
+
+/** A stream of `bytes` in chunks of `chunk`, with no known length. */
+export function streamOf(bytes: Uint8Array, chunk = 64): ReadableStream<Uint8Array> {
+  let at = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (at >= bytes.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(at, at + chunk));
+      at += chunk;
+    },
+  });
+}
+
+/**
+ * Zeroes the deployment's quota object, which every test in a file shares (its storage is not reset
+ * between tests), and evicts it so no in-memory download count carries over.
+ */
+export async function resetQuota(): Promise<void> {
+  const stub = quotaStub(env);
+  await runInDurableObject(stub, (_i, state) => {
+    const sql = state.storage.sql;
+    sql.exec("UPDATE usage SET stored_bytes = 0, reserved_total = 0, month = '', class_a_month = 0, class_b_month = 0, day = '', uploads_day = 0");
+    sql.exec("DELETE FROM user_uploads");
+    sql.exec("UPDATE sweep SET running = 0, cursor = NULL, listed_bytes = 0, reserved_at_start = 0");
+  });
+  await evictDurableObject(stub);
 }

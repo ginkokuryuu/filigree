@@ -1,4 +1,4 @@
-import { defaultProjectColor, isValidProjectKey, type Member, type Project, type Role } from "@filigree/domain";
+import { can, canSeeProject, defaultProjectColor, isValidProjectKey, type AttachmentType, type Member, type Project, type Role } from "@filigree/domain";
 import { creatorStillInvites, revokeInvitesBy } from "../db/invites";
 import { describeZodError, transaction, type Actor, type NotificationPage, type RejectCode, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
@@ -20,6 +20,12 @@ export type InitOptions = {
 
 /** A member an invite adds (`addMember`): the user's profile from D1, the invite's role and its creator. */
 export type NewMember = { userId: string; name: string; image: string | null; role: Exclude<Role, "owner">; invitedBy: string };
+
+/** Where an upload may go (`uploadTarget`): the issue's project, or why not. */
+export type UploadTarget = { ok: true; projectId: string } | { ok: false; code: "not_found" | "forbidden" };
+
+/** A shown attachment the caller may download (`downloadTarget`). */
+export type DownloadTarget = { name: string; contentType: AttachmentType; size: number };
 
 /** One `sync_log` row as `GET /api/dev/sync-log` returns it. */
 export type DevSyncLogChange = { syncId: number; txId: string; entity: string; entityId: string; action: string };
@@ -195,6 +201,39 @@ export class WorkspaceObject extends DurableObject<Env> {
     return { added: true, refused: false };
   }
 
+  /**
+   * Where `userId` may upload a file for `issueId` (Task 2.3): its project when they can see it and may edit
+   * it. `not_found` for an issue that does not exist or that they cannot see; `forbidden` for a
+   * non-member or a role that may not edit (a viewer). Reads by key only.
+   */
+  async uploadTarget(userId: string, issueId: string): Promise<UploadTarget> {
+    markRoute(this.env, "rpc uploadTarget", isolateStart.next());
+    const role = this.roleOf(userId);
+    if (role === null) return { ok: false, code: "forbidden" };
+    const issue = this.ctx.storage.sql.exec<{ project_id: string }>("SELECT project_id FROM issues WHERE id = ?", issueId).toArray()[0];
+    if (issue === undefined || !this.canSee(userId, role, issue.project_id)) return { ok: false, code: "not_found" };
+    if (!can(role, "issue.write")) return { ok: false, code: "forbidden" };
+    return { ok: true, projectId: issue.project_id };
+  }
+
+  /**
+   * The attachment `userId` asks to download (Task 2.3), or null when it does not exist, was removed, or
+   * is in a project they cannot see (all answered 404). Reads by key only.
+   */
+  async downloadTarget(userId: string, attachmentId: string): Promise<DownloadTarget | null> {
+    markRoute(this.env, "rpc downloadTarget", isolateStart.next());
+    const role = this.roleOf(userId);
+    if (role === null) return null;
+    const row = this.ctx.storage.sql
+      .exec<{ project_id: string; name: string; content_type: AttachmentType; size: number; removed_at: number | null }>(
+        "SELECT project_id, name, content_type, size, removed_at FROM attachments WHERE id = ?",
+        attachmentId,
+      )
+      .toArray()[0];
+    if (row === undefined || row.removed_at !== null || !this.canSee(userId, role, row.project_id)) return null;
+    return { name: row.name, contentType: row.content_type, size: row.size };
+  }
+
   /** The dry run before a member removal (`DELETE /api/w/:id/members/:userId`): `member.remove`'s checks, no write. */
   async checkRemoval(actorUserId: string, targetUserId: string): Promise<{ ok: true } | { ok: false; code: RejectCode; message: string }> {
     markRoute(this.env, "rpc checkRemoval", isolateStart.next());
@@ -265,6 +304,17 @@ export class WorkspaceObject extends DurableObject<Env> {
         (e: unknown) => console.error("filigree: revoking a demoted member's invites failed", e),
       ),
     );
+  }
+
+  /** Whether `userId` (with `role`) sees `projectId`: its row and the user's own membership, by key. */
+  private canSee(userId: string, role: Role, projectId: string): boolean {
+    const sql = this.ctx.storage.sql;
+    const project = sql.exec<{ visibility: "workspace" | "private" }>("SELECT visibility FROM projects WHERE id = ?", projectId).toArray()[0];
+    if (project === undefined) return false;
+    const member =
+      project.visibility === "private" &&
+      sql.exec("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?", projectId, userId).toArray().length > 0;
+    return canSeeProject({ userId, role }, project, new Set(member ? [userId] : []));
   }
 
   private roleOf(userId: string): Role | null {

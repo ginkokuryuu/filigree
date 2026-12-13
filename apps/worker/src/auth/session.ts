@@ -6,8 +6,13 @@ import { getCookie, setCookie } from "hono/cookie";
 import type { Env } from "../env";
 
 export type SessionUser = { id: string; name: string | null; email: string; image: string | null };
-/** `sessionId`: the session row's id (not its token), which tags the session's sync sockets. */
-export type SessionVariables = { user: SessionUser; sessionExpiresAt: number; sessionId: string };
+/** The user's uploaded avatar (Task 2.3): its version (the `v` of its URL) and size in bytes. */
+export type UploadedAvatar = { version: number; size: number };
+/**
+ * `sessionId`: the session row's id (not its token), which tags the session's sync sockets. `avatar`:
+ * the user's uploaded avatar, null when there is none (`user.image` is always the provider's picture).
+ */
+export type SessionVariables = { user: SessionUser; sessionExpiresAt: number; sessionId: string; avatar: UploadedAvatar | null };
 
 export const SESSION_COOKIE = "__Host-filigree_session";
 const SESSION_TTL_S = 7 * 24 * 60 * 60;
@@ -61,19 +66,20 @@ export async function createDevSession(db: D1Database, userId: string): Promise<
 export async function validateSession(
   db: D1Database,
   token: string,
-): Promise<{ user: SessionUser; expiresAt: number; sessionId: string } | null> {
+): Promise<{ user: SessionUser; expiresAt: number; sessionId: string; avatar: UploadedAvatar | null } | null> {
   if (!TOKEN_SHAPE.test(token)) return null;
   const row = await db
     .prepare(
-      "SELECT u.id, u.name, u.email, u.image, s.expires_at AS expiresAt, s.id AS sessionId FROM session s JOIN user u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
+      "SELECT u.id, u.name, u.email, u.image, u.avatar_version AS avatarVersion, u.avatar_size AS avatarSize, s.expires_at AS expiresAt, s.id AS sessionId FROM session s JOIN user u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
     )
     .bind(await sha256(token), Date.now())
-    .first<SessionUser & { expiresAt: number; sessionId: string }>();
+    .first<SessionUser & { avatarVersion: number | null; avatarSize: number | null; expiresAt: number; sessionId: string }>();
   if (!row) return null;
   return {
     user: { id: row.id, name: row.name, email: row.email, image: row.image },
     expiresAt: row.expiresAt,
     sessionId: row.sessionId,
+    avatar: row.avatarVersion === null ? null : { version: row.avatarVersion, size: row.avatarSize ?? 0 },
   };
 }
 
@@ -121,5 +127,6 @@ export const requireSession: MiddlewareHandler<{ Bindings: Env; Variables: Sessi
   c.set("user", session.user);
   c.set("sessionExpiresAt", session.expiresAt);
   c.set("sessionId", session.sessionId);
+  c.set("avatar", session.avatar);
   await next();
 };

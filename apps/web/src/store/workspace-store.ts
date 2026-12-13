@@ -7,6 +7,7 @@ import {
   formatIssueKey,
   type Activity,
   type ActivityField,
+  type Attachment,
   type Comment,
   type Issue,
   type IssueLabel,
@@ -46,6 +47,7 @@ type VisibleRows = {
   issue_label: IssueLabel;
   comment: Comment;
   activity: Activity;
+  attachment: Attachment;
 };
 
 type Row = Record<string, unknown>;
@@ -75,9 +77,19 @@ const ENTITIES = [
   "issue_label",
   "comment",
   "activity",
+  "attachment",
 ] as const satisfies readonly EntityName[];
 /** Every entity but the workspace-wide `member` and `label`. */
-const PROJECT_ENTITIES: readonly EntityName[] = ["project", "project_member", "workflow_state", "issue", "issue_label", "comment", "activity"];
+const PROJECT_ENTITIES: readonly EntityName[] = [
+  "project",
+  "project_member",
+  "workflow_state",
+  "issue",
+  "issue_label",
+  "comment",
+  "activity",
+  "attachment",
+];
 
 /**
  * What a pending op can write: a synced entity, or one of the signed-in user's notifications (Task 2.4),
@@ -148,6 +160,9 @@ function targetsOf(op: Op): [StoreEntity, string][] {
       return op.userIds.map((userId) => ["project_member", projectMemberId(op.projectId, userId)]);
     case "notification.markRead":
       return [["notification", op.id]];
+    case "attachment.add":
+    case "attachment.remove":
+      return [["attachment", op.attachmentId]];
   }
 }
 
@@ -311,6 +326,14 @@ export class WorkspaceStore {
   }
   get comments(): ReadonlyMap<string, Comment> {
     return this.visible.comment;
+  }
+  /**
+   * The issues' attachments that are shown (Task 2.3): a row with `removedAt` set is hidden, and so is one
+   * with a pending `attachment.remove`. Uploads arrive from the server (`attachment.add` is built by the
+   * upload route, never here).
+   */
+  get attachments(): ReadonlyMap<string, Attachment> {
+    return this.visible.attachment;
   }
   /**
    * The issues' activity lines (keyed by `Activity` identity): the snapshot's rows, plus the lines this
@@ -809,7 +832,8 @@ export class WorkspaceStore {
     const before = map.get(id);
     if (entity === "project" && before?.key !== row?.key) rekeyed.add(id);
     if (entity === "issue_label") this.indexLink(before, row);
-    if (row === undefined) map.delete(id);
+    // A removed attachment is kept as a confirmed row (its `removedAt` update) but never shown.
+    if (row === undefined || (entity === "attachment" && row.removedAt != null)) map.delete(id);
     else map.set(id, row);
   }
 
@@ -947,6 +971,13 @@ export class WorkspaceStore {
       case "notification.markRead":
         // Already read, or not loaded yet: a no-op, as on the server.
         return row === undefined || row.readAt !== null ? row : { ...row, readAt: p.at };
+      case "attachment.add":
+        // Never sent by a client: the upload route builds it, and its row arrives as a change.
+        return row;
+      case "attachment.remove":
+        // The server rejects a removal outside the transaction's project; removing a removed one is a no-op.
+        if (row === undefined || row.projectId !== p.tx.projectId || row.removedAt != null) return row;
+        return { ...row, removedAt: p.at };
     }
   }
 

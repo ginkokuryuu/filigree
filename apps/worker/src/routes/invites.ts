@@ -10,6 +10,7 @@ import { newToken, requireSession, sha256, TOKEN_SHAPE, type SessionVariables } 
 import { inviteStateColumns, inviteStatus, type InviteState } from "../db/invites";
 import type { Env } from "../env";
 import { workspaceStub } from "../workspace/cross-project";
+import { profileImage } from "./avatars";
 import { requireWorkspaceMembership } from "./sync";
 
 type InviteRoute = { Bindings: Env; Variables: SessionVariables };
@@ -145,7 +146,7 @@ inviteRoutes.post("/invites/:token/accept", requireSession, async (c) => {
   const added = await workspaceStub(c.env, invite.workspaceId).addMember({
     userId: user.id,
     name: user.name ?? user.email,
-    image: user.image,
+    image: profileImage(c.env, user, c.get("avatar")),
     role: invite.role,
     invitedBy: invite.createdBy,
   });

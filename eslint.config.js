@@ -25,7 +25,9 @@ export default tseslint.config(
   {
     // Decision 0004 rule 3: only cross-project.ts (and worker tests) get Durable Object stubs. Every
     // namespace method that names or makes an id, whether reached as `ns.x`, `ns["x"]` or `const { x } = ns`.
-    ignores: ["apps/worker/src/workspace/cross-project.ts", "apps/worker/test/**"],
+    // The one exception is the deployment's quota object's accessor, quota/stub.ts (Task 2.3, decision 0006).
+    // scripts/eslint-do-stubs.test.ts checks which files the rule covers.
+    ignores: ["apps/worker/src/workspace/cross-project.ts", "apps/worker/src/quota/stub.ts", "apps/worker/test/**"],
     rules: {
       "no-restricted-syntax": [
         "error",

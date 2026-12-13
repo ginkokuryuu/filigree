@@ -1,0 +1,105 @@
+# 0006: Attachments and avatars through the R2 binding, with Filigree's own guards
+
+Status: **decided 2026-12-13** (user ruling; the daily upload cap of 300 by controller ruling the same day). Built in Task 2.3, measured locally on Miniflare's R2. The staging measurements below are filled in by the controller after the first deploy with `filigree-staging-files`.
+
+## Question
+
+How do attachments and uploaded avatars use R2 on a deployment that must never run up a bill it did not choose?
+
+- Enabling R2 needs a payment method on file, even inside its free tier.
+- Cloudflare's blocking spend limits cover Workers and Durable Objects, not R2, and budget alerts only send email.
+- So the hard stop has to live in Filigree's own code, and a Free plan deployment must work without R2 at all (Global Constraints).
+
+## Options
+
+1. **Presigned URLs** (the first design, stopped and never landed). The Worker signs S3 URLs with an R2 API token; the browser uploads and downloads straight to R2. The Worker never sees the bytes, so it can check a declared size and type but cannot count operations, cannot sniff the content, and cannot stop a leaked URL being used until it expires. It also needs an R2 API token stored as a secret, and `aws4fetch`.
+2. **The Workers binding only** (chosen). Every upload and download goes through the Worker and `env.FILES`, past the guards below. No R2 API token, no presigned URL, no S3 client, a private bucket with no `r2.dev` URL and no custom domain.
+
+## What was built
+
+- **Binding only.** `env.FILES?: R2Bucket` is the only way to R2. The default `wrangler.jsonc` declares no `r2_buckets`; `env.staging` binds `filigree-staging-files` and `env.local` (never deployed: `pnpm dev`, Playwright) a local bucket. Without `FILES`, `GET /api/me` reports `features.attachments: false`, the upload, download and avatar routes answer 501 `attachments_disabled`, apply refuses `attachment.add` as `invalid`, the UI hides the controls and an `/api/avatars/` URL is ignored.
+- **Upload** (`POST /api/w/:id/issues/:issueId/attachments`, the raw file as the body). In order: the session and D1 membership; the issue's visibility and the caller's role (404 for an issue they cannot see, 403 for a viewer); `X-Filename` (1-255 characters, no control characters or path separators, else 400) and `Content-Length` (missing 411, over the cap 413) before any body read; the first bytes sniffed against the allowlist (415); a reservation in the quota object (429 with the limit's name, 507 for stored bytes). Then the sniffed head and the rest of the body are piped into a `FixedLengthStream(Content-Length)` and put under `<workspaceId>/att/<uuid>`: a body longer or shorter than declared errors the stream and aborts the put (400). Then `attachment.add` goes through the object's `submit` as the caller; the client can never send it on the socket.
+- **Failures.** A failed put deletes the key (R2 may have stored it before the Worker saw the error) and releases the reservation. A refused add deletes the object and releases. A lost answer from `submit` looks the attachment up first and cleans up only if it was not recorded. A failed or lost `reserve` releases nothing (fail closed; the daily reconcile corrects the bytes).
+- **Download** (`GET /api/w/:id/files/:attachmentId`). The session, D1 membership, the attachment's visibility (removed or invisible: 404), one Class B operation counted (503 `monthly_downloads` at the cap), then the bytes with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Content-Disposition` inline for images and as an attachment otherwise (`filename*=UTF-8''…`), and `Cache-Control: private, max-age=31536000, immutable`. A single `Range` is honoured (206), each ranged read counted as one operation.
+- **Avatars.** `PUT /api/me/avatar` takes the same path, images only, at `avatars/<userId>` (overwritten); D1 `user.avatar_version` (the upload time, the URL's `v`) and `user.avatar_size`; stored bytes move by the new size minus the old. `GET /api/avatars/:userId?v=` serves it to signed-in users who share a workspace with that user (one D1 read; anyone else and any other `v` get 404), each read counted. The provider's picture is never overwritten: `GET /api/me` reports the avatar as `image` while R2 is on and the provider's as `providerImage`, which the client falls back to when the avatar cannot be read. `members.image` stays a copy made at join time, so a new avatar reaches only workspaces joined afterwards; the Profile page says so.
+- **Remove.** `attachment.remove` is soft: the row gets `removed_at`, the logged update hides it on every client and the snapshot leaves it out. After the commit, on the socket and `submit` paths alike, the committing object deletes the R2 object and then subtracts its bytes in the quota object, both best effort; the bytes are subtracted only after a successful delete, so a failure over-counts. A failed delete is left to Task 4.2's cleanup.
+- **The quota object.** One `QuotaObject` per deployment, named `quota`, holding exact counters: `usage` (stored bytes, this UTC month's Class A and Class B operations, today's uploads) and `user_uploads` (per user, this hour, reset in place). Upload reservations are written at once, so the upload caps are exact; a release returns the bytes only, never the count. Download counts are kept in memory and flushed by the object's one alarm, which also runs the daily reconcile: it pages through `FILES.list`, one page per alarm, and sets stored bytes to what R2 holds plus the bytes reserved while the sweep ran. The alarm is armed at the earliest pending time: the flush (5 minutes after the first unflushed count) while there are unflushed counts, the sweep at once while one runs, else its daily time (03:30 UTC).
+
+## Numbers
+
+### The limits (`apps/worker/src/config/attachments.ts`)
+
+| Limit | Value | Why |
+|---|---|---|
+| `MAX_FILE_BYTES` | 10 MB (10 MiB) | One file; keeps a streamed upload short. |
+| `STORAGE_CAP_BYTES` | 8 GB (8 GiB) | Free tier: 10 GB-month, the average of each day's peak. 8 GiB is under 10 GB in either unit, with room for the reconcile's lag. |
+| `MONTHLY_UPLOADS` | 500,000 | Half of the free 1M Class A operations a month. |
+| `MONTHLY_DOWNLOADS` | 5,000,000 | Half of the free 10M Class B operations a month. |
+| `USER_UPLOADS_PER_HOUR` | 30 | One member cannot use a day's uploads in an hour. |
+| `DEPLOYMENT_UPLOADS_PER_DAY` | 300 | Controller ruling 2026-12-13: keeps a day at the cap at 18 % of decision 0003's row reserve. |
+
+Calendar months (UTC) need not line up with R2's billing period. Halving the monthly caps keeps any billing period at or under the free tier, since a billing period overlaps at most two calendar months, and two halves add up to at most one free tier. With 300 uploads a day, `MONTHLY_UPLOADS` cannot be reached (at most 9,300 a month): the daily cap is the upload guard that binds. The Workers limit of 100,000 requests a day (about 3.1M a month) is reached before `MONTHLY_DOWNLOADS` on the Free plan; the cap is still enforced.
+
+A deployer may lower any limit with a var of the same name, never raise it: each value is `min(constant, var)`; a var is valid when it is a whole number ≥ 0; 0 switches that path off; a missing or invalid var means the constant.
+
+### Rows written (measured 2026-12-13, `rowsWritten`)
+
+| Event | Host | Quota object |
+|---|---|---|
+| Upload (`attachment.add` + reserve) | 4 | 2 |
+| Removal (`attachment.remove` + `removed`) | 3 | 1 |
+| Removing an already removed attachment | 1 | 0 |
+| Failed upload (release) | 0 | 1 |
+| Download flush (at most every 5 minutes) | 0 | 1 (at most 288 a day) |
+| Daily reconcile | 0 | 1 per `FILES.list` page, plus 1 |
+
+One upload writes 6 rows. A day at the cap: 300 × 6 = **1,800 rows, 18 % of decision 0003's 10,000-row reserve**, plus at most 288 flush rows: **2,088, about 21 %**. A typical day (tens of uploads) costs a few hundred.
+
+### Requests (each RPC on a stub is one billed object request, decision 0004)
+
+| Operation | Worker | Object | D1 reads |
+|---|---|---|---|
+| Upload | 1 | 3: the lookup (`uploadTarget`), `reserve`, `submit`; +1 `release` on a failure | 2 (session, membership) |
+| Download | 1 | 2: the lookup (`downloadTarget`), `countRead` | 2 (session, membership) |
+| Avatar upload | 1 | 1 (`reserve`); +1 `release` on a failure | 1 read (session), 1 write |
+| Avatar read | 1 | 1 (`countRead`) | 2 (session, the shared-workspace check) |
+| Remove | (the socket frame) | +1 (`removed`, from the committing object) | 0 |
+
+Downloads spend the same 100,000 object requests a day that sync uses.
+
+### Staging (controller, after the first deploy with R2)
+
+To record here: an upload and a download; the 413 guard; a cap hit with a temporary `USER_UPLOADS_PER_HOUR = 1` dashboard var (removed afterwards); one 10 MB upload and one 10 MB download with their CPU time from the Tail Worker's points. The CPU cost of streaming through the Worker is not documented; the upload pipes the body natively (one JavaScript write for the sniffed head, then `pipeTo`), so it should stay low, but a warm 10 MB upload or download over 10 ms blocks the task.
+
+## Decision
+
+Option 2. R2 stays optional and is reached only through the Workers binding; every byte passes the Worker's guards and is counted by the quota object.
+
+### Threat model: what each guard stops
+
+- **A member filling the bucket or the month's operations.** The per-user hourly cap (30), the deployment's daily cap (300), the monthly caps and the 8 GB storage cap, counted exactly in one object. A failed upload still counts against the rate limits, so failing cannot dodge them.
+- **A hostile file served from our origin** (stored XSS through an SVG or HTML file, a polyglot). The type is sniffed from the first bytes against an allowlist of PNG, JPEG, GIF, WebP, MP4, WebM and PDF; SVG, HTML and anything else are refused whatever they claim. Every file is served with its stored type, `nosniff`, a sandbox CSP that runs nothing, and `Content-Disposition: attachment` for anything but an image.
+- **A leaked URL.** There are no presigned URLs: every read needs a session and the attachment's visibility (an avatar, a shared workspace). A URL copied out of the app is useless to anyone else.
+- **Open sign-up.** With no allowlist, anyone with a Google or GitHub account can create a workspace and use the deployment-wide caps (300 uploads a day, 8 GB). The deployer's levers are the sign-up allowlist and lowering the caps through vars.
+- **Download floods.** There is no per-user download limit: one member looping downloads is bounded only by `MONTHLY_DOWNLOADS` and the account's daily request limits, the same as any other route.
+
+### The exception to split rule 3 (decision 0004)
+
+`apps/worker/src/quota/stub.ts` is the one module outside `workspace/cross-project.ts` that gets a Durable Object stub (`quotaStub(env)`). The quota object is per deployment, not per workspace or project, so a project split never moves it. `eslint.config.js` exempts that file alone; `scripts/eslint-do-stubs.test.ts` checks the exemption and that every other worker module, the quota object's own included, is still flagged.
+
+### What remains
+
+- Bugs in the counters.
+- Download counts dropped when the idle object is evicted. An idle object is evicted from memory within seconds to a couple of minutes, and a pending alarm does not keep it there, so in a quiet deployment most unflushed counts are dropped. A reader who keeps the object awake is counted and flushed; reads spaced more than about 10 s apart can go uncounted, at most about 8,600 a day (about 270,000 a month, about 5 % of `MONTHLY_DOWNLOADS`). The worst case stays under the free 10M Class B operations, and on the Free plan the Workers limit of 100,000 requests a day keeps downloads under the cap anyway. Accepted.
+- Stored bytes can drift until the daily reconcile: a lost `reserve` answer, a failed delete, a reconcile that counts an upload both as listed and as reserved while the sweep ran. Each drift over-counts (fails closed), except an avatar whose D1 write failed after its put, which the next reconcile corrects.
+- Uploads made by hand in the Cloudflare dashboard are not counted until the next reconcile.
+- The budget alert (e.g. $1) on the account is the backstop.
+
+## Consequences for this plan
+
+- **Task 2.3** builds the above. **Task 2.6** adds the attach control on the issue page (`uploadAttachment` in `apps/web/src/lib/upload.ts`) and its e2e.
+- **Task 4.2** deletes the R2 objects of removed attachments whose after-commit delete failed, and the daily reconcile already runs in the quota object's alarm (it may start it with `startSweep()`).
+- **Task 4.3** routes the attachment lookups (`uploadTarget`, `downloadTarget` in `cross-project.ts`) and the after-commit delete to a split project's host; the R2 key prefix stays per workspace, so a split copies no object.
+- **Task 4.7** (setup guide): enabling R2 is an opt-in step (a private bucket bound as `FILES`, no `r2.dev` URL, no custom domain, no R2 API token), with a budget alert.
+- **Task 4.10**'s simulated day includes uploads and downloads.
+- **Staging:** R2 is on with `filigree-staging-files`; `scripts/load-staging.ts` uploads 3 files of 100 KB, downloads them 20 times and removes them on every push (about 31 rows), and skips the attachment load with a warning on a 429 `user_uploads_per_hour` or `deployment_uploads_per_day`.

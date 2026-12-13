@@ -1647,6 +1647,38 @@ describe("liveness deadlines", () => {
   });
 });
 
+describe("Task 2.3", () => {
+  it("attachment.remove goes in its attachment's project; attachment.add never goes on the socket", async () => {
+    const { store } = await loadedStore();
+    store.applyChanges(W, [
+      {
+        syncId: 11,
+        txId: "upload",
+        actor: { userId: "u2", via: null },
+        entity: "attachment",
+        entityId: "a1",
+        projectId: "p2",
+        action: "insert",
+        data: { id: "a1", issueId: "i-p2", projectId: "p2", name: "a.png", contentType: "image/png", size: 1, uploaderId: "u2", createdAt: 1, removedAt: null },
+      },
+    ]);
+    const { client, socket } = newClient(store);
+    await client.start();
+    await goLive(socket(), 11);
+
+    client.mutate([{ kind: "attachment.remove", attachmentId: "a1" }]);
+    const sent = socket().messages().flatMap((m) => (m.t === "tx" ? [m.tx] : []));
+    expect(sent.map((t) => [t.projectId, t.ops[0]!.kind])).toEqual([["p2", "attachment.remove"]]);
+    expect(store.attachments.has("a1")).toBe(false);
+
+    expect(() => client.mutate([{ kind: "attachment.remove", attachmentId: "unknown" }])).toThrow(/not in the store/);
+    expect(() =>
+      client.mutate([{ kind: "attachment.add", attachmentId: uuidv7(), issueId: "i-p1", name: "a.png", contentType: "image/png", size: 1 }]),
+    ).toThrow(/not accepted on the socket/);
+    expect(store.pendingTransactions()).toHaveLength(1);
+  });
+});
+
 describe("Task 2.2", () => {
   it("member and project ops are workspace transactions; member.remove never goes on the socket", async () => {
     const { store } = await loadedStore();

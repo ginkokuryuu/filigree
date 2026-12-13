@@ -32,6 +32,14 @@ export function canEditComment(m: { userId: string; role: Role }, comment: { aut
   return can(m.role, "issue.write") && comment.authorId === m.userId;
 }
 
+/**
+ * Removing an attachment: its uploader, or any role that may edit the issue (`issue.write`). The caller
+ * must also see the project, which apply checks.
+ */
+export function canRemoveAttachment(m: { userId: string; role: Role }, attachment: { uploaderId: string }): boolean {
+  return attachment.uploaderId === m.userId || can(m.role, "issue.write");
+}
+
 export function canSeeProject(
   m: { userId: string; role: Role },
   p: { visibility: "workspace" | "private" },

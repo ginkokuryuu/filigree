@@ -1,4 +1,7 @@
 import {
+  attachmentName,
+  attachmentSize,
+  attachmentType,
   commentBody,
   issueDescription,
   issuePriority,
@@ -108,11 +111,25 @@ export const op = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("project.setMembers"), projectId: id, userIds: z.array(id).max(PROJECT_MEMBERS_MAX) }),
   // Sets `read_at` on the caller's own notification `(createdAt, id)`; already read is a no-op. Logs no change.
   z.strictObject({ kind: z.literal("notification.markRead"), createdAt: z.number().int().nonnegative(), id: z.uuid() }),
+  // Records an uploaded file on the issue (Task 2.3). Never a socket frame (`clientTransaction`): only the
+  // upload route builds it, after the bytes are in R2 under `attachmentId`, with the sniffed type and the
+  // counted size. Invalid on a deployment without R2.
+  z.object({
+    kind: z.literal("attachment.add"),
+    attachmentId: clientId,
+    issueId: id,
+    name: attachmentName,
+    contentType: attachmentType,
+    size: attachmentSize,
+  }),
+  // Soft: sets `removedAt`. The uploader or a role that may edit the issue. The committing object deletes
+  // the R2 object after the commit. Removing a removed attachment is a no-op.
+  z.object({ kind: z.literal("attachment.remove"), attachmentId: id }),
 ]);
 export type Op = z.infer<typeof op>;
 
 /** The op kinds a socket `tx` frame never carries (see `clientTransaction`). */
-export const HTTP_ONLY_OPS: ReadonlySet<Op["kind"]> = new Set(["member.remove"]);
+export const HTTP_ONLY_OPS: ReadonlySet<Op["kind"]> = new Set(["member.remove", "attachment.add"]);
 
 /** 1-50 ops. `projectId` is the scope (null = workspace). */
 export const transaction = z
@@ -139,7 +156,8 @@ export type Transaction = z.infer<typeof transaction>;
 /**
  * A transaction as a client may send it on the socket (and `SyncClient.mutate` builds): no
  * `HTTP_ONLY_OPS`. `member.remove` must delete the D1 membership before apply runs, which the socket's
- * synchronous commit path cannot do; the object's `submit` RPC still takes it.
+ * synchronous commit path cannot do; `attachment.add` records bytes the upload route stored and counted,
+ * so only that route may build it. The object's `submit` RPC still takes both.
  */
 export const clientTransaction = transaction.superRefine((tx, ctx) => {
   tx.ops.forEach((o, i) => {
@@ -159,12 +177,13 @@ export const entityName = z.enum([
   "issue_label",
   "comment",
   "activity",
+  "attachment",
 ]);
 export type EntityName = z.infer<typeof entityName>;
 
 /**
  * Entity identity (`entityId`, and the snapshot page key in 1.8): `id` for project, issue,
- * workflow_state, label, comment; `userId` for member; `${projectId}\u0000${userId}` for
+ * workflow_state, label, comment, attachment; `userId` for member; `${projectId}\u0000${userId}` for
  * project_member; `${issueId}\u0000${labelId}` for issue_label; `${issueId}\u0000${createdAt}\u0000${id}`
  * for activity. `projectId` is the row's `project_id`; for a `project` change its own `id`; for
  * `member` and `label` (workspace-wide), null.

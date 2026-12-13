@@ -4,6 +4,7 @@ import {
   DEFAULT_WORKFLOW_STATES,
   can,
   canEditComment,
+  canRemoveAttachment,
   canSeeProject,
   defaultProjectColor,
   formatIssueKey,
@@ -12,6 +13,7 @@ import {
   type Action,
   type Activity,
   type ActivityField,
+  type Attachment,
   type Comment,
   type Issue,
   type IssueLabel,
@@ -60,8 +62,24 @@ export type ApplyResult =
       notify: NotifyEvent[];
       /** The caller's notifications this transaction marked read (pushed to their sockets). Empty on a replay. */
       read: NotificationKey[];
+      /**
+       * The attachments this transaction removed, with their sizes: the committing object deletes their R2
+       * objects and subtracts the bytes after the commit (apply is synchronous and cannot await R2). Empty
+       * on a replay.
+       */
+      removedAttachments: RemovedAttachment[];
     }
   | { ok: false; code: RejectCode; message: string };
+
+export type RemovedAttachment = { id: string; size: number };
+
+export type ApplyOptions = {
+  /**
+   * Whether the deployment has R2 (`FILES`): without it `attachment.add` is `invalid`, not only hidden in
+   * the UI. Default false.
+   */
+  attachments?: boolean;
+};
 
 type Created = { issueId: string; key: string };
 /** What `applied_tx.result` holds, so a resent transaction gets the same ack. */
@@ -162,6 +180,7 @@ export function applyTransaction(
   tx: Transaction,
   now: number,
   onMirrorChanged: (rows: MirrorRow[]) => void = () => {},
+  options: ApplyOptions = {},
 ): ApplyResult {
   try {
     return storage.transactionSync((): ApplyResult => {
@@ -184,6 +203,7 @@ export function applyTransaction(
           invitersDemoted: [],
           notify: [],
           read: [],
+          removedAttachments: [],
         };
       }
 
@@ -194,10 +214,10 @@ export function applyTransaction(
 
       // (3) Scope: one transaction, one scope (rule 5).
       const role = member.role as Role;
-      const { changes, created, invitersDemoted, notify, read } =
+      const { changes, created, invitersDemoted, notify, read, removedAttachments } =
         tx.projectId === null
           ? applyWorkspaceOps(db, actor, role, tx, now, onMirrorChanged)
-          : applyProjectOps(db, actor, role, tx.projectId, tx, now);
+          : applyProjectOps(db, actor, role, tx.projectId, tx, now, options);
 
       // (7) Record the transaction for replay. A transaction that changed nothing (removing a label the
       // issue does not have; `notification.markRead`, which logs no change) is acked at the log's current end.
@@ -214,7 +234,7 @@ export function applyTransaction(
         JSON.stringify(result),
         now,
       );
-      return { ok: true, syncId, changes, created, rowsWritten: db.rowsWritten, replay: false, invitersDemoted, notify, read };
+      return { ok: true, syncId, changes, created, rowsWritten: db.rowsWritten, replay: false, invitersDemoted, notify, read, removedAttachments };
     });
   } catch (e) {
     if (e instanceof Reject) return { ok: false, code: e.code, message: e.message };
@@ -223,7 +243,14 @@ export function applyTransaction(
 }
 
 /** What one apply function returns, before the transaction is recorded. */
-type Applied = { changes: Change[]; created: Created[]; invitersDemoted: string[]; notify: NotifyEvent[]; read: NotificationKey[] };
+type Applied = {
+  changes: Change[];
+  created: Created[];
+  invitersDemoted: string[];
+  notify: NotifyEvent[];
+  read: NotificationKey[];
+  removedAttachments: RemovedAttachment[];
+};
 
 /** The permission each op kind needs; null: any member (the op touches only the caller's own rows). */
 const OP_ACTION: Record<Op["kind"], Action | null> = {
@@ -245,6 +272,10 @@ const OP_ACTION: Record<Op["kind"], Action | null> = {
   "label.update": "project.manage",
   // Only the caller's own notification, so a viewer too.
   "notification.markRead": null,
+  // Built only by the upload route, for the caller (`HTTP_ONLY_OPS`).
+  "attachment.add": "issue.write",
+  // The uploader or a role that may edit the issue (`canRemoveAttachment`), checked in apply.
+  "attachment.remove": null,
 };
 
 /** Whether `role` may apply an op of this kind. */
@@ -452,7 +483,7 @@ function applyWorkspaceOps(
     }
   });
   if (mirrored.length > 0) onMirrorChanged(mirrored);
-  return { changes, created: [], invitersDemoted, notify: [], read };
+  return { changes, created: [], invitersDemoted, notify: [], read, removedAttachments: [] };
 }
 
 /**
@@ -533,6 +564,7 @@ function applyProjectOps(
   projectId: string,
   tx: Transaction,
   now: number,
+  options: ApplyOptions,
 ): Applied {
   const project = db.first<{ key: string; visibility: "workspace" | "private" }>(
     "SELECT key, visibility FROM projects WHERE id = ?",
@@ -552,6 +584,7 @@ function applyProjectOps(
   const changes: Change[] = [];
   const created: Created[] = [];
   const notify: NotifyEvent[] = [];
+  const removedAttachments: RemovedAttachment[] = [];
   /** One `activity` row (not logged: rule 9's exception). */
   const record = (issueId: string, field: ActivityField, fromValue: string | null, toValue: string | null): void => {
     const row: Activity = {
@@ -732,11 +765,53 @@ function applyProjectOps(
         );
         break;
       }
+      case "attachment.add": {
+        if (options.attachments !== true) throw new Reject("invalid", `${at}: attachments are off (this deployment has no R2)`);
+        checkIssue(db, at, op.issueId, projectId);
+        if (db.first("SELECT 1 AS x FROM attachments WHERE id = ?", op.attachmentId)) {
+          throw new Reject("conflict", `${at}: attachment ${op.attachmentId} already exists`);
+        }
+        // The issue's `updated_at` is not touched (4 rows, decision 0003).
+        const attachment: Attachment = {
+          id: op.attachmentId,
+          issueId: op.issueId,
+          projectId,
+          name: op.name,
+          contentType: op.contentType,
+          size: op.size,
+          uploaderId: actor.userId,
+          createdAt: now,
+          removedAt: null,
+        };
+        insertEntity(db, "attachment", attachment);
+        changes.push(logInsert(db, tx.id, actor, "attachment", attachment, now));
+        break;
+      }
+      case "attachment.remove": {
+        const attachment = db.first<{ project_id: string; uploader_id: string; size: number; removed_at: number | null }>(
+          "SELECT project_id, uploader_id, size, removed_at FROM attachments WHERE id = ?",
+          op.attachmentId,
+        );
+        if (!attachment) throw new Reject("not_found", `${at}: attachment ${op.attachmentId} not found`);
+        if (attachment.project_id !== projectId) throw new Reject("invalid", `${at}: attachment ${op.attachmentId} is in another project`);
+        if (!canRemoveAttachment({ userId: actor.userId, role }, { uploaderId: attachment.uploader_id })) {
+          throw new Reject("forbidden", `${at}: only its uploader or a member who may edit the issue removes an attachment`);
+        }
+        if (attachment.removed_at !== null) break; // already removed: a no-op
+        // Soft (Global Constraints): the logged update hides it on every client; the object goes after the commit.
+        const data: Partial<Attachment> = { removedAt: now };
+        db.all("UPDATE attachments SET removed_at = ? WHERE id = ?", now, op.attachmentId);
+        changes.push(
+          appendChange(db, { txId: tx.id, actor, entity: "attachment", entityId: op.attachmentId, projectId, action: "update", data }, now),
+        );
+        removedAttachments.push({ id: op.attachmentId, size: attachment.size });
+        break;
+      }
       default:
         throw new Reject("invalid", `${at}: not a project-scope op`);
     }
   });
-  return { changes, created, invitersDemoted: [], notify, read: [] };
+  return { changes, created, invitersDemoted: [], notify, read: [], removedAttachments };
 }
 
 /** `UPDATE <table> SET <fields> WHERE id = ?` for an entity keyed by `id`. */

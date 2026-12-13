@@ -8,6 +8,8 @@ test("an owner invites a second user who joins and sees the project", async ({ t
 
   // The owner makes a link in Settings → Members.
   await a.page.getByRole("link", { name: "Settings" }).click();
+  // Settings opens on Profile, the page every member can use.
+  await a.page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Members" }).click();
   await expect(a.page.getByRole("heading", { name: "Invite link" })).toBeVisible();
   await a.page.getByRole("button", { name: "Create link" }).click();
   const link = await a.page.getByLabel("New link").inputValue();

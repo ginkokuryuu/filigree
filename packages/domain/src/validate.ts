@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LABEL_COLORS, PRIORITIES } from "./entities";
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_TYPES, LABEL_COLORS, PRIORITIES } from "./entities";
 import { isValidProjectKey } from "./keys";
 import type { Role } from "./roles";
 
@@ -37,3 +37,23 @@ export const ROLES = ["owner", "admin", "member", "viewer"] as const satisfies r
 export const role = z.enum(ROLES);
 /** The roles an invite link can grant: an owner is only ever made by another owner (`member.setRole`). */
 export const inviteRole = z.enum(["admin", "member", "viewer"]);
+
+/** C0 and C1 control characters and DEL. */
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * An attachment's file name, from the upload's `X-Filename`: 1-255 characters (code points), no control
+ * characters and no path separators (`/`, `\`). Kept as written; it becomes the download's file name.
+ */
+export const attachmentName = z
+  .string()
+  .refine((s) => {
+    const length = [...s].length;
+    return length >= 1 && length <= 255;
+  }, "a file name is 1-255 characters")
+  .refine((s) => !CONTROL.test(s) && !s.includes("/") && !s.includes("\\"), "a file name has no control characters or path separators");
+/** A sniffed attachment type (`ATTACHMENT_TYPES`). */
+export const attachmentType = z.enum(ATTACHMENT_TYPES);
+/** Bytes, 0 to `ATTACHMENT_MAX_BYTES`. */
+export const attachmentSize = z.number().int().min(0).max(ATTACHMENT_MAX_BYTES);

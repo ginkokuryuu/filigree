@@ -1,12 +1,25 @@
+import type { QuotaObject } from "./quota/object";
 import type { WorkspaceObject } from "./workspace/object";
 
 // Bindings declared in wrangler.jsonc. The generated worker-configuration.d.ts
 // (pnpm cf-typegen) types them loosely; this is the strongly-typed source of truth.
 export interface Env {
   WORKSPACE: DurableObjectNamespace<WorkspaceObject>;
+  // The deployment's one quota object (Task 2.3): exact counters behind the attachment caps.
+  QUOTA: DurableObjectNamespace<QuotaObject>;
   DB: D1Database;
-  // Absent on staging (no R2 subscription); present locally and wherever R2 is enabled.
+  // R2 is optional (Global Constraints, decision 0006) and reached only through this binding: the default
+  // wrangler.jsonc declares none, and attachments and uploaded avatars are off without it. `env.staging`
+  // binds `filigree-staging-files` and `env.local` (wrangler dev, e2e) a local bucket.
   FILES?: R2Bucket;
+  // Attachment limits (vars, config/attachments.ts): each lowers the constant of the same name, never
+  // raises it; 0 switches that path off.
+  MAX_FILE_BYTES?: string;
+  STORAGE_CAP_BYTES?: string;
+  MONTHLY_UPLOADS?: string;
+  MONTHLY_DOWNLOADS?: string;
+  USER_UPLOADS_PER_HOUR?: string;
+  DEPLOYMENT_UPLOADS_PER_DAY?: string;
   CONFIG: KVNamespace;
   OAUTH_KV: KVNamespace;
   METRICS: AnalyticsEngineDataset;

@@ -28,6 +28,10 @@ export default defineConfig({
             // Route marks on, as on staging, so test/tail.test.ts sees the workspace object's marks.
             TRACE_ROUTES: "1",
           },
+          // wrangler.jsonc's top level declares no R2 (Global Constraints: R2 is optional); the tests bind it on
+          // Miniflare's local R2. A test of a deployment without it passes an env with `FILES: undefined` to
+          // `app.fetch` instead of a second pool.
+          r2Buckets: ["FILES"],
         },
       };
     }),

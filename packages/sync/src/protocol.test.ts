@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
+import { ATTACHMENT_MAX_BYTES } from "@filigree/domain";
 import {
+  HTTP_ONLY_OPS,
   ISSUE_UPDATE_ALL_FIELDS_BUDGET,
   NOTIFICATION_ROW_BUDGET,
   OP_SCOPE,
@@ -202,6 +204,8 @@ describe("objects and budgets", () => {
   it("scopes and budgets every op kind", () => {
     const kinds = op.options.map((o) => o.shape.kind.value).sort();
     expect(kinds).toEqual([
+      "attachment.add",
+      "attachment.remove",
       "comment.create",
       "comment.update",
       "issue.addLabel",
@@ -230,8 +234,10 @@ describe("objects and budgets", () => {
       "project.update",
     ]);
   });
-  it("budgets are decision 0003's Task 2.1 column, plus Task 2.2's measured workspace ops and Task 2.4's markRead", () => {
+  it("budgets are decision 0003's Task 2.1 column, plus the measured ops of Tasks 2.2, 2.3 and 2.4", () => {
     expect(ROWS_WRITTEN_BUDGET).toEqual({
+      "attachment.add": 4,
+      "attachment.remove": 3,
       "issue.create": 9,
       "issue.update": 7,
       "issue.addLabel": 7,
@@ -475,7 +481,72 @@ describe("Task 2.4 notifications", () => {
     expect(notificationPage.parse({ items: [], nextCursor: null, unread: 0 })).toEqual({ items: [], nextCursor: null, unread: 0 });
   });
 
-  it("the protocol version is 4", () => {
-    expect(PROTOCOL_VERSION).toBe(4);
+});
+
+describe("Task 2.3 ops", () => {
+  const attachmentId = uuid(80);
+  const add = {
+    kind: "attachment.add",
+    attachmentId,
+    issueId: "i1",
+    name: "screenshot.png",
+    contentType: "image/png",
+    size: 1234,
+  } as const satisfies Op;
+  const remove = { kind: "attachment.remove", attachmentId: "a1" } as const satisfies Op;
+
+  it("both are project scope", () => {
+    expect([OP_SCOPE["attachment.add"], OP_SCOPE["attachment.remove"]]).toEqual(["project", "project"]);
+    expect(() => transaction.parse(tx({ projectId: null, ops: [remove] }))).toThrow(ZodError);
+  });
+
+  it("attachment.add is a valid transaction but never a socket frame: only the upload route builds it", () => {
+    expect(HTTP_ONLY_OPS.has("attachment.add")).toBe(true);
+    const t = tx({ ops: [add] });
+    expect(transaction.parse(t)).toEqual(t);
+    const raw = JSON.stringify({ t: "tx", tx: t });
+    expect(() => parseClientMessage(raw)).toThrow(ZodError);
+    // Answerable: the object rejects it `invalid` rather than closing the socket.
+    expect(rejectableTxId(raw)).toBe(t.id);
+  });
+
+  it("attachment.remove goes on the socket", () => {
+    const m = { t: "tx", tx: tx({ ops: [remove] }) };
+    expect(roundTrip(parseClientMessage, m)).toEqual(m);
+  });
+
+  it("rejects bad values", () => {
+    const bad: unknown[] = [
+      { ...add, attachmentId: "a1" },
+      { ...add, name: "" },
+      { ...add, name: "a/b.png" },
+      { ...add, name: "line\nbreak" },
+      { ...add, contentType: "image/svg+xml" },
+      { ...add, contentType: "text/html" },
+      { ...add, size: -1 },
+      { ...add, size: 1.5 },
+      { ...add, size: ATTACHMENT_MAX_BYTES + 1 },
+      { kind: "attachment.remove", attachmentId: "" },
+    ];
+    for (const o of bad) {
+      expect(() => transaction.parse(tx({ ops: [o as Op] })), JSON.stringify(o).slice(0, 80)).toThrow(ZodError);
+    }
+    const largest = tx({ ops: [{ ...add, size: ATTACHMENT_MAX_BYTES }] });
+    expect(transaction.parse(largest)).toEqual(largest);
+  });
+
+  it("an attachment change parses", () => {
+    const c: Change = {
+      ...change,
+      entity: "attachment",
+      entityId: attachmentId,
+      action: "insert",
+      data: { id: attachmentId, issueId: "i1", projectId: "p1", name: add.name, contentType: add.contentType, size: 1234, uploaderId: "u1", createdAt: 1, removedAt: null },
+    };
+    expect(roundTrip(parseServerMessage, { t: "changes", changes: [c], more: false })).toEqual({ t: "changes", changes: [c], more: false });
+  });
+
+  it("the protocol version moved on for the new entity and op kinds", () => {
+    expect(PROTOCOL_VERSION).toBe(5);
   });
 });

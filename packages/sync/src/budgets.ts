@@ -29,6 +29,13 @@ import type { Op } from "./protocol";
  * - `project.setMembers` 1 for a set that changes nothing (`applied_tx` only); plus
  *   `PROJECT_MEMBER_INSERT_BUDGET` per user added and `PROJECT_MEMBER_DELETE_BUDGET` per user removed.
  *
+ * Task 2.3 (measured):
+ * - `attachment.add` 4: attachment 2 (the `WITHOUT ROWID` row and its `issue_id` index entry), `sync_log` 1,
+ *   `applied_tx` 1. The issue's `updated_at` is not touched.
+ * - `attachment.remove` 3: the row's `removed_at` 1 (not indexed), `sync_log` 1, `applied_tx` 1. A removed
+ *   attachment again: `applied_tx` 1.
+ * The quota object's rows (`QuotaObject`, apps/worker/src/quota) are counted there: 2 per upload.
+ *
  * Task 2.4 (measured):
  * - `notification.markRead` 2: the notification's `read_at` 1 (no index holds it), `applied_tx` 1. No
  *   `sync_log` change. Already read: `applied_tx` 1.
@@ -48,6 +55,8 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "project.update": 4,
   "project.setMembers": 1,
   "notification.markRead": 2,
+  "attachment.add": 4,
+  "attachment.remove": 3,
 };
 
 /**

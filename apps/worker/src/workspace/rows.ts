@@ -3,6 +3,7 @@
 // catch-up sends it as is; the snapshot (1.8) maps table rows with `rowToEntity`.
 import type {
   Activity,
+  Attachment,
   Comment,
   Issue,
   IssueLabel,
@@ -24,6 +25,7 @@ export type EntityRows = {
   issue_label: IssueLabel;
   comment: Comment;
   activity: Activity;
+  attachment: Attachment;
 };
 
 export type ColumnRow = Record<string, SqlStorageValue>;
@@ -38,6 +40,7 @@ export const ENTITY_TABLE = {
   issue_label: "issue_labels",
   comment: "comments",
   activity: "activity",
+  attachment: "attachments",
 } as const satisfies Record<EntityName, string>;
 
 /** field -> column, for every field of every entity. */
@@ -89,6 +92,17 @@ export const ENTITY_COLUMNS: { readonly [E in EntityName]: { readonly [F in keyo
     toValue: "to_value",
     createdAt: "created_at",
   },
+  attachment: {
+    id: "id",
+    issueId: "issue_id",
+    projectId: "project_id",
+    name: "name",
+    contentType: "content_type",
+    size: "size",
+    uploaderId: "uploader_id",
+    createdAt: "created_at",
+    removedAt: "removed_at",
+  },
 };
 
 /** A full table row -> the domain entity. Throws on a missing column (schema drift). */
@@ -133,7 +147,7 @@ export function entityId<E extends EntityName>(entity: E, row: EntityRows[E]): s
       return `${a.issueId}\u0000${a.createdAt}\u0000${a.id}`;
     }
     default:
-      return (row as Project | Issue | WorkflowState | Label | Comment).id;
+      return (row as Project | Issue | WorkflowState | Label | Comment | Attachment).id;
   }
 }
 
@@ -146,6 +160,6 @@ export function changeProjectId<E extends EntityName>(entity: E, row: EntityRows
     case "project":
       return (row as Project).id;
     default:
-      return (row as Issue | WorkflowState | ProjectMember | IssueLabel | Comment | Activity).projectId;
+      return (row as Issue | WorkflowState | ProjectMember | IssueLabel | Comment | Activity | Attachment).projectId;
   }
 }

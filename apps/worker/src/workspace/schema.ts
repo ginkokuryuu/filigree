@@ -18,6 +18,9 @@ export const TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">
   // Per-user rows, written by whichever object committed the edit (Task 2.4; Task 4.3 adds the path
   // from a project host). `project_id` lets the list hide a project the user can no longer see.
   notifications: "workspace",
+  // In the project's host (Task 2.3). The R2 key prefix stays per workspace (`attachmentKey`), so a split
+  // never copies an R2 object.
+  attachments: "project",
 };
 
 // `meta` rows (`workspace_id`, `role`, `pruned_floor`) are written by init, not here, because
@@ -93,6 +96,20 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
         id TEXT NOT NULL, user_id TEXT NOT NULL, project_id TEXT NOT NULL, issue_id TEXT NOT NULL, kind TEXT NOT NULL,
         actor TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER,
         PRIMARY KEY (user_id, created_at, id)) WITHOUT ROWID`);
+    },
+  },
+  {
+    // Task 2.3: attachments (the plan's "schema v3", after Tasks 2.2 and 2.4 took 3 and 4). Keyed by `id`
+    // without a rowid, plus an `issue_id` index for an issue's files read on the server (Task 4.1's
+    // issue read, Task 4.2's purge): 2 rows written per insert. `removed_at` is not indexed, so a removal
+    // writes 1. The R2 key is derived (`attachmentKey`), never stored.
+    version: 5,
+    up: (sql) => {
+      sql.exec(`CREATE TABLE attachments (
+        id TEXT PRIMARY KEY, issue_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL,
+        content_type TEXT NOT NULL, size INTEGER NOT NULL, uploader_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+        removed_at INTEGER) WITHOUT ROWID`);
+      sql.exec("CREATE INDEX attachments_issue ON attachments (issue_id)");
     },
   },
 ];

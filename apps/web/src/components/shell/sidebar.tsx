@@ -43,6 +43,8 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
   const managesProjects = role !== undefined && can(role, "project.manage");
   const state = me();
   const workspaces = typeof state === "object" && state !== null ? state.workspaces : [workspace];
+  // The latest `/api/me` answer for this user (a new avatar from Settings → Profile), else the one the workspace opened with.
+  const self = typeof state === "object" && state !== null && state.user.id === user.id ? state.user : user;
   const projects = activeProjects(store);
   const projectsHeading = useId();
   const unread = store.unreadCount;
@@ -194,9 +196,9 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
       </nav>
 
       <div className="flex h-[52px] shrink-0 items-center gap-2.5 border-t border-sidebar-border mx-2 px-1">
-        <MemberAvatar name={displayName(user)} image={user.image} />
+        <MemberAvatar name={displayName(self)} image={self.image} fallbackImage={self.providerImage ?? null} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm leading-tight font-semibold">{displayName(user)}</span>
+          <span className="truncate text-sm leading-tight font-semibold">{displayName(self)}</span>
           <SyncStatus />
         </div>
       </div>

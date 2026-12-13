@@ -1,12 +1,13 @@
 // `/w/:slug/settings` (UI layout spec §7): the settings sub-nav inside the content pane and the page
-// it opens, one column of at most 640px. Only the pages that exist are listed (Members and Projects;
-// Labels arrives with Task 2.5, the rest later). From 768px the sub-nav is a column on the left; below,
+// it opens, one column of at most 640px. Only the pages that exist are listed (Profile, for everyone, then
+// Members and Projects; Labels arrives with Task 2.5, the rest later). From 768px the sub-nav is a column on the left; below,
 // a row of tabs under the header.
 import { Link, Navigate, Outlet, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useWorkspace } from "@/lib/workspace-runtime";
 
 const PAGES = [
+  { to: "/w/$slug/settings/profile", name: "Profile" },
   { to: "/w/$slug/settings/members", name: "Members" },
   { to: "/w/$slug/settings/projects", name: "Projects" },
 ] as const;
@@ -43,10 +44,10 @@ export function SettingsLayout() {
   );
 }
 
-/** `/w/:slug/settings` opens its first page. */
+/** `/w/:slug/settings` opens its first page, the one every member can use. */
 export function SettingsIndex() {
   const { slug } = useParams({ from: "/w/$slug" });
-  return <Navigate to="/w/$slug/settings/members" params={{ slug }} replace />;
+  return <Navigate to="/w/$slug/settings/profile" params={{ slug }} replace />;
 }
 
 /** One settings section: a title, an optional line under it, then its content. */

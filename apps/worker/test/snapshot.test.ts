@@ -266,7 +266,7 @@ describe("snapshot", () => {
       ),
     );
     expect(Object.keys(plans).sort()).toEqual(
-      ["activity", "comment", "issue", "issue_label", "label", "member", "project", "project_member", "workflow_state"].sort(),
+      ["activity", "attachment", "comment", "issue", "issue_label", "label", "member", "project", "project_member", "workflow_state"].sort(),
     );
     for (const [entity, plan] of Object.entries(plans)) {
       // One range search on the table's key: its primary key, or the autoindex of a rowid table's TEXT key.

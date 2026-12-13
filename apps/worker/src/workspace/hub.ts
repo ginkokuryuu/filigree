@@ -21,12 +21,18 @@ import {
   type ServerMessage,
   type Transaction,
 } from "@filigree/sync";
+import { attachmentKey } from "../config/attachments";
+import type { Env } from "../env";
+import { quotaStub } from "../quota/stub";
 import { markRoute, type Start, type TraceEnv } from "../tail/trace";
-import { applyTransaction, type ApplyResult, type MirrorRow } from "./apply";
+import { applyTransaction, type ApplyResult, type MirrorRow, type RemovedAttachment } from "./apply";
 import { unreadCount, visibleFilter, writeNotifications } from "./notify";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
 type NotificationsMessage = Extract<ServerMessage, { t: "notifications" }>;
+
+/** What the hub reads from the object's env: route marks, and R2 and the quota object for attachments. */
+export type HubEnv = TraceEnv & Partial<Pick<Env, "FILES" | "QUOTA">>;
 
 /** Everything the hub knows about one socket. Survives hibernation. */
 export type SocketAttachment = {
@@ -79,12 +85,13 @@ const ENVELOPE_MAX_BYTES = byteLength(`{"t":"changes","changes":[],"more":false,
 
 export class Hub {
   /**
-   * `traceEnv`: the object's env, read for `TRACE_ROUTES` (tail/trace.ts). `onInvitersDemoted`: called
-   * after a commit that took members' right to invite away (`ApplyResult.invitersDemoted`).
+   * `traceEnv`: the object's env, read for `TRACE_ROUTES` (tail/trace.ts), and for `FILES` and `QUOTA`
+   * (attachments). `onInvitersDemoted`: called after a commit that took members' right to invite away
+   * (`ApplyResult.invitersDemoted`).
    */
   constructor(
     private readonly ctx: DurableObjectState,
-    private readonly traceEnv: TraceEnv,
+    private readonly traceEnv: HubEnv,
     private readonly onInvitersDemoted: (userIds: string[]) => void = () => {},
   ) {
     // Keep-alives are answered without waking the object (1.11 sends them).
@@ -200,7 +207,9 @@ export class Hub {
     const now = Date.now();
     let result: ApplyResult;
     try {
-      result = applyTransaction(this.ctx.storage, actor, tx, now, (rows) => mirrored.push(...rows));
+      result = applyTransaction(this.ctx.storage, actor, tx, now, (rows) => mirrored.push(...rows), {
+        attachments: this.traceEnv.FILES !== undefined,
+      });
     } catch (e) {
       // Not a reject (a bug, a constraint failure): the transaction rolled back. Answer it anyway, as a
       // permanent reject, or the client would wait out its answer deadline and resend it forever.
@@ -211,8 +220,40 @@ export class Hub {
       this.publish(result.changes, mirrored);
       if (result.invitersDemoted.length > 0) this.onInvitersDemoted(result.invitersDemoted);
       this.notify(actor, result, now);
+      if (result.removedAttachments.length > 0) this.deleteRemovedFiles(result.removedAttachments);
     }
     return result;
+  }
+
+  /**
+   * After a commit that removed attachments (Task 2.3; apply cannot await R2): deletes their R2 objects,
+   * then subtracts their bytes in the quota object, best effort, on the socket and `submit` paths alike.
+   * The bytes are subtracted only once the delete succeeded, so a failure over-counts (fails closed);
+   * the objects a failed delete leaves are Task 4.2's cleanup, and its daily reconcile corrects the bytes.
+   * The transaction is committed whatever happens here: errors are logged, never thrown.
+   */
+  private deleteRemovedFiles(removed: readonly RemovedAttachment[]): void {
+    const files = this.traceEnv.FILES;
+    const quota = this.traceEnv.QUOTA;
+    const workspaceId = this.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'workspace_id'").toArray()[0]?.value;
+    if (files === undefined || quota === undefined || workspaceId === undefined) return;
+    const keys = removed.map((a) => attachmentKey(workspaceId, a.id));
+    const bytes = removed.reduce((sum, a) => sum + a.size, 0);
+    this.ctx.waitUntil(
+      (async () => {
+        try {
+          await files.delete(keys);
+        } catch (e) {
+          console.error("filigree: deleting removed attachments failed", keys, e);
+          return;
+        }
+        try {
+          await quotaStub({ QUOTA: quota }).removed(bytes);
+        } catch (e) {
+          console.error("filigree: subtracting removed attachments' bytes failed", bytes, e);
+        }
+      })(),
+    );
   }
 
   /**

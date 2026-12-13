@@ -47,8 +47,10 @@ describe("auth", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(await res.json()).toEqual({
-      user: { id: "u-me", name: "u-me", email: "u-me@dev.invalid", image: null },
+      user: { id: "u-me", name: "u-me", email: "u-me@dev.invalid", image: null, providerImage: null },
       workspaces: [],
+      // The test pool binds R2 (vitest.config.ts).
+      features: { attachments: true },
     });
   });
 

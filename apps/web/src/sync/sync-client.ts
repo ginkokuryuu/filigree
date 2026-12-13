@@ -982,7 +982,7 @@ export class SyncClient {
 
   /**
    * An op's project: null for a workspace-scope op (`label.*`, `member.*`, `project.*`,
-   * `notification.markRead`), else the project of the issue or comment it writes.
+   * `notification.markRead`), else the project of the issue, comment or attachment it writes.
    */
   private projectOf(op: Op): string | null {
     if (OP_SCOPE[op.kind] === "workspace") return null;
@@ -998,6 +998,13 @@ export class SyncClient {
         const comment = this.store.comments.get(op.commentId);
         if (comment === undefined) throw new Error(`comment ${op.commentId} is not in the store`);
         return comment.projectId;
+      }
+      case "attachment.add":
+        return this.issueProject(op.issueId);
+      case "attachment.remove": {
+        const attachment = this.store.attachments.get(op.attachmentId);
+        if (attachment === undefined) throw new Error(`attachment ${op.attachmentId} is not in the store`);
+        return attachment.projectId;
       }
       case "label.create":
       case "label.update":

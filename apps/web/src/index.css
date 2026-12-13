@@ -498,3 +498,14 @@
     }
   }
 }
+
+/* An upload in flight (Settings → Profile): a short water line sweeping a hairline track. `fetch`
+   reports no upload progress, so it is indeterminate. Reduced motion leaves it resting. */
+@keyframes upload-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}

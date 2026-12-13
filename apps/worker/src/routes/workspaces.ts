@@ -6,6 +6,7 @@ import { requireSession, type SessionVariables } from "../auth/session";
 import type { Env } from "../env";
 import { workspaceStub } from "../workspace/cross-project";
 import type { InitOptions } from "../workspace/object";
+import { profileImage } from "./avatars";
 
 export const workspaceRoutes = new Hono<{ Bindings: Env; Variables: SessionVariables }>();
 
@@ -95,7 +96,7 @@ workspaceRoutes.post("/", requireSession, async (c) => {
     id,
     name,
     slug,
-    owner: { userId: user.id, name: user.name ?? user.email, image: user.image },
+    owner: { userId: user.id, name: user.name ?? user.email, image: profileImage(c.env, user, c.get("avatar")) },
     memberIds: [user.id],
     firstProject: parsed.data.firstProject,
   });

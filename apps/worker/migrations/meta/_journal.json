@@ -22,6 +22,13 @@
       "when": 1797166064518,
       "tag": "0002_invites_revoked",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797171731914,
+      "tag": "0003_user_avatar",
+      "breakpoints": true
     }
   ]
 }
