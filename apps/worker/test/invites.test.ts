@@ -72,12 +72,12 @@ describe("invite links", () => {
     const ws = await setup();
     const res = await createInvite(ws, ws.ownerCookie, { role: "member", maxUses: 3 });
     expect(res.status).toBe(201);
-    const { url } = (await res.json()) as { url: string };
+    const { url, id } = (await res.json()) as { url: string; id: string };
     const [origin, token] = url.split("/invite/");
     expect(origin).toBe(ORIGIN);
     expect(token).toMatch(TOKEN);
     const row = (await env.DB.prepare("SELECT * FROM invites WHERE token_hash = ?").bind(await sha256(token!)).first<InviteRow>())!;
-    expect(row).toMatchObject({ role: "member", max_uses: 3, used_count: 0, signups: 0, created_by: ws.owner });
+    expect(row).toMatchObject({ id, role: "member", max_uses: 3, used_count: 0, signups: 0, created_by: ws.owner });
     expect(row.expires_at - Date.now()).toBeGreaterThan(7 * DAY - 60_000);
     expect(row.expires_at - Date.now()).toBeLessThanOrEqual(7 * DAY);
     expect(JSON.stringify(row)).not.toContain(token);
@@ -522,7 +522,7 @@ describe("invite revocation (review fix round 1)", () => {
     expect(objects.rpcs).toEqual(["addMember"]);
   });
 
-  it("accept refuses an expired session, and a session alone does not stand for a token", async () => {
+  it("accept: no valid session is 401 before anything about the token; a valid session with an unknown token is 404", async () => {
     const ws = await setup();
     const { token } = await insertInvite(ws);
     const c = uid("c");
@@ -532,7 +532,15 @@ describe("invite revocation (review fix round 1)", () => {
     expect(await memberRow(ws, c)).toEqual([]);
     // A malformed session cookie is a 401 before any query; a well-formed but unknown one too.
     expect((await accept(token, "__Host-filigree_session=x")).status).toBe(401);
-    expect((await accept(token, `__Host-filigree_session=${b64url(crypto.getRandomValues(new Uint8Array(32)))}`)).status).toBe(401);
+    const unknownSession = `__Host-filigree_session=${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+    expect((await accept(token, unknownSession)).status).toBe(401);
+    // The session is checked before the token's shape, as `requireSession` did: 401, not 404, for a bad token too.
+    expect((await accept("not-a-token", unknownSession)).status).toBe(401);
+    expect((await accept("not-a-token", cookie)).status).toBe(401);
+    // A valid session does not stand for a token: an unknown or malformed one is 404.
+    const valid = (await signIn(uid("d"))).cookie;
+    expect((await accept(b64url(crypto.getRandomValues(new Uint8Array(32))), valid)).status).toBe(404);
+    expect((await accept("not-a-token", valid)).status).toBe(404);
   });
 
   it("accept repairs a member the object lost while the D1 row stayed", async () => {

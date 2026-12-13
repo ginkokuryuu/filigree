@@ -6,20 +6,22 @@
 //
 // 1. Setup: mints the sessions, and removes the invitee from the workspace if a failed run left them in it
 //    (excluded from the check).
-// 2. Warm-up: one request per measured route but the invite flow's (see 3), because the first request after a
-//    deploy can exceed 10 ms (decision 0002). With R2 on, that includes one upload and one download, removed on
-//    the warm-up socket.
+// 2. Warm-up: one request per measured route, because the first request after a deploy can exceed 10 ms
+//    (decision 0002). With R2 on, that includes one upload and one download, removed on the warm-up socket; it
+//    includes one run of the invite flow (below).
 // 3. Takes the timestamp the check starts from, then the measured load. The routes that write no object
 //    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts) on the exact counts
 //    this script prints (`routeCounts`, below):
 //    - full snapshot walks until at least 100 pages are measured (5 walks of the 21-page loadtest);
 //    - 110 `GET /api/me` on one session;
 //    - 110 `POST /api/auth/sign-out`, each on its own session (then the invitee's and the main session's own);
-//    - the invite flow (task invite-cpu), once: the owner creates a single-use viewer link, the invitee accepts
-//      it, and the owner removes the invitee again, so the workspace does not grow. Not warmed up: an accept is
-//      rare in real use, so its first run in an isolate is the case to gate (the 10 ms rule alone, as for every
-//      route under 100 invocations). The sign-in callback with an invite needs a real provider and is left to
-//      a manual sign-in.
+//    - the invite flow (task invite-cpu, scripts/invite-flow.ts), once: the owner creates a single-use viewer
+//      link, the invitee accepts it, and the owner removes the invitee again, so the workspace does not grow.
+//      Warmed up like every other route, so the gate (the 10 ms rule alone, as for every route under 100
+//      invocations) catches a regression rather than a route's first run in its isolate; that first-run case,
+//      the common one in real use, is what scripts/measure-invite.ts's first run shows. A failed flow revokes
+//      the link it made, and no failure message holds a token. The sign-in callback with an invite needs a
+//      real provider and is left to a manual sign-in.
 //    - one sync socket: `hello`, then 50 one-field edits, each awaiting its ack. Edits stay at 50 (decision
 //      0003's rows-written reserve), so `ws tx` is gated by the 10 ms rule only. Then one bulk edit (Task 2.5):
 //      the bulk bar's largest transaction, `BULK_TX_MAX_ISSUES` issues reassigned to a member other than the
@@ -46,13 +48,15 @@
 // `applied_tx` row and 20 notification rows: 141); 113 sessions created and signed out in D1; with
 // R2 on, 4 uploads (4 object rows and 2 quota rows each), their 4 removals (3 rows and 1 quota row each) and
 // at most 1 download flush: about 41; the invite flow: in D1 the link, its use and the membership row, then the
-// membership delete (4), in the object the member and its change, then `member.remove`'s 3 (about 5). Each run
-// leaves one used-up link in D1 `invites`; the member rows do not grow.
+// membership delete (4), in the object the member and its change, then `member.remove`'s 3 (about 5), twice
+// (warm-up and measured). Each run leaves two used-up links in D1 `invites` and four changes in the object's
+// log; the member rows do not grow.
 import { parseArgs } from "node:util";
 import { BULK_TX_MAX_ISSUES } from "../packages/sync/src/budgets.ts";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../packages/sync/src/constants.ts";
 import { PRESETS } from "../tools/seed/src/generate.ts";
 import { P99_MIN_INVOCATIONS } from "./cpu-gate.ts";
+import { inviteFlow, redactTokens, type Step } from "./invite-flow.ts";
 
 const EDITS = 50;
 const ME_REQUESTS = 110;
@@ -94,8 +98,6 @@ const SESSION_COOKIE = "__Host-filigree_session";
 const WAIT_MS = 30_000;
 /** The dev user who accepts the invite link and is removed again (created by `POST /api/dev/session` if missing). */
 const INVITEE = "loadtest-invitee";
-/** An invite token as the link carries it (32 random bytes, base64url). */
-const INVITE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 const { values } = parseArgs({
   options: {
@@ -125,16 +127,8 @@ const sent = new Map<string, number>();
 const count = (route: string) => sent.set(route, (sent.get(route) ?? 0) + 1);
 const invocations = () => [...sent.values()].reduce((sum, n) => sum + n, 0);
 
-/**
- * One HTTP request to the Worker; `route` is the route mark it gets, and its method is the request's. Fails the
- * run on a status that is neither ok nor in `allow`.
- */
-async function call(
-  route: string,
-  path: string,
-  init: { token?: string; body?: unknown; dev?: boolean; allow?: number[] } = {},
-): Promise<Response> {
-  const method = route.slice(0, route.indexOf(" "));
+/** One HTTP request to the Worker, returning whatever it answered (not counted: see `call`). */
+function send(method: string, path: string, init: { token?: string; body?: unknown; dev?: boolean } = {}): Promise<Response> {
   const headers: Record<string, string> = {};
   // requireSameOrigin refuses any non-GET /api/* request without it.
   if (method !== "GET") headers.origin = origin;
@@ -143,13 +137,26 @@ async function call(
   // The snapshot route answers 426 to a request without the current protocol version.
   headers[PROTOCOL_HEADER] = String(PROTOCOL_VERSION);
   if (init.body !== undefined) headers["content-type"] = "application/json";
-  count(route);
-  const res = await fetch(`${origin}${path}`, {
+  return fetch(`${origin}${path}`, {
     method,
     headers,
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
   });
-  if (!res.ok && !init.allow?.includes(res.status)) fail(`${method} ${path} → ${res.status} ${await res.text()}`);
+}
+
+/**
+ * One HTTP request to the Worker, counted; `route` is the route mark it gets, and its method is the request's.
+ * Fails the run on a status that is neither ok nor in `allow`, with the path and body redacted (no token).
+ */
+async function call(
+  route: string,
+  path: string,
+  init: { token?: string; body?: unknown; dev?: boolean; allow?: number[] } = {},
+): Promise<Response> {
+  const method = route.slice(0, route.indexOf(" "));
+  count(route);
+  const res = await send(method, path, init);
+  if (!res.ok && !init.allow?.includes(res.status)) fail(redactTokens(`${method} ${path} → ${res.status} ${(await res.text()).slice(0, 500)}`));
   return res;
 }
 
@@ -169,20 +176,30 @@ async function removeInvitee(ownerToken: string, allowAbsent: boolean): Promise<
   await res.body?.cancel();
 }
 
+/** The Worker and object invocations each invite step causes, by route mark. */
+const INVITE_STEP_ROUTES: Record<Step, string[]> = {
+  create: [ROUTE.createInvite, ROUTE.memberRole], // the route asks the object for the creator's role
+  accept: [ROUTE.accept, ROUTE.addMember],
+  remove: [ROUTE.removeMember, ROUTE.checkRemoval, ROUTE.submit], // `member.remove` through the object's submit
+};
+
 /**
- * The invite flow (task invite-cpu): the owner creates a single-use viewer link, the invitee accepts it and is
- * then removed again. Fails unless the accept joined the invitee to this workspace.
+ * The invite flow (task invite-cpu, scripts/invite-flow.ts), counted. On a failure the flow has revoked the link
+ * it made; the run then fails with a message that holds no token.
  */
-async function inviteFlow(ownerToken: string, inviteeToken: string): Promise<void> {
-  const created = await call(ROUTE.createInvite, `/api/w/${workspaceId}/invites`, { token: ownerToken, body: { role: "viewer", maxUses: 1 } });
-  count(ROUTE.memberRole); // the route asks the object for the creator's role
-  const token = new URL(((await created.json()) as { url: string }).url).pathname.split("/").pop() ?? "";
-  if (!INVITE_TOKEN.test(token)) fail("POST /api/w/:workspaceId/invites returned a link without an invite token");
-  const accepted = await call(ROUTE.accept, `/api/invites/${token}/accept`, { token: inviteeToken });
-  count(ROUTE.addMember);
-  const joined = (await accepted.json()) as { workspaceId?: string };
-  if (joined.workspaceId !== workspaceId) fail(`the accept joined ${JSON.stringify(joined)}, not workspace ${workspaceId}`);
-  await removeInvitee(ownerToken, false);
+async function invites(ownerToken: string, inviteeToken: string, what: string): Promise<void> {
+  const result = await inviteFlow({
+    send: (method, path, init) => send(method, path, init),
+    workspaceId,
+    ownerToken,
+    inviteeToken,
+    inviteeId: INVITEE,
+    around: (step, go) => {
+      for (const route of INVITE_STEP_ROUTES[step]) count(route);
+      return go();
+    },
+  });
+  if (!result.ok) fail(`invite flow (${what}) failed: ${result.message}`);
 }
 
 type IssueRef = { id: string; projectId: string; assigneeId: string | null };
@@ -402,6 +419,7 @@ const warmUpIssue = first.issues[0];
 if (!warmUpIssue) fail("the workspace's first snapshot page has no issues: was it seeded with --preset loadtest?");
 const warmUpFiles = attachmentsOn ? await attachmentLoad(mainToken, warmUpIssue, `${stamp} warm-up`, 1, 1) : [];
 await syncSession(mainToken, first, [warmUpIssue], `${stamp} warm-up`, warmUpFiles);
+await invites(mainToken, inviteeToken, "warm-up");
 console.error("warm-up: done");
 
 // 3. Measured load, from here.
@@ -421,7 +439,7 @@ console.error(`snapshot: ${walks} walks, ${pages} pages, ${walk.issues.length} i
 for (let i = 0; i < ME_REQUESTS; i++) await call(ROUTE.me, "/api/me", { token: mainToken });
 for (const token of signOutTokens) await call(ROUTE.signOut, "/api/auth/sign-out", { token });
 console.error(`me: ${ME_REQUESTS}, sign-out: ${SIGN_OUTS}`);
-await inviteFlow(mainToken, inviteeToken);
+await invites(mainToken, inviteeToken, "measured");
 console.error("invite: created, accepted, invitee removed");
 const uploaded = attachmentsOn ? await attachmentLoad(mainToken, walk.issues[0]!, stamp) : [];
 if (!attachmentsOn) console.error("attachments: off (no R2)");

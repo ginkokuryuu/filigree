@@ -15,6 +15,7 @@ import {
   sessionFromRow,
   sessionToken,
   sha256,
+  validateSession,
   TOKEN_SHAPE,
   type SessionRow,
   type SessionVariables,
@@ -50,21 +51,25 @@ async function managesInvites(c: Context<InviteRoute>): Promise<boolean> {
   return role === "owner" || role === "admin";
 }
 
-/** Creates a link. Only admins and owners. */
+/**
+ * Creates a link. Only admins and owners. Answers `{ url, id }`: `id` is what `DELETE …/invites/:inviteId`
+ * revokes (the measuring scripts revoke a link a failed run left open).
+ */
 inviteRoutes.post("/w/:workspaceId/invites", requireSession, requireWorkspaceMembership, async (c) => {
   const body = createBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: "invalid", message: body.error.issues[0]?.message ?? "invalid" }, 400);
   if (!(await managesInvites(c))) return c.json({ error: "forbidden" }, 403);
 
   const token = newToken();
+  const id = crypto.randomUUID();
   const now = Date.now();
   await c.env.DB.prepare(
     "INSERT INTO invites (id, workspace_id, token_hash, role, created_by, created_at, expires_at, used_count, max_uses, signups) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)",
   )
-    .bind(crypto.randomUUID(), c.req.param("workspaceId"), await sha256(token), body.data.role, c.get("user").id, now, now + INVITE_TTL_MS, body.data.maxUses ?? null)
+    .bind(id, c.req.param("workspaceId"), await sha256(token), body.data.role, c.get("user").id, now, now + INVITE_TTL_MS, body.data.maxUses ?? null)
     .run();
   c.header("cache-control", "no-store");
-  return c.json({ url: `${new URL(c.req.url).origin}/invite/${token}` }, 201);
+  return c.json({ url: `${new URL(c.req.url).origin}/invite/${token}`, id }, 201);
 });
 
 /** One open link as Settings → Members lists it: never its token or hash, never an email. */
@@ -139,14 +144,21 @@ const ACCEPT_READ_SQL = `SELECT ${SESSION_COLUMNS}, i.id AS inviteId, i.workspac
     EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.workspace_id = i.workspace_id AND m.user_id = u.id) AS member
   FROM ${SESSION_FROM} LEFT JOIN invites i ON i.token_hash = ?3 LEFT JOIN workspaces w ON w.id = i.workspace_id
   WHERE ${SESSION_WHERE}`;
-type AcceptRead = SessionRow & {
-  inviteId: string | null;
+/** The row when no invite has that hash: every invite column null (the `LEFT JOIN` found nothing). */
+type NoInvite = { inviteId: null; workspaceId: null; role: null; createdBy: null; slug: null; member: 0 } & {
+  [K in keyof InviteState]: null;
+};
+/** The row with the invite. `slug` is null only if its workspace row were gone (`workspaces` is the parent). */
+type WithInvite = {
+  inviteId: string;
   workspaceId: string;
   role: Exclude<Role, "owner">;
   createdBy: string;
   slug: string | null;
   member: number;
 } & InviteState;
+/** Discriminated on `inviteId`, so no invite column can be read before the 404 guard. */
+type AcceptRead = SessionRow & (NoInvite | WithInvite);
 
 /** Counted only when this accept is what adds the membership row (the batch is one transaction). */
 const COUNT_USE_SQL =
@@ -168,12 +180,16 @@ const REVOKE_SQL = "UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHER
  */
 inviteRoutes.post("/invites/:token/accept", async (c) => {
   c.header("cache-control", "no-store");
-  // The same gates as `requireSession` (401) and then the token's shape (404), both before any query.
+  // The gates in `requireSession`'s order: no valid session is 401 whatever the token, then a token not of
+  // its shape is 404. A malformed cookie is refused before any query; a malformed token (never valid) costs
+  // only the session lookup, which decides between 401 and 404.
   const cookie = sessionToken(c);
   if (cookie === undefined || !TOKEN_SHAPE.test(cookie)) return c.json({ error: "unauthenticated" }, 401);
   const token = c.req.param("token");
-  if (!TOKEN_SHAPE.test(token)) return c.json({ error: "not_found" }, 404);
   const db = c.env.DB;
+  if (!TOKEN_SHAPE.test(token)) {
+    return (await validateSession(db, cookie)) ? c.json({ error: "not_found" }, 404) : c.json({ error: "unauthenticated" }, 401);
+  }
   const [sessionHash, inviteHash] = await Promise.all([sha256(cookie), sha256(token)]);
   const row = await db.prepare(ACCEPT_READ_SQL).bind(sessionHash, Date.now(), inviteHash).first<AcceptRead>();
   if (!row) return c.json({ error: "unauthenticated" }, 401);
