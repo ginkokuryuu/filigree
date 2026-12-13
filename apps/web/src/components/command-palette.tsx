@@ -1,8 +1,10 @@
 // The command palette (UI layout spec §6, Task 2.7), opened with Mod+K or the sidebar's Search row: one input,
-// then the groups Issues (key or title, from the local store), Actions (new issue; and for the focused issue,
-// change its status, priority, assignee or labels) and Navigation (inbox, my issues, all issues, settings, each
-// project). The field actions open a page of the palette with that field's values; S, P, A and L open the same
-// pages when the focused issue shows no picker for the field (a hidden column, a narrow row).
+// then the groups, in layout §6's order: Issues (key or title, from the local store), Navigation (inbox, my
+// issues, all issues, settings, each project) and Actions (for the focused issue, change its status, priority,
+// assignee or labels; then new issue and the shortcut list). The first row is selected, so Enter after typing
+// an issue's key or title opens it. The field actions open a page of the palette with that field's values;
+// S, P, A and L open the same pages when the focused issue shows no picker for the field (a hidden column, a
+// narrow row).
 //
 // 640px wide, on the popover ground with the hairline ring and the overlay shadow, over the flat scrim. It
 // opens with no entrance and within one frame: it is bundled (no lazy chunk), it reads the local store, and
@@ -306,24 +308,6 @@ const PaletteContent = observer(function PaletteContent({
             ))}
           </Command.Group>
         )}
-        {fieldsShown.length > 0 && (
-          <Command.Group heading={key} className={GROUP}>
-            {fieldsShown.map((f) => (
-              <Row key={f.field} value={`field:${f.field}`} icon={f.icon} hint={f.hint} onSelect={() => openPage(f.field)}>
-                {f.label}
-              </Row>
-            ))}
-          </Command.Group>
-        )}
-        {actions.length > 0 && (
-          <Command.Group heading="Actions" className={GROUP}>
-            {actions.map((a) => (
-              <Row key={a.value} value={a.value} icon={a.icon} hint={a.hint} onSelect={a.run}>
-                {a.label}
-              </Row>
-            ))}
-          </Command.Group>
-        )}
         {navShown.length + projects.length > 0 && (
           <Command.Group heading="Navigation" className={GROUP}>
             {navShown.map((n) => (
@@ -340,6 +324,22 @@ const PaletteContent = observer(function PaletteContent({
                 <span aria-hidden className="mx-[3px] size-2.5 shrink-0 rounded-[1px]" style={{ background: swatchColor(projectSwatch(p)) }} />
                 <span className="w-key-sm shrink-0 key-ref text-xs text-ink-2 group-data-[selected=true]/item:text-ink">{p.key}</span>
                 <span className="min-w-0 truncate">{p.name}</span>
+              </Row>
+            ))}
+          </Command.Group>
+        )}
+        {fieldsShown.length + actions.length > 0 && (
+          <Command.Group heading="Actions" className={GROUP}>
+            {/* The focused issue's changes first, each naming the issue by its key. */}
+            {fieldsShown.map((f) => (
+              <Row key={f.field} value={`field:${f.field}`} icon={f.icon} hint={f.hint} onSelect={() => openPage(f.field)}>
+                <span className="min-w-0 truncate">{f.label}</span>
+                <span className={cn("shrink-0 key-ref text-xs text-ink-2 group-data-[selected=true]/item:text-ink", issue?.key === null && "unconfirmed")}>{key}</span>
+              </Row>
+            ))}
+            {actions.map((a) => (
+              <Row key={a.value} value={a.value} icon={a.icon} hint={a.hint} onSelect={a.run}>
+                {a.label}
               </Row>
             ))}
           </Command.Group>

@@ -99,9 +99,13 @@ test("each shortcut does its action", async ({ team }) => {
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await expect(palette).toBeVisible();
+  // Layout §6's order: Issues (once there is a query), Navigation, Actions.
+  const headings = () => palette.locator("[cmdk-group-heading]").allInnerTexts();
+  await expect.poll(headings).toEqual(["NAVIGATION", "ACTIONS"]);
   await page.keyboard.type("beta");
   const beta = palette.getByRole("option", { name: /Beta keyboard issue/ });
   await expect(beta).toHaveAttribute("aria-selected", "true");
+  expect((await headings())[0]).toBe("ISSUES");
   await page.keyboard.press("Enter");
   await expect(palette).toBeHidden();
   await expect(issueTitle(page)).toHaveText("Beta keyboard issue");
