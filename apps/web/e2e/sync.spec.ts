@@ -139,24 +139,3 @@ test("added to a private project, B sees its existing issues without reload", as
   await expect(b.page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: /Private/ })).toBeVisible();
   expect(reloaded).toBe(false);
 });
-
-test("a reload renders the cached workspace before /api/me answers", async ({ team }) => {
-  const { a } = team;
-  await openLive(a.page, team.issuesUrl);
-  await createIssue(a.page, "Cached across reloads");
-  await expect(issueRow(a.page, "Cached across reloads")).toBeVisible();
-  // The store writes rows on a 200 ms debounce (SAVE_DEBOUNCE_MS): let that write land first.
-  await a.page.waitForTimeout(500);
-
-  // `/api/me` never answers on the reload: the issues come from the local store alone.
-  let release: () => void = () => undefined;
-  const held = new Promise<void>((resolve) => (release = resolve));
-  await a.page.route("**/api/me", async (route) => {
-    await held;
-    await route.continue().catch(() => undefined);
-  });
-  await a.page.reload();
-  await expect(issueRow(a.page, "Cached across reloads")).toBeVisible();
-  release();
-  await a.page.unroute("**/api/me");
-});

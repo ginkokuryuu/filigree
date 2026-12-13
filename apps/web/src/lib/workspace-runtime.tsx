@@ -1,15 +1,33 @@
 // One open workspace: its local store (loaded from IndexedDB) and its sync client. Routes under
 // `/w/:slug` read everything from the store; nothing here waits for the network before rendering
 // (`SyncClient.start()` is never awaited: it does not resolve while first-load pages are retried).
-// Also the session's lifecycle: `loadMe`, `signOut` and `endLocalSession`, which close the open
-// workspace and delete every local database so the next user of the browser finds none of them.
+// The store may open from the cached user before `/api/me` answers (instant UI), but the sync client
+// starts only once the server has confirmed that same user, so nothing cached is synced or resent
+// under another session.
+//
+// Also the session's lifecycle: `startSession`, `loadMe`, `beginSignIn`, `signOut`,
+// `endLocalSession` and the cross-tab listener, which close the open workspace and delete every
+// local database so the next user of the browser finds none of them.
 import { workspaceObjectName, type RejectCode } from "@filigree/sync";
+import { when } from "mobx";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { deleteLocalDatabases, openPersistence, type Persistence } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
-import { SyncClient } from "@/sync/sync-client";
-import { currentUserId, fetchMe, me, meConfirmed, setMe, type SessionUser, type WorkspaceSummary } from "./session";
+import { SyncClient, type SyncClientOptions } from "@/sync/sync-client";
+import {
+  CACHE_KEY,
+  currentUserId,
+  fetchMe,
+  forgetMe,
+  me,
+  meConfirmed,
+  parseCache,
+  restoreSession,
+  setMe,
+  type SessionUser,
+  type WorkspaceSummary,
+} from "./session";
 
 export interface WorkspaceRuntime {
   workspace: WorkspaceSummary;
@@ -23,6 +41,12 @@ export interface RuntimeHandlers {
   onSignedOut: () => void;
   /** The user is no longer a member of the workspace (4403 or HTTP 403). */
   onRemoved: (workspace: WorkspaceSummary) => void;
+}
+
+/** What the sync client talks to; tests replace them. */
+export interface RuntimeDeps {
+  socketFactory?: SyncClientOptions["socketFactory"];
+  fetch?: typeof fetch;
 }
 
 /** What a permanent reject tells the user; the change has already been rolled back. */
@@ -42,13 +66,42 @@ export function rejectMessage(code: RejectCode, message: string): string {
 interface Open {
   runtime: WorkspaceRuntime;
   persistence: Persistence;
+  /** Cancels the wait for the server to confirm the user. */
+  cancelSync: () => void;
 }
 
 // One workspace is open at a time. It outlives the components that use it (a remount, or React's
 // double effects in development, must not restart sync); opening another workspace closes it.
 let current: { key: string; opening: Promise<Open> } | null = null;
 
-async function open(workspace: WorkspaceSummary, user: SessionUser, handlers: RuntimeHandlers): Promise<Open> {
+/** A deletion of the local databases that every open waits for (sign-out and a fresh sign-in start one). */
+let pendingWipe: Promise<void> = Promise.resolve();
+
+function reportWipeError(e: unknown): void {
+  console.error("filigree: could not delete the local databases", e);
+}
+
+function wipeLocalDatabases(): Promise<void> {
+  pendingWipe = deleteLocalDatabases().catch(reportWipeError);
+  return pendingWipe;
+}
+
+/**
+ * Restores the session for this page load (`restoreSession`) and, after a fresh sign-in, deletes
+ * every local database before any workspace opens. Call once, before the router reads the location.
+ */
+export function startSession(): Promise<void> {
+  const { freshSignIn } = restoreSession();
+  return freshSignIn ? wipeLocalDatabases() : pendingWipe;
+}
+
+async function open(
+  workspace: WorkspaceSummary,
+  user: SessionUser,
+  handlers: RuntimeHandlers,
+  deps: RuntimeDeps,
+): Promise<Open> {
+  await pendingWipe;
   const persistence = await openPersistence({ userId: user.id, workspaceId: workspace.id });
   const store = new WorkspaceStore(persistence, { userId: user.id });
   await store.load();
@@ -59,9 +112,16 @@ async function open(workspace: WorkspaceSummary, user: SessionUser, handlers: Ru
     onReject: (code, message) => toast.error(rejectMessage(code, message)),
     onSignedOut: handlers.onSignedOut,
     onRemoved: () => handlers.onRemoved(workspace),
+    ...(deps.socketFactory ? { socketFactory: deps.socketFactory } : {}),
+    ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });
-  void client.start();
-  return { runtime: { workspace, user, store, client }, persistence };
+  // The user may come from the cache: no snapshot, socket, send or outbox resend until the server
+  // confirms this same user. Another user, or a 401, closes this workspace before that can happen.
+  const cancelSync = when(
+    () => meConfirmed() && currentUserId() === user.id,
+    () => void client.start(),
+  );
+  return { runtime: { workspace, user, store, client }, persistence, cancelSync };
 }
 
 /** The open runtime for this workspace and user, opening it (and closing any other) if needed. */
@@ -69,11 +129,12 @@ export function openWorkspace(
   workspace: WorkspaceSummary,
   user: SessionUser,
   handlers: RuntimeHandlers,
+  deps: RuntimeDeps = {},
 ): Promise<WorkspaceRuntime> {
   const key = `${user.id}\u0000${workspace.id}`;
   if (current?.key !== key) {
     void closeWorkspace();
-    current = { key, opening: open(workspace, user, handlers) };
+    current = { key, opening: open(workspace, user, handlers, deps) };
   }
   return current.opening.then((o) => o.runtime);
 }
@@ -84,7 +145,8 @@ export async function closeWorkspace(): Promise<void> {
   current = null;
   if (closing === null) return;
   try {
-    const { runtime, persistence } = await closing.opening;
+    const { runtime, persistence, cancelSync } = await closing.opening;
+    cancelSync();
     runtime.client.stop();
     persistence.close();
   } catch {
@@ -95,16 +157,14 @@ export async function closeWorkspace(): Promise<void> {
 // --- session ---
 
 /**
- * The session is over on this browser (signed out, or the server said 401): closes the open
- * workspace, deletes every local database (rows and outbox) and forgets the cached user.
+ * The session is over on this browser (signed out, or the server said 401 or named another user):
+ * closes the open workspace, deletes every local database (rows and outbox) and forgets the cached
+ * user.
  */
 export async function endLocalSession(): Promise<void> {
+  stopMeRetry();
   await closeWorkspace();
-  try {
-    await deleteLocalDatabases();
-  } catch (e) {
-    console.error("filigree: could not delete the local databases", e);
-  }
+  await wipeLocalDatabases();
   setMe(null);
 }
 
@@ -116,13 +176,76 @@ export async function signOut(): Promise<void> {
   await endLocalSession();
 }
 
+/** Set when another tab ended this tab's session: that tab has already deleted the local data. */
+let signInWipeDone = false;
+
+/**
+ * The sign-in page opened: deletes the cached user and every local database (unless another tab
+ * just did), then asks the server, which may say the visitor is signed in after all.
+ */
+export async function beginSignIn(): Promise<void> {
+  if (signInWipeDone) signInWipeDone = false;
+  else await endLocalSession();
+  await loadMe(true);
+}
+
+/**
+ * Handles a `storage` event from another tab. When it removed the cached user or replaced it with
+ * another user, this tab's session is over: its sync client stops, its store is dropped and it
+ * forgets the user, leaving the cache alone (it now belongs to the other tab). True when the caller
+ * should go to sign-in.
+ */
+export function sessionChangedElsewhere(event: StorageEvent): boolean {
+  if (event.key !== null && event.key !== CACHE_KEY) return false;
+  const mine = currentUserId();
+  if (mine === undefined) return false;
+  const next = event.key === null ? undefined : parseCache(event.newValue);
+  if (next?.user.id === mine) return false;
+  stopMeRetry();
+  void closeWorkspace();
+  forgetMe();
+  signInWipeDone = true;
+  return true;
+}
+
+/** Listens for another tab ending or switching the session; `onEnded` goes to sign-in. */
+export function installSessionListener(onEnded: () => void): () => void {
+  const listener = (event: StorageEvent) => {
+    if (sessionChangedElsewhere(event)) onEnded();
+  };
+  window.addEventListener("storage", listener);
+  return () => window.removeEventListener("storage", listener);
+}
+
 let inflight: Promise<void> | null = null;
+
+/** Retries of a failed `/api/me`: 1 s, doubling to 30 s. */
+export const ME_RETRY_MIN_MS = 1000;
+export const ME_RETRY_MAX_MS = 30_000;
+let meRetryAttempt = 0;
+let meRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleMeRetry(): void {
+  if (meRetryTimer !== null) return;
+  const delay = Math.min(ME_RETRY_MAX_MS, ME_RETRY_MIN_MS * 2 ** meRetryAttempt++);
+  meRetryTimer = setTimeout(() => {
+    meRetryTimer = null;
+    void loadMe(true);
+  }, delay);
+}
+
+function stopMeRetry(): void {
+  if (meRetryTimer !== null) clearTimeout(meRetryTimer);
+  meRetryTimer = null;
+  meRetryAttempt = 0;
+}
 
 /**
  * Asks the server who is signed in (`GET /api/me`) unless it already answered on this page load or
- * is being asked; `force` asks again. Until it answers, the cached user (if any) stands, so a reload
- * renders from the local store at once. A 401, or another user than the cached one, ends the local
- * session first (every local database is deleted). A failed request keeps the cached user.
+ * is being asked; `force` asks again. Until it answers, the cached user (if any) still renders from
+ * the local store, but nothing syncs (see `open`). A 401, or another user than the cached one, ends
+ * the local session first (every local database is deleted). A failed request (network, or any
+ * other status) keeps the cached user unconfirmed and is retried on a backoff.
  */
 export function loadMe(force = false): Promise<void> {
   if (inflight !== null) return force ? inflight.then(() => loadMe(true)) : inflight;
@@ -131,8 +254,10 @@ export function loadMe(force = false): Promise<void> {
     const next = await fetchMe();
     if (next === "error") {
       if (me() === undefined) setMe("error");
+      scheduleMeRetry();
       return;
     }
+    stopMeRetry();
     const known = currentUserId();
     if (next === null) await endLocalSession();
     else if (known !== undefined && known !== next.user.id) await endLocalSession();

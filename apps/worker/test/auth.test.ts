@@ -285,7 +285,7 @@ describe("auth", () => {
       await oauthSignIn(worker(), "github", { id: 7200, login: "ok2", email: "ok2@example.com", verified: true }),
     ]) {
       expect(r.status).toBe(302);
-      expect(r.location).toBe("/");
+      expect(r.location).toBe("/?signed-in=1");
       expect(r.stateCleared).toBe(true);
       const session = r.setCookies.filter((c) => c.startsWith("__Host-filigree_session="));
       expect(session).toHaveLength(1);

@@ -205,9 +205,10 @@ async function callback(c: C, provider: Provider): Promise<Response> {
     return refuse(c, "sign_in_failed"); // e.g. two first sign-ups racing on the unique email
   }
 
-  // 7. session cookie
+  // 7. session cookie. The marker tells the app to drop the previous user's cached session and local
+  // data before it reads them (apps/web/src/lib/session.ts).
   setSessionCookie(c, session.token);
-  return c.redirect("/", 302);
+  return c.redirect("/?signed-in=1", 302);
 }
 
 export const authRoutes = new Hono<{ Bindings: Env }>();

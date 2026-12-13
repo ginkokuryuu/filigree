@@ -20,7 +20,7 @@ describe("linking", () => {
     const email = "alice@example.com";
     const g = await oauthSignIn(app, "google", { sub: "g-alice", email, email_verified: true });
     expect(g.status).toBe(302);
-    expect(g.location).toBe("/");
+    expect(g.location).toBe("/?signed-in=1");
     expect(g.error).toBeNull();
     const gh = await oauthSignIn(app, "github", { id: 1001, login: "alice", email, verified: true });
     expect(gh.error).toBeNull();

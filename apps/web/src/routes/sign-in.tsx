@@ -5,7 +5,7 @@ import { observer } from "mobx-react-lite";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { me, meConfirmed } from "@/lib/session";
-import { loadMe } from "@/lib/workspace-runtime";
+import { beginSignIn } from "@/lib/workspace-runtime";
 
 type Provider = "google" | "github";
 const LABELS: Record<Provider, string> = { google: "Continue with Google", github: "Continue with GitHub" };
@@ -13,7 +13,8 @@ const LABELS: Record<Provider, string> = { google: "Continue with Google", githu
 export const SignInPage = observer(function SignInPage() {
   const [providers, setProviders] = useState<Provider[] | "error" | null>(null);
   useEffect(() => {
-    void loadMe();
+    // No cached user or local database outlives a visit here (the next user may be someone else).
+    void beginSignIn();
     let live = true;
     fetch("/api/auth/providers")
       .then((r) => (r.ok ? (r.json() as Promise<{ providers: Provider[] }>) : Promise.reject(new Error(String(r.status)))))

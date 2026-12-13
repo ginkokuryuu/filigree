@@ -1,8 +1,9 @@
 // The signed-in user and their workspaces (`GET /api/me`), in an observable box. The last answer is
-// kept in localStorage, so a reload opens the user's local store and renders it before `/api/me`
-// returns (instant UI). It is only a hint: the local databases are named by user, so opening the
-// cached user's store can show only that user's own rows, and `loadMe` (workspace-runtime.tsx) wipes
-// every local database when the server answers with another user or with 401.
+// kept in localStorage, so a reload can render the user's local store before `/api/me` returns
+// (instant UI). The cache is only a hint, never trusted for sync: the sync client starts only once
+// the server confirms the same user (workspace-runtime.tsx), and a 401 or another user wipes every
+// local database first. A fresh sign-in (`?signed-in=1` from the OAuth callback) drops the cache
+// before it is read.
 import { observable, runInAction } from "mobx";
 
 export interface SessionUser {
@@ -27,16 +28,18 @@ export interface Me {
 export type MeState = Me | null | undefined | "error";
 
 /** The localStorage key of the cached `/api/me` answer (same origin only; removed on sign-out). */
-const CACHE_KEY = "filigree:session";
+export const CACHE_KEY = "filigree:session";
+
+/** The query parameter the OAuth callback adds to its redirect after a successful sign-in. */
+export const SIGNED_IN_MARKER = "signed-in";
 const CACHE_VERSION = 1;
 
 const isString = (v: unknown): v is string => typeof v === "string";
 const isNullableString = (v: unknown): v is string | null => v === null || typeof v === "string";
 
-/** The cached answer, or undefined when there is none or it is not the expected shape. */
-function readCache(): Me | undefined {
+/** A cached answer as stored under `CACHE_KEY`, or undefined when absent or not the expected shape. */
+export function parseCache(raw: string | null): Me | undefined {
   try {
-    const raw = localStorage.getItem(CACHE_KEY);
     if (raw === null) return undefined;
     const parsed = JSON.parse(raw) as { v?: unknown; me?: Partial<Me> };
     const m = parsed.me;
@@ -45,6 +48,14 @@ function readCache(): Me | undefined {
     if (!isNullableString(u.name) || !isNullableString(u.image) || !Array.isArray(m.workspaces)) return undefined;
     if (!m.workspaces.every((w) => isString(w?.id) && isString(w?.name) && isString(w?.slug))) return undefined;
     return { user: u, workspaces: m.workspaces };
+  } catch {
+    return undefined;
+  }
+}
+
+function readCache(): Me | undefined {
+  try {
+    return parseCache(localStorage.getItem(CACHE_KEY));
   } catch {
     return undefined;
   }
@@ -59,9 +70,31 @@ function writeCache(value: Me | null): void {
   }
 }
 
-const state = observable.box<MeState>(readCache(), { deep: false });
+const state = observable.box<MeState>(undefined, { deep: false });
 /** Whether the server has answered on this page load (the state may come from the cache until then). */
 const confirmed = observable.box(false);
+
+/**
+ * Restores the session as a page load does: the cached user, unconfirmed. When the URL carries the
+ * sign-in marker, the cache is removed before anything reads it and the marker is taken out of the
+ * URL; `freshSignIn` tells the caller to delete the local databases too. Call before the router
+ * reads the location.
+ */
+export function restoreSession(): { freshSignIn: boolean } {
+  const url = new URL(window.location.href);
+  const freshSignIn = url.searchParams.has(SIGNED_IN_MARKER);
+  if (freshSignIn) {
+    writeCache(null);
+    url.searchParams.delete(SIGNED_IN_MARKER);
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  }
+  const cached = freshSignIn ? undefined : readCache();
+  runInAction(() => {
+    state.set(cached);
+    confirmed.set(false);
+  });
+  return { freshSignIn };
+}
 
 /** Observable. */
 export function me(): MeState {
@@ -77,6 +110,14 @@ export function meConfirmed(): boolean {
 export function currentUserId(): string | undefined {
   const s = state.get();
   return typeof s === "object" && s !== null ? s.user.id : undefined;
+}
+
+/** Forgets the user in this tab only (another tab changed the cache, which is left as it is). */
+export function forgetMe(): void {
+  runInAction(() => {
+    state.set(null);
+    confirmed.set(false);
+  });
 }
 
 /** Sets the state; a server answer (`Me` or null) also updates the cache and marks it confirmed. */

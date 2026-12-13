@@ -8,15 +8,29 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, "localStorage", { value: window.localStorage, configurable: true, writable: true });
 });
 
-import { databaseName, deleteLocalDatabases, openPersistence } from "@/store/persist";
-import { me, meConfirmed, setMe, type Me } from "./session";
-import { loadMe, signOut } from "./workspace-runtime";
+import { databaseName, openPersistence } from "@/store/persist";
+import type { WebSocketLike } from "@/sync/sync-client";
+import { CACHE_KEY, me, meConfirmed, restoreSession, setMe, type Me } from "./session";
+import {
+  beginSignIn,
+  endLocalSession,
+  installSessionListener,
+  loadMe,
+  openWorkspace,
+  signOut,
+  startSession,
+  type RuntimeDeps,
+} from "./workspace-runtime";
 
-const CACHE_KEY = "filigree:session";
 const meOf = (id: string): Me => ({
   user: { id, name: `User ${id}`, email: `${id}@example.test`, image: null },
   workspaces: [{ id: "w1", name: "Acme", slug: "acme" }],
 });
+const W1 = meOf("x").workspaces[0]!;
+const handlers = { onSignedOut: () => undefined, onRemoved: () => undefined };
+
+/** The cache a previous page load of `userId` left behind. */
+const cacheUser = (userId: string) => localStorage.setItem(CACHE_KEY, JSON.stringify({ v: 1, me: meOf(userId) }));
 
 /** A local database of `userId`'s copy of w1, with one unsent transaction, closed again. */
 async function localCopy(userId: string): Promise<void> {
@@ -32,11 +46,17 @@ async function localCopy(userId: string): Promise<void> {
 const filigreeDatabases = async () =>
   (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith("filigree:"));
 
-/** `fetch` answering `/api/me` with `meAnswer` (a body, or a status) and `/api/auth/sign-out` with 200. */
-function stubFetch(meAnswer: Me | number) {
+/** Lets pending promise chains and IndexedDB requests run. */
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+};
+
+/** `fetch` answering `/api/me` with `meAnswer` (a body, a status, or a promise) and `/api/auth/sign-out` with 200. */
+function stubFetch(meAnswer: Me | number | Promise<Response>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url === "/api/me") {
+      if (meAnswer instanceof Promise) return meAnswer;
       return typeof meAnswer === "number"
         ? new Response(null, { status: meAnswer })
         : new Response(JSON.stringify(meAnswer), { status: 200 });
@@ -48,13 +68,41 @@ function stubFetch(meAnswer: Me | number) {
   return fetchMock;
 }
 
+/** The sync client's network, recorded: every socket it opens and every snapshot request it makes. */
+function network() {
+  const sockets: { url: string; sent: string[] }[] = [];
+  const snapshotRequests: string[] = [];
+  const deps: RuntimeDeps = {
+    socketFactory: (url) => {
+      const socket = { url, sent: [] as string[] };
+      sockets.push(socket);
+      const ws: WebSocketLike = {
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+        send: (data) => void socket.sent.push(data),
+        close: () => undefined,
+      };
+      return ws;
+    },
+    // The snapshot never answers: these tests only ask whether the client started.
+    fetch: (input) => {
+      snapshotRequests.push(String(input));
+      return new Promise<Response>(() => undefined);
+    },
+  };
+  return { sockets, snapshotRequests, deps };
+}
+
 beforeEach(() => {
   localStorage.clear();
 });
 
 afterEach(async () => {
   vi.unstubAllGlobals();
-  await deleteLocalDatabases();
+  await endLocalSession();
+  localStorage.clear();
 });
 
 describe("session and local data", () => {
@@ -73,18 +121,6 @@ describe("session and local data", () => {
     expect(me()).toBeNull();
   });
 
-  it("the server naming another user than the cached one deletes the local databases first", async () => {
-    setMe(meOf("x"));
-    await localCopy("x");
-    stubFetch(meOf("y"));
-
-    await loadMe(true);
-
-    expect(await filigreeDatabases()).toEqual([]);
-    expect(me()).toEqual(meOf("y"));
-    expect(JSON.parse(localStorage.getItem(CACHE_KEY)!).me.user.id).toBe("y");
-  });
-
   it("the same user keeps the local databases, and a 401 deletes them", async () => {
     setMe(meOf("x"));
     await localCopy("x");
@@ -100,19 +136,167 @@ describe("session and local data", () => {
     expect(localStorage.getItem(CACHE_KEY)).toBeNull();
   });
 
-  it("a failed request keeps the cached user (a reload renders from the local store)", async () => {
-    setMe(meOf("x"));
+  it("sync does not start while /api/me is pending or failing", async () => {
+    cacheUser("x");
+    restoreSession();
     await localCopy("x");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        throw new TypeError("network down");
-      }),
-    );
+    expect(me()).toEqual(meOf("x"));
+    expect(meConfirmed()).toBe(false);
+    let answer: (r: Response) => void = () => undefined;
+    stubFetch(new Promise<Response>((resolve) => (answer = resolve)));
+    const net = network();
+
+    // The cached user's store opens and renders, with its unsent transaction...
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, net.deps);
+    expect(runtime.store.pendingTransactions()).toHaveLength(1);
+    const asking = loadMe();
+    await flush();
+    // ...but nothing syncs while the server has not answered,
+    expect(net.snapshotRequests).toEqual([]);
+    expect(net.sockets).toEqual([]);
+    expect(runtime.client.status).toBe("offline");
+
+    // nor when it fails (here a 503, which is retried later).
+    answer(new Response(null, { status: 503 }));
+    await asking;
+    await flush();
+    expect(meConfirmed()).toBe(false);
+    expect(net.snapshotRequests).toEqual([]);
+    expect(net.sockets).toEqual([]);
+    expect(me()).toEqual(meOf("x"));
+
+    // The server confirms the same user: sync starts (no cursor, so with the snapshot).
+    stubFetch(meOf("x"));
+    await loadMe(true);
+    await flush();
+    expect(net.snapshotRequests).toEqual(["/api/w/w1/snapshot"]);
+    expect(runtime.client.status).toBe("syncing");
+  });
+
+  it("the server naming another user wipes and never sends the old outbox", async () => {
+    cacheUser("x");
+    restoreSession();
+    await localCopy("x");
+    const net = network();
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, net.deps);
+    stubFetch(meOf("y"));
 
     await loadMe(true);
+    await flush();
 
+    expect(net.snapshotRequests).toEqual([]);
+    expect(net.sockets).toEqual([]);
+    expect(runtime.client.status).toBe("offline");
+    expect(await filigreeDatabases()).toEqual([]);
+    expect(me()).toEqual(meOf("y"));
+    expect(JSON.parse(localStorage.getItem(CACHE_KEY)!).me.user.id).toBe("y");
+  });
+
+  it("a failed request keeps the cached user, unconfirmed, and asks again later", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      cacheUser("x");
+      restoreSession();
+      await localCopy("x");
+      const fetchMock = vi.fn(async () => {
+        throw new TypeError("network down");
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await loadMe(true);
+      expect(me()).toEqual(meOf("x"));
+      expect(meConfirmed()).toBe(false);
+      expect(await filigreeDatabases()).toEqual([databaseName("x", "w1")]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the sign-in marker drops the cache before it is read, and the local databases", async () => {
+    cacheUser("x");
+    await localCopy("x");
+    window.history.replaceState(null, "", "/?signed-in=1&keep=1");
+    try {
+      await startSession();
+      expect(me()).toBeUndefined();
+      expect(localStorage.getItem(CACHE_KEY)).toBeNull();
+      expect(window.location.search).toBe("?keep=1");
+      expect(await filigreeDatabases()).toEqual([]);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+
+    // Without the marker, a page load restores the cached user.
+    cacheUser("x");
+    await startSession();
     expect(me()).toEqual(meOf("x"));
-    expect(await filigreeDatabases()).toEqual([databaseName("x", "w1")]);
+    expect(meConfirmed()).toBe(false);
+  });
+
+  it("opening the sign-in page deletes the cached user and every local database", async () => {
+    cacheUser("x");
+    restoreSession();
+    await localCopy("x");
+    // Even when the server still knows X (so loadMe alone would keep the data), the page wipes.
+    let answer: (r: Response) => void = () => undefined;
+    stubFetch(new Promise<Response>((resolve) => (answer = resolve)));
+
+    const opening = beginSignIn();
+    await flush();
+    expect(await filigreeDatabases()).toEqual([]);
+    expect(localStorage.getItem(CACHE_KEY)).toBeNull();
+    expect(me()).toBeNull();
+
+    answer(new Response(JSON.stringify(meOf("x")), { status: 200 }));
+    await opening;
+    expect(me()).toEqual(meOf("x"));
+    expect(meConfirmed()).toBe(true);
+  });
+
+  it("another tab removing or replacing the cached user stops this tab's sync", async () => {
+    setMe(meOf("x"));
+    const net = network();
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, net.deps);
+    await flush();
+    expect(runtime.client.status).toBe("syncing");
+    const ended = vi.fn();
+    const uninstall = installSessionListener(ended);
+    try {
+      // The same user rewritten (a refreshed workspace list): nothing happens.
+      window.dispatchEvent(new StorageEvent("storage", { key: CACHE_KEY, newValue: JSON.stringify({ v: 1, me: meOf("x") }) }));
+      // Another key: nothing happens.
+      window.dispatchEvent(new StorageEvent("storage", { key: "unrelated", newValue: null }));
+      await flush();
+      expect(ended).not.toHaveBeenCalled();
+      expect(runtime.client.status).toBe("syncing");
+
+      // The other tab signed out.
+      window.dispatchEvent(new StorageEvent("storage", { key: CACHE_KEY, newValue: null }));
+      await flush();
+      expect(ended).toHaveBeenCalledTimes(1);
+      expect(runtime.client.status).toBe("offline");
+      expect(me()).toBeNull();
+      // This tab leaves the cache to the other tab.
+      expect(localStorage.getItem(CACHE_KEY)).not.toBeNull();
+
+      // Another user signed in elsewhere while this tab was X's.
+      setMe(meOf("x"));
+      const second = await openWorkspace(W1, meOf("x").user, handlers, network().deps);
+      await flush();
+      window.dispatchEvent(new StorageEvent("storage", { key: CACHE_KEY, newValue: JSON.stringify({ v: 1, me: meOf("y") }) }));
+      await flush();
+      expect(ended).toHaveBeenCalledTimes(2);
+      expect(second.client.status).toBe("offline");
+    } finally {
+      uninstall();
+    }
   });
 });
