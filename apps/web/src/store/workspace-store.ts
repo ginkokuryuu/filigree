@@ -52,6 +52,10 @@ type VisibleRows = {
 
 type Row = Record<string, unknown>;
 
+/** The entities the issue page lists per issue (`commentsOf`, `activityOf`, `attachmentsOf`). */
+type IssueListEntity = "comment" | "activity" | "attachment";
+const isIssueList = (entity: EntityName): entity is IssueListEntity => entity === "comment" || entity === "activity" || entity === "attachment";
+
 /** A confirmed row and the sync object it came from (what `clearObject` and `dropProject` select by). */
 interface ConfirmedRow {
   object: ObjectName;
@@ -240,6 +244,20 @@ export class WorkspaceStore {
   ) as unknown as { [E in EntityName]: ObservableMap<string, VisibleRows[E]> };
   /** Per issue, the IDs of its visible labels; each set is replaced whole on a change. */
   private readonly labelIndex: ObservableMap<string, ReadonlySet<string>> = observable.map(undefined, { deep: false });
+  /**
+   * Per issue, the IDs of its visible comments, activity lines and attachments (the issue page's lists,
+   * Task 2.6), so a page reads its own rows instead of scanning every issue's. Plain sets changed in place:
+   * `issueRevision` is what observers see change.
+   */
+  private readonly byIssue: Record<IssueListEntity, Map<string, Set<string>>> = {
+    comment: new Map(),
+    activity: new Map(),
+    attachment: new Map(),
+  };
+  /** Bumped once per rebuild for each issue whose `byIssue` sets changed. */
+  private readonly issueRevision: ObservableMap<string, number> = observable.map(undefined, { deep: false });
+  /** The issues whose `byIssue` sets changed in the current rebuild. */
+  private readonly revised = new Set<string>();
   /** The user's notifications by id as the server last said (memory only), and as shown (pending reads applied). */
   private readonly confirmedNotifications = new Map<string, Notification>();
   private readonly visibleNotifications: ObservableMap<string, Notification> = observable.map(undefined, { deep: false });
@@ -342,6 +360,50 @@ export class WorkspaceStore {
   get activity(): ReadonlyMap<string, Activity> {
     return this.visible.activity;
   }
+  /** The issue's visible comments, pending ones included, in no particular order. Observable. */
+  commentsOf(issueId: string): Comment[] {
+    return this.listOf("comment", issueId);
+  }
+  /** The issue's activity lines (snapshot rows and derived lines), in no particular order. Observable. */
+  activityOf(issueId: string): Activity[] {
+    return this.listOf("activity", issueId);
+  }
+  /** The issue's shown attachments (never a removed one), in no particular order. Observable. */
+  attachmentsOf(issueId: string): Attachment[] {
+    return this.listOf("attachment", issueId);
+  }
+
+  private listOf<E extends IssueListEntity>(entity: E, issueId: string): VisibleRows[E][] {
+    this.issueRevision.get(issueId);
+    const ids = this.byIssue[entity].get(issueId);
+    if (ids === undefined) return [];
+    const map = this.visible[entity] as ObservableMap<string, VisibleRows[E]>;
+    const rows: VisibleRows[E][] = [];
+    for (const id of ids) {
+      const row = map.get(id);
+      if (row !== undefined) rows.push(row);
+    }
+    return rows;
+  }
+
+  /**
+   * The issue's fields that an unacknowledged `issue.update` changes: values the server has not confirmed
+   * yet (shown with the `unconfirmed` underline). Observable through the issue's row, which every pending
+   * change, ack and rollback rebuilds.
+   */
+  pendingFieldsOf(issueId: string): ReadonlySet<string> {
+    this.visible.issue.get(issueId);
+    const fields = new Set<string>();
+    for (const p of this.pending) {
+      if (p.ack !== null) continue;
+      for (const op of p.tx.ops) {
+        if (op.kind !== "issue.update" || op.issueId !== issueId) continue;
+        for (const [field, value] of Object.entries(op.patch)) if (value !== undefined) fields.add(field);
+      }
+    }
+    return fields;
+  }
+
   /**
    * Per issue, the IDs of its labels, pending adds and removes included (Task 3.3's predicate takes
    * `IssueView & { labelIds }`; Task 2.5 groups by label from it). An issue with no label has no entry.
@@ -824,6 +886,8 @@ export class WorkspaceStore {
       if (row === undefined) this.visibleNotifications.delete(id);
       else this.visibleNotifications.set(id, row as unknown as Notification);
     }
+    for (const issueId of this.revised) this.issueRevision.set(issueId, (this.issueRevision.get(issueId) ?? 0) + 1);
+    this.revised.clear();
   }
 
   private rebuildRow(entity: Exclude<EntityName, "issue">, id: string, rekeyed: Set<string>): void {
@@ -833,8 +897,25 @@ export class WorkspaceStore {
     if (entity === "project" && before?.key !== row?.key) rekeyed.add(id);
     if (entity === "issue_label") this.indexLink(before, row);
     // A removed attachment is kept as a confirmed row (its `removedAt` update) but never shown.
-    if (row === undefined || (entity === "attachment" && row.removedAt != null)) map.delete(id);
-    else map.set(id, row);
+    const shown = row !== undefined && !(entity === "attachment" && row.removedAt != null);
+    if (isIssueList(entity)) this.indexByIssue(entity, id, before, shown ? row : undefined);
+    if (shown) map.set(id, row);
+    else map.delete(id);
+  }
+
+  /** Keeps `byIssue` in step with one visible row going (`before`) or coming (`after`). */
+  private indexByIssue(entity: IssueListEntity, id: string, before: Row | undefined, after: Row | undefined): void {
+    if ((before === undefined) === (after === undefined)) return; // it stays (rows never change issue) or stays away
+    const issueId = String((after ?? before)!.issueId);
+    let ids = this.byIssue[entity].get(issueId);
+    if (after === undefined) {
+      if (ids === undefined || !ids.delete(id)) return;
+      if (ids.size === 0) this.byIssue[entity].delete(issueId);
+    } else {
+      if (ids === undefined) this.byIssue[entity].set(issueId, (ids = new Set()));
+      ids.add(id);
+    }
+    this.revised.add(issueId);
   }
 
   /** Keeps `labelIds` in step with one visible label link going (`before`) or coming (`after`). */

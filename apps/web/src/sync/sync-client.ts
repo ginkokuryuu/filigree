@@ -45,6 +45,8 @@ export interface WebSocketLike {
   onerror: ((ev: Event) => void) | null;
   send(data: string): void;
   close(code?: number, reason?: string): void;
+  /** Bytes `send` has queued and not yet put on the network (see `armDeadline`). */
+  readonly bufferedAmount?: number;
 }
 
 /**
@@ -624,10 +626,35 @@ export class SyncClient {
    */
   private armLiveness(): void {
     if (this.livenessTimer !== null) return;
-    this.livenessTimer = setTimeout(() => {
-      this.livenessTimer = null;
-      this.restart();
-    }, LIVENESS_TIMEOUT_MS);
+    this.armDeadline(
+      LIVENESS_TIMEOUT_MS,
+      (timer) => (this.livenessTimer = timer),
+      () => this.restart(),
+    );
+  }
+
+  /**
+   * Runs `expire` after `ms`, unless the socket is still uploading and making progress: an answer can only
+   * come once the whole frame is out, and a long description makes frames of several hundred KB, which
+   * take more than the deadline on a slow uplink (offline-fix m3). So when the deadline comes and the
+   * socket's `bufferedAmount` is above zero and below what it was when the deadline was armed (or last
+   * re-armed), the deadline is re-armed for another `ms` instead. A buffer that stopped draining, or an
+   * empty one with still no answer, is a dead link. `set` receives each timer handle, and null when the
+   * deadline expires.
+   */
+  private armDeadline(ms: number, set: (timer: ReturnType<typeof setTimeout> | null) => void, expire: () => void): void {
+    let mark = this.ws?.bufferedAmount ?? 0;
+    const check = () => {
+      const now = this.ws?.bufferedAmount ?? 0;
+      if (now > 0 && now < mark) {
+        mark = now;
+        set(setTimeout(check, ms));
+        return;
+      }
+      set(null);
+      expire();
+    };
+    set(setTimeout(check, ms));
   }
 
   private clearLiveness(): void {
@@ -639,16 +666,15 @@ export class SyncClient {
    * A sent transaction's own deadline. Other frames show only that the link is alive, not that this
    * transaction arrived, so only its `ack` or `reject` clears it. Unanswered after
    * `KEEPALIVE_MS + LIVENESS_TIMEOUT_MS` (a keep-alive round and its timeout), it is resent on a new
-   * connection. A resend re-arms it.
+   * connection. A resend re-arms it. While the frame is still uploading and draining, it is pushed back
+   * (`armDeadline`).
    */
   private armTxDeadline(txId: TxId): void {
     this.clearTxDeadline(txId);
-    this.txDeadlines.set(
-      txId,
-      setTimeout(() => {
-        this.txDeadlines.delete(txId);
-        this.restart();
-      }, KEEPALIVE_MS + LIVENESS_TIMEOUT_MS),
+    this.armDeadline(
+      KEEPALIVE_MS + LIVENESS_TIMEOUT_MS,
+      (timer) => (timer === null ? this.txDeadlines.delete(txId) : this.txDeadlines.set(txId, timer)),
+      () => this.restart(),
     );
   }
 

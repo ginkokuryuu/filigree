@@ -1,0 +1,147 @@
+// Markdown in descriptions and comments (layout spec §5). Other members write it and, from Phase 3, coding
+// agents, so it is rendered as untrusted text: react-markdown builds React elements from the syntax tree and
+// never injects HTML, raw HTML in the source shows as the text it is (no `rehype-raw`), and a link or an
+// image keeps its target only when that is an absolute http, https or mailto URL.
+//
+// A mention is the token `@[Name](userId)` (@filigree/domain), which markdown would read as a link. The
+// tokens are taken out before markdown parses the text, each replaced by a placeholder of private-use
+// characters, and come back as `@Name` spans; inside code they come back as the token, as written. So a
+// mention never reaches link parsing or the link allowlist.
+import { mentionedUserIds, mentionPattern, type Member } from "@filigree/domain";
+import { observer } from "mobx-react-lite";
+import { useMemo } from "react";
+import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { cn } from "@/lib/utils";
+
+/** The only link and image targets kept: absolute http, https and mailto URLs. */
+const ALLOWED_URL = /^(?:https?|mailto):/i;
+
+export const allowedUrl: UrlTransform = (url) => (ALLOWED_URL.test(url) ? url : null);
+
+// A mention's placeholder: OPEN, its index in the body's token list, CLOSE.
+const OPEN = "";
+const CLOSE = "";
+const PLACEHOLDER = /(\d+)/g;
+
+interface Token {
+  /** As written: `@[Name](userId)`. */
+  raw: string;
+  name: string;
+  userId: string;
+}
+
+/** `source` with each mention token replaced by its placeholder, and the tokens in order. */
+function takeMentions(source: string): { text: string; tokens: Token[] } {
+  const tokens: Token[] = [];
+  // Private-use characters typed into the source would read as placeholders; they carry nothing.
+  const text = source.replace(/[]/g, "").replace(mentionPattern(), (raw, name: string, userId: string) => {
+    tokens.push({ raw, name, userId });
+    return `${OPEN}${tokens.length - 1}${CLOSE}`;
+  });
+  return { text, tokens };
+}
+
+/** An mdast node, as far as this file reads one. */
+interface MdNode {
+  type: string;
+  value?: string;
+  url?: string;
+  title?: string | null;
+  alt?: string | null;
+  children?: MdNode[];
+  data?: Record<string, unknown>;
+}
+
+/**
+ * The remark plugin that turns placeholders back: in text, into mention spans showing `@` and the member's
+ * name (`names`, else the token's own); anywhere else (code, a link's target), into the token as written.
+ */
+function remarkMentions(options: { tokens: Token[]; names: Record<string, string> }) {
+  const { tokens, names } = options;
+  const restore = (s: string) => s.replace(PLACEHOLDER, (whole, i: string) => tokens[Number(i)]?.raw ?? whole);
+  const mention = (token: Token): MdNode => ({
+    type: "mention",
+    data: {
+      hName: "span",
+      hProperties: { className: ["mention"], dataMention: "" },
+      hChildren: [{ type: "text", value: `@${names[token.userId] ?? (token.name.trim() || "someone")}` }],
+    },
+  });
+  /** A text node's value split around its placeholders. */
+  const split = (value: string): MdNode[] => {
+    const out: MdNode[] = [];
+    let last = 0;
+    for (const m of value.matchAll(PLACEHOLDER)) {
+      const token = tokens[Number(m[1])];
+      if (token === undefined) continue;
+      if (m.index > last) out.push({ type: "text", value: value.slice(last, m.index) });
+      out.push(mention(token));
+      last = m.index + m[0].length;
+    }
+    if (last < value.length) out.push({ type: "text", value: value.slice(last) });
+    return out;
+  };
+  const walk = (node: MdNode): void => {
+    if (node.type !== "text" && typeof node.value === "string") node.value = restore(node.value);
+    if (typeof node.url === "string") node.url = restore(node.url);
+    if (typeof node.title === "string") node.title = restore(node.title);
+    if (typeof node.alt === "string") node.alt = restore(node.alt);
+    if (node.children === undefined) return;
+    node.children = node.children.flatMap((child) => {
+      if (child.type === "text" && child.value?.includes(OPEN)) return split(child.value);
+      walk(child);
+      return [child];
+    });
+  };
+  return (tree: MdNode) => {
+    if (tokens.length > 0) walk(tree);
+  };
+}
+
+const components: Components = {
+  // A link whose target the allowlist dropped is its text alone. Web links open in a new tab.
+  a: ({ href, title, children }) => {
+    if (typeof href !== "string" || href === "") return <span>{children}</span>;
+    const web = /^https?:/i.test(href);
+    return (
+      <a href={href} title={title} {...(web ? { target: "_blank", rel: "noopener noreferrer nofollow" } : {})}>
+        {children}
+      </a>
+    );
+  },
+  img: ({ src, alt, title }) =>
+    typeof src === "string" && src !== "" ? <img src={src} title={title} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" /> : <span>{alt}</span>,
+};
+
+/**
+ * `source` rendered as markdown in the `markdown` style. `members` names the people it mentions; observed,
+ * so a rename shows at once.
+ */
+export const Markdown = observer(function Markdown({
+  source,
+  members,
+  className,
+}: {
+  source: string;
+  members?: ReadonlyMap<string, Member>;
+  className?: string;
+}) {
+  const names: Record<string, string> = {};
+  for (const id of mentionedUserIds(source)) {
+    const name = members?.get(id)?.name;
+    if (name !== undefined) names[id] = name;
+  }
+  const namesKey = JSON.stringify(names);
+  // The same element (so React skips the parse) until the text, or a mentioned member's name, changes.
+  const rendered = useMemo(() => {
+    const { text, tokens } = takeMentions(source);
+    const shown = JSON.parse(namesKey) as Record<string, string>;
+    return (
+      <ReactMarkdown remarkPlugins={[remarkGfm, [remarkMentions, { tokens, names: shown }]]} urlTransform={allowedUrl} components={components}>
+        {text}
+      </ReactMarkdown>
+    );
+  }, [source, namesKey]);
+  return <div className={cn("markdown", className)}>{rendered}</div>;
+});

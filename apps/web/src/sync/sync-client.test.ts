@@ -99,6 +99,8 @@ class FakeSocket implements WebSocketLike {
   onclose: ((ev: CloseEvent) => void) | null = null;
   onerror: ((ev: Event) => void) | null = null;
   readonly sent: string[] = [];
+  /** Bytes queued and not yet sent; a test sets it to play a slow upload. */
+  bufferedAmount = 0;
   closedWith: number | null = null;
 
   constructor(readonly url: string) {}
@@ -1017,6 +1019,45 @@ describe("sync client", () => {
 
       await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS);
 
+      expect(client.status).toBe("offline");
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sockets).toHaveLength(2);
+    });
+
+    it("a send whose buffer keeps draining is not restarted", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+      // A long description on a slow uplink: 800 KB still queued when the frame is sent, draining 50 KB
+      // every 5 s, so well past both the liveness deadline (10 s) and the transaction's own (70 s).
+      socket().bufferedAmount = 800_000;
+      const txId = client.mutate([updateOp("i-p1", "A long one")]);
+      while (socket().bufferedAmount > 0) {
+        await vi.advanceTimersByTimeAsync(5000);
+        socket().bufferedAmount = Math.max(0, socket().bufferedAmount - 50_000);
+      }
+      expect(client.status).toBe("live");
+      expect(sockets).toHaveLength(1);
+      expect(socket().txIds()).toEqual([txId]);
+      // Answered: both deadlines are cleared.
+      socket().receive({ t: "ack", txId, syncId: 11 });
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS * 2);
+      expect(sockets).toHaveLength(1);
+    });
+
+    it("a send whose buffer stops draining is restarted at the deadline", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+      socket().bufferedAmount = 800_000;
+      client.mutate([updateOp("i-p1", "Stuck")]);
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1);
+      socket().bufferedAmount = 600_000; // it moved: one more period
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS);
+      expect(client.status).toBe("live");
+      await vi.advanceTimersByTimeAsync(1); // the re-armed deadline: no progress in its period
       expect(client.status).toBe("offline");
       await vi.advanceTimersByTimeAsync(250);
       expect(sockets).toHaveLength(2);

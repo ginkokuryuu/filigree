@@ -897,6 +897,53 @@ describe("workspace store", () => {
     expect([...next.store.attachments.keys()].sort()).toEqual(["a1", "a3"]);
   });
 
+  it("per issue, the visible comments, activity lines and attachments, kept in step", async () => {
+    const { store } = await newStore();
+    const snap = fullSnapshot();
+    const line: Activity = { id: "a-1", issueId: "i1", projectId: "p1", actor: '{"userId":"u2","via":null}', field: "priority", fromValue: "0", toValue: "2", createdAt: 3 };
+    const file: Attachment = { id: "f1", issueId: "i1", projectId: "p1", name: "f.png", contentType: "image/png", size: 1, uploaderId: "u2", createdAt: 2, removedAt: null };
+    snap.entities.push(
+      { entity: "comment", rows: [{ id: "c0", issueId: "i2", projectId: "p2", authorId: "u2", via: null, body: "Other issue", createdAt: 1, updatedAt: 1 }] },
+      { entity: "activity", rows: [{ ...line }] },
+      { entity: "attachment", rows: [{ ...file }] },
+    );
+    store.loadSnapshotPage(snap);
+    expect(store.commentsOf("i1")).toEqual([]);
+    expect(store.commentsOf("i2").map((c) => c.id)).toEqual(["c0"]);
+    expect(store.activityOf("i1")).toEqual([line]);
+    expect(store.attachmentsOf("i1")).toEqual([file]);
+
+    // A pending comment shows at once, and an edit replaces it in place.
+    store.applyLocal({ id: "tx-c", projectId: "p1", ops: [{ kind: "comment.create", commentId: "c1", issueId: "i1", body: "Mine" }] });
+    store.applyLocal({ id: "tx-e", projectId: "p1", ops: [{ kind: "comment.update", commentId: "c1", body: "Mine, edited" }] });
+    expect(store.commentsOf("i1").map((c) => c.body)).toEqual(["Mine, edited"]);
+    store.rollback("tx-c");
+    expect(store.commentsOf("i1")).toEqual([]);
+
+    // A derived line joins the issue's activity; a removed attachment leaves its list.
+    store.applyChanges(W, [change({ syncId: 11, action: "update", data: { title: "New title", updatedAt: 5 } })]);
+    expect(store.activityOf("i1").map((a) => a.field).sort()).toEqual(["priority", "title"]);
+    store.applyChanges(W, [change({ syncId: 12, entity: "attachment", entityId: "f1", action: "update", data: { removedAt: 6 } })]);
+    expect(store.attachmentsOf("i1")).toEqual([]);
+
+    store.clearObject(W);
+    expect(store.activityOf("i1")).toEqual([]);
+    expect(store.commentsOf("i2")).toEqual([]);
+  });
+
+  it("pendingFieldsOf names the fields an unacknowledged update changes", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    expect(store.pendingFieldsOf("i1").size).toBe(0);
+    store.applyLocal(update("i1", { priority: 1, title: "Edited" }, "tx-a"));
+    store.applyLocal(update("i1", { assigneeId: ME }, "tx-b"));
+    expect([...store.pendingFieldsOf("i1")].sort()).toEqual(["assigneeId", "priority", "title"]);
+    store.confirm(ack("tx-a", 11));
+    expect([...store.pendingFieldsOf("i1")]).toEqual(["assigneeId"]);
+    store.rollback("tx-b");
+    expect(store.pendingFieldsOf("i1").size).toBe(0);
+  });
+
   it("member and project ops show at once, as the server would apply them", async () => {
     const { store } = await newStore();
     const snap = fullSnapshot();

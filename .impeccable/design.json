@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-13T16:06:10.484Z",
+  "generatedAt": "2026-12-13T18:05:41.430Z",
   "title": "Design System: Filigree",
   "extensions": {
     "colorMeta": {
@@ -538,9 +538,9 @@
       "name": "Agent Badge",
       "kind": "chip",
       "refersTo": "agent-badge",
-      "description": "After an actor's name when a coding agent acted for them.",
-      "html": "<span class=\"ds-agent-wrap\">Ana Ruiz <span class=\"ds-agent\">via Claude Code</span></span>",
-      "css": ".ds-agent-wrap{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;font-size:14px;color:var(--ink)}.ds-agent{display:inline-flex;align-items:center;height:18px;padding:0 5px;border:1px solid var(--rule);border-radius:3px;color:var(--ink-2);font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase}"
+      "description": "After an actor's name when a coding agent acted for them: the name as formatActor writes it, then the badge.",
+      "html": "<span class=\"ds-agent-wrap\"><b>Ana Ruiz (via Claude Code)</b> <span class=\"ds-agent\">Agent</span></span>",
+      "css": ".ds-agent-wrap{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;font-size:14px;color:var(--ink)}.ds-agent-wrap b{font-weight:600}.ds-agent{display:inline-flex;align-items:center;height:18px;padding:0 5px;border:1px solid var(--rule);border-radius:3px;color:var(--ink-2);font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase}"
     },
     {
       "name": "Toast",
@@ -580,6 +580,27 @@
       "description": "With a selection, a toolbar floats at the bottom of the list: the count, then Status, Priority, Assignee and Labels as outline pickers, and Clear. A floating overlay: popover ground, hairline, overlay shadow. Never a delete.",
       "html": "<div class=\"ds-bulk\" role=\"toolbar\" aria-label=\"3 selected\"><b>3 selected</b><span class=\"ds-bulk-rule\"></span><button class=\"ds-bulk-btn\">Status</button><button class=\"ds-bulk-btn\">Priority</button><button class=\"ds-bulk-btn\">Assignee</button><button class=\"ds-bulk-btn\">Labels</button></div>",
       "css": ".ds-bulk{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:inline-flex;align-items:center;gap:8px;padding:8px 8px 8px 12px;border:1px solid var(--rule);border-radius:3px;background:var(--popover);color:var(--ink);font-size:14px;box-shadow:var(--overlay-shadow)}.ds-bulk b{font-weight:600;font-variant-numeric:tabular-nums}.ds-bulk-rule{width:1px;height:20px;margin:0 4px;background:var(--rule)}.ds-bulk-btn{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;height:32px;padding:0 10px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font-size:14px;font-weight:600;cursor:pointer}.ds-bulk-btn:focus-visible{outline:2px solid var(--water);outline-offset:2px}"
+    },
+    {
+      "name": "Activity Line",
+      "kind": "custom",
+      "description": "One field change on the issue page: a 20px icon column (the legend symbol, or an ink-2 line icon), the actor in 600 ink, the change in ink-2 with the changed value in 600 ink, a middle dot and the relative time.",
+      "html": "<p class=\"ds-line\"><span class=\"ds-line-icon\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--ochre)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/><path d=\"M8 4.5A3.5 3.5 0 0 1 8 11.5Z\" fill=\"var(--ochre)\" stroke=\"none\"/></svg></span><span><b>Ana Ruiz</b> moved to <b>In Progress</b> · 1 hour ago</span></p>",
+      "css": ".ds-line{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:flex;align-items:flex-start;gap:12px;margin:0;padding:6px 0;font-size:14px;line-height:20px;color:var(--ink-2)}.ds-line-icon{display:flex;width:20px;height:20px;align-items:center;justify-content:center;flex-shrink:0}.ds-line b{font-weight:600;color:var(--ink)}"
+    },
+    {
+      "name": "Comment Card",
+      "kind": "card",
+      "description": "A comment in the activity: field ground, hairline, 3px radius, no shadow; a 40px head with the 20px avatar, the author (and agent badge), the time and an ellipsis menu; the markdown body inset 12px.",
+      "html": "<article class=\"ds-comment\"><header class=\"ds-comment-head\"><span class=\"ds-comment-avatar\">A</span><b>Ana Ruiz</b><span class=\"ds-comment-meta\">· 1 hour ago</span></header><div class=\"ds-comment-body\">Happens on Safari 18 only. <b>On it.</b></div></article>",
+      "css": ".ds-comment{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;width:520px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink)}.ds-comment-head{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 12px;font-size:14px}.ds-comment-head b{font-weight:600}.ds-comment-meta{color:var(--ink-2)}.ds-comment-avatar{display:grid;place-items:center;width:20px;height:20px;border-radius:9999px;background:var(--legend);font-size:11px;font-weight:600}.ds-comment-body{padding:0 12px 12px;font-size:16px;line-height:1.6}"
+    },
+    {
+      "name": "Attachment Row",
+      "kind": "custom",
+      "description": "A file under the description: 40px on the field ground with a hairline; the name as a download link, the size in tabular numerals, the uploader and a remove button. An image or video shows above the row on the group band; an upload in flight is its own row with the indeterminate bar, never a spinner.",
+      "html": "<div class=\"ds-file\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"var(--ink-2)\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"/><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"/></svg><a href=\"#\">webkit-trace.pdf</a><span class=\"ds-file-meta\">1.2 MB</span><span class=\"ds-file-meta\">Ana Ruiz</span></div>",
+      "css": ".ds-file{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:flex;align-items:center;gap:12px;width:520px;height:40px;padding:0 12px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font-size:14px}.ds-file a{color:inherit;text-decoration:none}.ds-file a:hover{text-decoration:underline;text-underline-offset:2px}.ds-file-meta{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}"
     }
   ],
   "narrative": {

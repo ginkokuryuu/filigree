@@ -1,0 +1,99 @@
+// The issue's description (layout spec §5): markdown, edited in place. Read, it is the rendered markdown;
+// a click on it (not on a link, and not the end of a text selection) or the Edit button opens the source in
+// a field. Ctrl/⌘ Enter saves, Escape cancels. A description the server has not confirmed yet carries the
+// `unconfirmed` underline.
+import { Pencil } from "lucide-react";
+import type { MouseEvent } from "react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { useWorkspace } from "@/lib/workspace-runtime";
+import { Markdown } from "./markdown";
+
+/** The most a description holds (`issueDescription` in @filigree/domain). */
+const DESCRIPTION_MAX = 100_000;
+
+/** Whether a click on rendered text means "edit": not on a link or a control, and not a selection made by dragging. */
+export function clickMeansEdit(e: MouseEvent): boolean {
+  if ((e.target as Element).closest("a, button, input, video, summary")) return false;
+  const selection = window.getSelection();
+  return selection === null || selection.isCollapsed;
+}
+
+export function IssueDescription({ description, pending, onSave }: { description: string; pending: boolean; onSave: (d: string) => void }) {
+  const { store } = useWorkspace();
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = () => {
+    if (draft !== null && draft !== description) onSave(draft);
+    setDraft(null);
+  };
+
+  if (draft !== null) {
+    return (
+      <div className="flex flex-col gap-2">
+        <Textarea
+          aria-label="Description"
+          aria-describedby="description-hint"
+          autoFocus
+          value={draft}
+          maxLength={DESCRIPTION_MAX}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
+              save();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              setDraft(null);
+            }
+          }}
+          className="min-h-40 leading-relaxed md:text-base"
+        />
+        <div className="flex items-center justify-between gap-2">
+          <span id="description-hint" className="text-xs text-ink-2">
+            Markdown. Ctrl+Enter saves, Esc cancels.
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>
+              Cancel
+            </Button>
+            <Button size="sm" onClick={save}>
+              Save
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (description.trim() === "") {
+    return (
+      <button
+        type="button"
+        onClick={() => setDraft(description)}
+        className="-mx-2 min-h-16 w-[calc(100%+1rem)] rounded-md px-2 py-1.5 text-left text-base text-ink-2 outline-none transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        Add a description…
+      </button>
+    );
+  }
+
+  return (
+    <div className="group/description relative -mx-2 rounded-md px-2 py-1.5 transition-colors hover:bg-hover">
+      {/* The click target for a pointer; the Edit button is the way in for a keyboard. */}
+      <div role="presentation" onClick={(e) => clickMeansEdit(e) && setDraft(description)} className="cursor-text">
+        <Markdown source={description} members={store.members} className={cn(pending && "unconfirmed")} />
+      </div>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Edit description"
+        onClick={() => setDraft(description)}
+        className="absolute top-1 right-1 opacity-0 group-hover/description:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+      >
+        <Pencil />
+      </Button>
+    </div>
+  );
+}

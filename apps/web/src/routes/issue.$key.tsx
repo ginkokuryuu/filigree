@@ -1,24 +1,20 @@
-// `/w/:slug/issue/:key`: the issue page (UI layout spec §5) with its title and description, edited in
-// place, and the properties panel (Status, Priority, Assignee, Labels: the pickers of the list, Task 2.5). Rendered from the local store only; changes are
+// `/w/:slug/issue/:key`: the issue page (UI layout spec §5), and the Inbox's right pane (§7). The header bar,
+// then the text column (title and description edited in place, attachments, activity and the comment box),
+// centred in the space left of the 288px properties panel. Rendered from the local store only; changes are
 // optimistic, and a rejected one reverts with a toast (from the sync client's onReject).
 import type { Issue, IssuePatch } from "@filigree/domain";
+import { workspaceObjectName } from "@filigree/sync";
 import { Link, useParams } from "@tanstack/react-router";
-import { ChevronRight } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { issueKeyLabel } from "@/components/issues/issue-row";
-import { AssigneePicker, IssueLabels, LabelPicker, PriorityPicker, StatusPicker, useCanEdit } from "@/components/issues/pickers";
-import { PriorityIcon } from "@/components/issues/priority-icon";
-import { StatusIcon } from "@/components/issues/status-icon";
-import { PRIORITY_LABELS } from "@/lib/display";
-import { MemberAvatar } from "@/components/member-avatar";
+import { AttachmentDropZone, IssueAttachments } from "@/components/issues/attachments";
+import { IssueActivity } from "@/components/issues/issue-activity";
+import { IssueDescription } from "@/components/issues/issue-description";
+import { IssueHeader, IssueTitle } from "@/components/issues/issue-header";
+import { PropertiesPanel } from "@/components/issues/properties-panel";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
-import { projectSwatch } from "@/lib/legend";
-import { cn, formatFullDate, formatRelative } from "@/lib/utils";
 import type { IssueView } from "@/store/workspace-store";
 
 /** Applies one patch to the issue as its own transaction. */
@@ -28,174 +24,6 @@ function update(client: WorkspaceRuntime["client"], issue: IssueView, patch: Iss
   } catch (e) {
     toast.error(`The change couldn't be made: ${e instanceof Error ? e.message : String(e)}`);
   }
-}
-
-/** The title: a button that becomes a field. Enter saves, Escape cancels, leaving the field saves. */
-function TitleEditor({ title, onSave }: { title: string; onSave: (title: string) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const finish = (save: boolean) => {
-    if (draft === null) return;
-    const next = draft.trim();
-    setDraft(null);
-    if (save && next !== "" && next !== title) onSave(next);
-  };
-  return (
-    <h1 className="text-xl font-bold text-balance">
-      {draft === null ? (
-        <button
-          type="button"
-          onClick={() => setDraft(title)}
-          className="-mx-2 w-[calc(100%+1rem)] rounded-md px-2 py-1 text-left outline-none transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {title}
-        </button>
-      ) : (
-        <Input
-          aria-label="Title"
-          autoFocus
-          value={draft}
-          maxLength={255}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => finish(true)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              finish(true);
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              finish(false);
-            }
-          }}
-          className="-mx-2 h-auto w-[calc(100%+1rem)] px-2 py-1 text-xl font-bold md:text-xl"
-        />
-      )}
-    </h1>
-  );
-}
-
-/** The description: plain text until markdown (Phase 2). Ctrl/⌘ Enter saves, Escape cancels. */
-function DescriptionEditor({ description, onSave }: { description: string; onSave: (d: string) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const save = () => {
-    if (draft !== null && draft !== description) onSave(draft);
-    setDraft(null);
-  };
-  if (draft === null) {
-    return (
-      <button
-        type="button"
-        aria-label={description === "" ? "Add a description" : "Edit description"}
-        onClick={() => setDraft(description)}
-        className="-mx-2 min-h-16 w-[calc(100%+1rem)] rounded-md px-2 py-1.5 text-left text-base leading-relaxed whitespace-pre-wrap outline-none transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        {description === "" ? <span className="text-ink-2">Add a description…</span> : description}
-      </button>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-2">
-      <Textarea
-        aria-label="Description"
-        autoFocus
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            save();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            setDraft(null);
-          }
-        }}
-        className="min-h-32 leading-relaxed md:text-base"
-      />
-      <div className="flex items-center justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>
-          Cancel
-        </Button>
-        <Button size="sm" onClick={save}>
-          Save
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function Property({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-2">
-      <span className="text-xs text-ink-2">{label}</span>
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
-}
-
-const PICKER =
-  "-mx-2 h-8 w-[calc(100%+1rem)] justify-start gap-2 rounded-md px-2 text-sm font-normal pointer-coarse:h-11 before:hidden";
-
-const Properties = observer(function Properties({ issue }: { issue: IssueView }) {
-  const { store } = useWorkspace();
-  const canEdit = useCanEdit();
-  const state = store.workflowStates.get(issue.stateId);
-  const assignee = issue.assigneeId === null ? undefined : store.members.get(issue.assigneeId);
-  const creator = store.members.get(issue.creatorId);
-  const hasLabels = (store.labelIds.get(issue.id)?.size ?? 0) > 0;
-
-  // The pickers of the list and the board (Task 2.5), opened in place.
-  return (
-    <div className="grid gap-1 sm:grid-cols-2 sm:gap-x-8 lg:flex lg:flex-col">
-      <Property label="Status">
-        <StatusPicker issues={[issue]} label={`Status: ${state?.name ?? "unknown"}`} disabled={!canEdit} className={PICKER}>
-          <StatusIcon category={state?.category} />
-          <span className="truncate">{state?.name ?? "Unknown"}</span>
-        </StatusPicker>
-      </Property>
-      <Property label="Priority">
-        <PriorityPicker issues={[issue]} label={`Priority: ${PRIORITY_LABELS[issue.priority]}`} disabled={!canEdit} className={PICKER}>
-          <PriorityIcon priority={issue.priority} />
-          <span className={issue.priority === 0 ? "truncate text-ink-2" : "truncate"}>{PRIORITY_LABELS[issue.priority]}</span>
-        </PriorityPicker>
-      </Property>
-      <Property label="Assignee">
-        <AssigneePicker issues={[issue]} label={`Assignee: ${assignee?.name ?? "unassigned"}`} disabled={!canEdit} align="start" className={PICKER}>
-          <MemberAvatar name={assignee?.name ?? null} image={assignee?.image ?? null} className="size-5" />
-          <span className={assignee ? "truncate" : "truncate text-ink-2"}>{assignee?.name ?? "Unassigned"}</span>
-        </AssigneePicker>
-      </Property>
-      <Property label="Labels">
-        <LabelPicker issues={[issue]} label={hasLabels ? "Labels" : "Add labels"} disabled={!canEdit} className={cn(PICKER, "h-auto min-h-8 flex-wrap py-1")}>
-          {hasLabels ? <IssueLabels issueId={issue.id} max={6} /> : <span className="text-ink-2">Add labels</span>}
-        </LabelPicker>
-      </Property>
-      <dl className="mt-4 flex flex-col gap-2 border-t pt-4 text-xs sm:col-span-2 lg:mt-5">
-        <Meta label="Created by">{creator?.name ?? "Unknown"}</Meta>
-        <Meta label="Created">
-          <TimeAgo ms={issue.createdAt} />
-        </Meta>
-        <Meta label="Updated">
-          <TimeAgo ms={issue.updatedAt} />
-        </Meta>
-      </dl>
-    </div>
-  );
-});
-
-function Meta({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
-      <dt className="text-ink-2">{label}</dt>
-      <dd className="truncate">{children}</dd>
-    </div>
-  );
-}
-
-function TimeAgo({ ms }: { ms: number }) {
-  return (
-    <time dateTime={new Date(ms).toISOString()} title={formatFullDate(ms)}>
-      {formatRelative(ms)}
-    </time>
-  );
 }
 
 /** The issue named by the route: by key, or by id while its key is provisional. */
@@ -208,14 +36,17 @@ function findIssue(issues: ReadonlyMap<string, IssueView>, param: string): Issue
 
 export const IssuePage = observer(function IssuePage() {
   const { key } = useParams({ from: "/w/$slug/issue/$key" });
-  const { workspace, store, client } = useWorkspace();
+  const { workspace, store } = useWorkspace();
   const issue = findIssue(store.issues, key);
+  // Loaded once the store holds a snapshot of the workspace (B-M1): from IndexedDB at once on a return
+  // visit, after the first snapshot on a first one. Until then a missing issue may still be on its way.
+  const loaded = store.lastSyncIds[workspaceObjectName(workspace.id)] !== undefined;
 
   if (issue === undefined) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="h-header shrink-0 border-b" />
-        {client.loadProgress.done && (
+        {loaded && (
           <div className="flex flex-col items-start gap-3 px-4 py-10">
             <p className="text-sm text-ink-2">There is no issue {key}, or you can't see it.</p>
             <Button variant="outline" size="sm" asChild>
@@ -233,65 +64,54 @@ export const IssuePage = observer(function IssuePage() {
 });
 
 /**
- * An issue's breadcrumb header, text column and properties: the issue page, and the Inbox's right pane
- * (`pane`, layout spec §7). On the page the properties panel sits beside the text from 1024px of
- * viewport (§5); in the pane, from 45rem of pane (a container query: 288px of panel and at least 432px
- * of text), so a wide pane is laid out as the page is and a narrow one stacks.
+ * An issue's header bar, text column and properties: the issue page, and the Inbox's right pane (`pane`,
+ * layout spec §7). On the page the properties panel sits beside the text from 1024px of viewport (§5); in
+ * the pane, from 45rem of pane (a container query: 288px of panel and at least 432px of text), so a wide
+ * pane is laid out as the page is. Narrower, the properties move above the activity as a two-column grid:
+ * the panel is rendered in both places and CSS shows one, so each layout keeps its own reading order.
  */
 export const IssueDetail = observer(function IssueDetail({ issue, pane = false }: { issue: IssueView; pane?: boolean }) {
-  const { workspace, store, client } = useWorkspace();
-  const project = store.projects.get(issue.projectId);
+  const { store, client } = useWorkspace();
+  const pending = store.pendingFieldsOf(issue.id);
   const save = (patch: Partial<Pick<Issue, "title" | "description">>) => update(client, issue, patch);
 
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", pane && "@container")}>
-      <header className="flex h-header shrink-0 items-center border-b px-4">
-        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
-          {project && (
-            <span
-              aria-hidden
-              className="mr-1 size-2.5 shrink-0 rounded-[1px]"
-              style={{ background: `var(--label-${projectSwatch(project)})` }}
-            />
-          )}
-          <Link
-            to="/w/$slug/issues"
-            params={{ slug: workspace.slug }}
-            search={project ? { project: project.key } : {}}
-            className="truncate rounded-sm text-ink-2 outline-none transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            {project?.name ?? "Issues"}
-          </Link>
-          <ChevronRight aria-hidden className="size-3.5 shrink-0 text-ink-3" />
-          <span aria-current="page" className={cn("key-ref text-sm", issue.key === null && "unconfirmed")}>
-            {issueKeyLabel(issue, project?.key)}
-          </span>
-        </nav>
-      </header>
+      <IssueHeader issue={issue} />
       <div
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-y-auto",
           pane ? "@[45rem]:flex-row @[45rem]:overflow-hidden" : "lg:flex-row lg:overflow-hidden",
         )}
       >
-        <article className={cn("min-w-0", pane ? "@[45rem]:flex-1 @[45rem]:overflow-y-auto" : "lg:flex-1 lg:overflow-y-auto")}>
-          {/* Centred in the space left of the panel (§5): 768px of text plus the 16px gutters, so the gutters only
-              show when the space is narrower than the column and add no inset when it is wider. */}
-          <div className="mx-auto flex max-w-[calc(var(--spacing-text)+2rem)] flex-col gap-4 px-4 py-8">
-            <TitleEditor title={issue.title} onSave={(title) => save({ title })} />
-            <DescriptionEditor description={issue.description} onSave={(description) => save({ description })} />
-          </div>
-        </article>
+        <AttachmentDropZone issue={issue} className={cn("min-w-0", pane ? "@[45rem]:flex-1 @[45rem]:overflow-y-auto" : "lg:flex-1 lg:overflow-y-auto")}>
+          <article aria-label={issue.title}>
+            {/* Centred in the space left of the panel (§5): 768px of text plus the 16px gutters, so the gutters only
+                show when the space is narrower than the column and add no inset when it is wider. */}
+            <div className="mx-auto flex max-w-[calc(var(--spacing-text)+2rem)] flex-col gap-6 px-4 pt-8 pb-16">
+              <div className="flex flex-col gap-4">
+                <IssueTitle title={issue.title} pending={pending.has("title")} onSave={(title) => save({ title })} />
+                <IssueDescription description={issue.description} pending={pending.has("description")} onSave={(description) => save({ description })} />
+                <IssueAttachments issue={issue} />
+              </div>
+              <aside aria-label="Properties" className={cn("border-y py-5", pane ? "@[45rem]:hidden" : "lg:hidden")}>
+                <PropertiesPanel issue={issue} grid />
+              </aside>
+              {/* Beside the panel, a rule parts the activity from the text; stacked, the properties do. */}
+              <div className={pane ? "@[45rem]:border-t @[45rem]:pt-6" : "lg:border-t lg:pt-6"}>
+                <IssueActivity issue={issue} />
+              </div>
+            </div>
+          </article>
+        </AttachmentDropZone>
         <aside
           aria-label="Properties"
           className={cn(
-            "shrink-0 border-t px-4 py-6",
-            pane
-              ? "@[45rem]:w-panel @[45rem]:overflow-y-auto @[45rem]:border-t-0 @[45rem]:border-l @[45rem]:px-5"
-              : "lg:w-panel lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5",
+            "hidden shrink-0 border-l px-5 py-6",
+            pane ? "@[45rem]:block @[45rem]:w-panel @[45rem]:overflow-y-auto" : "lg:block lg:w-panel lg:overflow-y-auto",
           )}
         >
-          <Properties issue={issue} />
+          <PropertiesPanel issue={issue} />
         </aside>
       </div>
     </div>

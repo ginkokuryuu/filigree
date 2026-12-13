@@ -1,0 +1,324 @@
+// The issue's activity (layout spec §5): field changes, one line each (icon, actor, change, relative time),
+// interleaved by time with comments, which are cards (author, time, a menu to edit or copy a link). All of it
+// comes from the local store (Task 2.1's snapshot rows and the lines the store derives); the page makes no
+// request. The comment box sits at the end. An agent's change or comment names the person and the agent,
+// "Ana Ruiz (via Claude Code)", with the agent badge.
+import { canEditComment, type Activity, type Comment, type Label, type Priority } from "@filigree/domain";
+import type { Actor } from "@filigree/sync";
+import { AlignLeft, CirclePlus, Ellipsis, Link as LinkIcon, Pencil, Tag, Type, UserMinus } from "lucide-react";
+import { observer } from "mobx-react-lite";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { copyText } from "@/components/issues/issue-header";
+import { issueParam } from "@/components/issues/issue-row";
+import { LabelChip, useCanEdit } from "@/components/issues/pickers";
+import { PriorityIcon } from "@/components/issues/priority-icon";
+import { TimeAgo } from "@/components/issues/properties-panel";
+import { StatusIcon } from "@/components/issues/status-icon";
+import { MemberAvatar } from "@/components/member-avatar";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { formatActor, parseActor } from "@/lib/actor";
+import { PRIORITY_LABELS } from "@/lib/display";
+import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
+import { uuidv7 } from "@/sync/sync-client";
+import type { IssueView, WorkspaceStore } from "@/store/workspace-store";
+import { CommentComposer } from "./comment-composer";
+import { Markdown } from "./markdown";
+
+type Entry =
+  | { kind: "created"; at: number; id: string }
+  | { kind: "line"; at: number; id: string; line: Activity }
+  | { kind: "comment"; at: number; id: string; comment: Comment };
+
+const KIND_ORDER: Record<Entry["kind"], number> = { created: 0, line: 1, comment: 2 };
+
+/** The issue's creation, its field changes and its comments, oldest first. */
+function entriesOf(store: WorkspaceStore, issue: IssueView): Entry[] {
+  const entries: Entry[] = [{ kind: "created", at: issue.createdAt, id: issue.id }];
+  for (const line of store.activityOf(issue.id)) entries.push({ kind: "line", at: line.createdAt, id: line.id, line });
+  for (const comment of store.commentsOf(issue.id)) entries.push({ kind: "comment", at: comment.createdAt, id: comment.id, comment });
+  return entries.sort((a, b) => a.at - b.at || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** An activity value: the JSON the server stored, or undefined when it is not JSON. */
+function json(value: string | null): unknown {
+  if (value === null) return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+const ids = (value: string | null): string[] => {
+  const v = json(value);
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+};
+
+const ICON = "size-4 text-ink-2";
+
+/** What a line says after the actor, and its icon. */
+function describe(store: WorkspaceStore, line: Activity): { icon: ReactNode; text: ReactNode } {
+  switch (line.field) {
+    case "stateId": {
+      const state = store.workflowStates.get(String(json(line.toValue)));
+      return {
+        icon: <StatusIcon category={state?.category} />,
+        text: state ? (
+          <>
+            moved to <Value>{state.name}</Value>
+          </>
+        ) : (
+          "changed the status"
+        ),
+      };
+    }
+    case "priority": {
+      const to = json(line.toValue);
+      const priority = (typeof to === "number" && to in PRIORITY_LABELS ? to : 0) as Priority;
+      return {
+        icon: <PriorityIcon priority={priority} />,
+        text:
+          priority === 0 ? (
+            "removed the priority"
+          ) : (
+            <>
+              set the priority to <Value>{PRIORITY_LABELS[priority]}</Value>
+            </>
+          ),
+      };
+    }
+    case "assigneeId": {
+      const to = json(line.toValue);
+      const from = json(line.fromValue);
+      const member = typeof to === "string" ? store.members.get(to) : undefined;
+      if (typeof to === "string") {
+        return {
+          icon: <MemberAvatar name={member?.name ?? "?"} image={member?.image ?? null} className="size-4" />,
+          text: (
+            <>
+              assigned <Value>{member?.name ?? "a former member"}</Value>
+            </>
+          ),
+        };
+      }
+      const previous = typeof from === "string" ? store.members.get(from) : undefined;
+      return {
+        icon: <UserMinus aria-hidden className={ICON} />,
+        text: previous ? (
+          <>
+            unassigned <Value>{previous.name}</Value>
+          </>
+        ) : (
+          "removed the assignee"
+        ),
+      };
+    }
+    case "title": {
+      const from = json(line.fromValue);
+      const to = json(line.toValue);
+      return {
+        icon: <Type aria-hidden className={ICON} />,
+        text:
+          typeof from === "string" && typeof to === "string" ? (
+            <>
+              changed the title from <Value>“{from}”</Value> to <Value>“{to}”</Value>
+            </>
+          ) : (
+            "changed the title"
+          ),
+      };
+    }
+    case "description":
+      // The text is not copied into activity, so there is no diff to show.
+      return { icon: <AlignLeft aria-hidden className={ICON} />, text: "changed the description" };
+    case "labels": {
+      const chips = (labelIds: string[]) =>
+        labelIds.map((id, i) => {
+          const label: Label | undefined = store.labels.get(id);
+          return (
+            <Fragment key={id}>
+              {i > 0 && " "}
+              {label ? <LabelChip label={label} className="max-w-40 align-middle" /> : <span>a removed label</span>}
+            </Fragment>
+          );
+        });
+      const added = ids(line.toValue);
+      const removed = ids(line.fromValue);
+      return {
+        icon: <Tag aria-hidden className={ICON} />,
+        text: (
+          <>
+            {added.length > 0 && <>added {chips(added)}</>}
+            {added.length > 0 && removed.length > 0 && ", "}
+            {removed.length > 0 && <>removed {chips(removed)}</>}
+            {added.length === 0 && removed.length === 0 && "changed the labels"}
+          </>
+        ),
+      };
+    }
+  }
+}
+
+/** A changed value inside a line: ink on the line's ink-2. */
+function Value({ children }: { children: ReactNode }) {
+  return <span className="font-semibold text-ink">{children}</span>;
+}
+
+/** An actor's name, with the agent badge when an agent acted for them. */
+const ActorName = observer(function ActorName({ actor }: { actor: Actor }) {
+  const { store } = useWorkspace();
+  return (
+    <>
+      <span className="font-semibold text-ink">{formatActor(actor, store.members)}</span>
+      {actor.via !== null && <span className="agent-badge ml-1.5 align-[1px]">Agent</span>}
+    </>
+  );
+});
+
+function Line({ icon, actor, children, at }: { icon: ReactNode; actor: Actor | null; children: ReactNode; at: number }) {
+  return (
+    <li className="flex items-start gap-3 py-1.5 text-sm text-ink-2">
+      <span className="flex h-5 w-5 shrink-0 items-center justify-center">{icon}</span>
+      <p className="min-w-0 leading-5">
+        {actor ? <ActorName actor={actor} /> : <span className="font-semibold text-ink">Someone</span>} {children}{" "}
+        <span aria-hidden>·</span> <TimeAgo ms={at} />
+      </p>
+    </li>
+  );
+}
+
+const ActivityLine = observer(function ActivityLine({ line }: { line: Activity }) {
+  const { store } = useWorkspace();
+  const { icon, text } = describe(store, line);
+  return (
+    <Line icon={icon} actor={parseActor(line.actor)} at={line.createdAt}>
+      {text}
+    </Line>
+  );
+});
+
+/** Sends one transaction; a refusal (an oversized or invalid one) becomes a toast. True when sent. */
+function send(client: WorkspaceRuntime["client"], ops: Parameters<WorkspaceRuntime["client"]["mutate"]>[0]): boolean {
+  try {
+    client.mutate(ops);
+    return true;
+  } catch (e) {
+    toast.error(`The comment couldn't be sent: ${e instanceof Error ? e.message : String(e)}`);
+    return false;
+  }
+}
+
+/** A link to the comment: the issue's page with the comment's anchor. */
+function commentLink(slug: string, issue: IssueView, commentId: string): string {
+  return `${window.location.origin}/w/${slug}/issue/${encodeURIComponent(issueParam(issue))}#comment-${commentId}`;
+}
+
+const CommentCard = observer(function CommentCard({ comment, issue }: { comment: Comment; issue: IssueView }) {
+  const { store, client, user, workspace } = useWorkspace();
+  const [editing, setEditing] = useState(false);
+  const author = store.members.get(comment.authorId);
+  const me = store.members.get(user.id);
+  const mayEdit = me !== undefined && canEditComment(me, comment);
+  const edited = comment.updatedAt > comment.createdAt;
+
+  return (
+    <li id={`comment-${comment.id}`} className="my-2 scroll-mt-4 rounded-md border bg-field" aria-label={`Comment by ${author?.name ?? "a former member"}`}>
+      <div className="flex min-h-10 items-center gap-2 py-1.5 pr-1.5 pl-3 text-sm">
+        <MemberAvatar name={author?.name ?? "?"} image={author?.image ?? null} className="size-5" />
+        <p className="min-w-0 leading-5">
+          <ActorName actor={{ userId: comment.authorId, via: comment.via }} />{" "}
+          <span className="text-ink-2">
+            <span aria-hidden>·</span> <TimeAgo ms={comment.createdAt} />
+            {edited && " · edited"}
+          </span>
+        </p>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-xs" aria-label="Comment actions" className="ml-auto">
+              <Ellipsis />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-44">
+            {mayEdit && (
+              <DropdownMenuItem onSelect={() => setEditing(true)}>
+                <Pencil />
+                Edit
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={() => void copyText(commentLink(workspace.slug, issue, comment.id), "Link")}>
+              <LinkIcon />
+              Copy link
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      <div className="px-3 pb-3">
+        {editing ? (
+          <CommentComposer
+            issue={issue}
+            initial={comment.body}
+            label="Edit comment"
+            submitLabel="Save"
+            autoFocus
+            onCancel={() => setEditing(false)}
+            onSubmit={(body) => {
+              if (body !== comment.body && !send(client, [{ kind: "comment.update", commentId: comment.id, body }])) return false;
+              setEditing(false);
+              return true;
+            }}
+          />
+        ) : (
+          <Markdown source={comment.body} members={store.members} />
+        )}
+      </div>
+    </li>
+  );
+});
+
+export const IssueActivity = observer(function IssueActivity({ issue }: { issue: IssueView }) {
+  const { store, client } = useWorkspace();
+  const canEdit = useCanEdit();
+  const entries = entriesOf(store, issue);
+
+  // A copied comment link: once the comments are on the page, bring the comment into view.
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (hash.startsWith("#comment-")) document.getElementById(hash.slice(1))?.scrollIntoView({ block: "center" });
+  }, []);
+
+  return (
+    <section aria-labelledby="activity-heading" className="flex flex-col gap-3">
+      <h2 id="activity-heading" className="caps">
+        Activity
+      </h2>
+      <ol className="flex flex-col">
+        {entries.map((e) => {
+          switch (e.kind) {
+            case "created":
+              return (
+                <Line key="created" icon={<CirclePlus aria-hidden className={ICON} />} actor={{ userId: issue.creatorId, via: null }} at={e.at}>
+                  created the issue
+                </Line>
+              );
+            case "line":
+              return <ActivityLine key={`line-${e.id}`} line={e.line} />;
+            case "comment":
+              return <CommentCard key={`comment-${e.id}`} comment={e.comment} issue={issue} />;
+          }
+        })}
+      </ol>
+      {canEdit ? (
+        <CommentComposer
+          issue={issue}
+          label="Comment"
+          submitLabel="Comment"
+          onSubmit={(body) => send(client, [{ kind: "comment.create", commentId: uuidv7(), issueId: issue.id, body }])}
+        />
+      ) : (
+        <p className="text-sm text-ink-2">Viewers can read the comments but not add one.</p>
+      )}
+    </section>
+  );
+});

@@ -453,6 +453,20 @@
     max-width: 100%;
     border-radius: var(--radius-md);
   }
+  /* A mention (`@[Name](userId)`): the name in semibold ink. Not a link, so never water. */
+  & .mention {
+    font-weight: 600;
+  }
+  /* GitHub-flavoured task lists: the item's box in place of its marker. */
+  & li:has(> input[type="checkbox"]) {
+    list-style: none;
+    margin-left: -1.375em;
+  }
+  & li > input[type="checkbox"] {
+    margin-right: 0.5em;
+    vertical-align: -1px;
+    accent-color: var(--ink);
+  }
 }
 
 @layer base {
