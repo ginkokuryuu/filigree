@@ -296,7 +296,9 @@ export const IssuePage = observer(function IssuePage() {
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         <article className="min-w-0 lg:flex-1 lg:overflow-y-auto">
-          <div className="flex max-w-text flex-col gap-4 px-4 py-8">
+          {/* Centred in the space left of the panel (§5): 768px of text plus the 16px gutters, so the gutters only
+              show when the space is narrower than the column and add no inset when it is wider. */}
+          <div className="mx-auto flex max-w-[calc(var(--spacing-text)+2rem)] flex-col gap-4 px-4 py-8">
             <TitleEditor title={issue.title} onSave={(title) => save({ title })} />
             <DescriptionEditor description={issue.description} onSave={(description) => save({ description })} />
           </div>
