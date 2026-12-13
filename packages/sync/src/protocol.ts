@@ -1,6 +1,6 @@
 import { issueDescription, issueTitle } from "@filigree/domain";
 import { z } from "zod";
-import { TX_MAX_BYTES } from "./constants";
+import { PROTOCOL_VERSION, TX_MAX_BYTES } from "./constants";
 import { OP_SCOPE, type ObjectName } from "./objects";
 
 const id = z.string().min(1);
@@ -96,7 +96,8 @@ export const change = z.object({
 export type Change = z.infer<typeof change>;
 
 export const clientMessage = z.discriminatedUnion("t", [
-  z.object({ t: z.literal("hello"), object: id, lastSyncId: syncId }),
+  // `v`: the client's protocol version; any other value is refused (see `isOutdatedHello`).
+  z.object({ t: z.literal("hello"), v: z.literal(PROTOCOL_VERSION), object: id, lastSyncId: syncId }),
   z.object({ t: z.literal("pull"), after: syncId }),
   z.object({ t: z.literal("tx"), tx: transaction }),
 ]);
@@ -165,4 +166,23 @@ export function parseClientMessage(raw: string): ClientMessage {
 
 export function parseServerMessage(raw: string): ServerMessage {
   return serverMessage.parse(JSON.parse(raw));
+}
+
+/** Longest frame `isOutdatedHello` looks at: a hello is about 100 bytes, so it never re-parses a big frame. */
+const HELLO_MAX_CHARS = 4096;
+
+/**
+ * Whether a frame that failed `parseClientMessage` is a `hello` from another protocol version (its `v`
+ * missing or not `PROTOCOL_VERSION`), judged before its other fields, which that version may shape
+ * differently. The object closes such a socket with `CLOSE_UPDATE_REQUIRED` instead of 1007.
+ */
+export function isOutdatedHello(raw: string): boolean {
+  if (raw.length > HELLO_MAX_CHARS) return false;
+  try {
+    const msg: unknown = JSON.parse(raw);
+    if (typeof msg !== "object" || msg === null || (msg as { t?: unknown }).t !== "hello") return false;
+    return (msg as { v?: unknown }).v !== PROTOCOL_VERSION;
+  } catch {
+    return false;
+  }
 }

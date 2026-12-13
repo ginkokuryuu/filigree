@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 import {
   OP_SCOPE,
+  PROTOCOL_VERSION,
   ROWS_WRITTEN_BUDGET,
   TX_MAX_BYTES,
+  isOutdatedHello,
   parseClientMessage,
   parseServerMessage,
   projectObjectName,
@@ -48,7 +50,7 @@ const change: Change = {
 
 describe("client messages", () => {
   const messages: ClientMessage[] = [
-    { t: "hello", object: "w1", lastSyncId: 0 },
+    { t: "hello", v: PROTOCOL_VERSION, object: "w1", lastSyncId: 0 },
     { t: "pull", after: 12 },
     { t: "tx", tx: tx() },
     {
@@ -93,6 +95,17 @@ describe("client messages", () => {
       const t = tx({ ops: [{ kind: "issue.update", issueId: "i1", patch }] });
       expect(() => roundTrip(parseClientMessage, { t: "tx", tx: t })).toThrow(ZodError);
     }
+  });
+  it("a hello needs the current protocol version, and an outdated one is told apart", () => {
+    const hello = { t: "hello", object: "w1", lastSyncId: 0 };
+    for (const v of [undefined, PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, String(PROTOCOL_VERSION)]) {
+      const raw = JSON.stringify({ ...hello, v });
+      expect(() => parseClientMessage(raw)).toThrow(ZodError);
+      expect(isOutdatedHello(raw)).toBe(true);
+    }
+    expect(isOutdatedHello(JSON.stringify({ ...hello, v: PROTOCOL_VERSION }))).toBe(false);
+    expect(isOutdatedHello(JSON.stringify({ t: "pull", after: 1 }))).toBe(false);
+    expect(isOutdatedHello("not json")).toBe(false);
   });
   it("rejects an unknown t", () => {
     expect(() => parseClientMessage(JSON.stringify({ t: "nope" }))).toThrow(ZodError);

@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { workspaceObjectName } from "@filigree/sync";
+import { PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
 import { describe, expect, it } from "vitest";
 import { app } from "../src/app";
 import type { Env } from "../src/env";
@@ -314,7 +314,7 @@ describe("dev endpoints", () => {
     const cookie = await addMember(ws.workspaceId, member);
 
     const sock = await openSocket(ws.workspaceId, cookie);
-    sock.send({ t: "hello", object: workspaceObjectName(ws.workspaceId), lastSyncId: 0 });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: workspaceObjectName(ws.workspaceId), lastSyncId: 0 });
     expect(await sock.next((m) => m.t === "visibility")).toEqual({ t: "visibility", projectIds: [ws.projectId] });
     await sock.next((m) => m.t === "caught-up");
 

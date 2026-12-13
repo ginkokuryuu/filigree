@@ -5,6 +5,9 @@ import {
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
   LIVENESS_TIMEOUT_MS,
+  CLOSE_UPDATE_REQUIRED,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
   type Change,
   type ClientMessage,
   type EntityName,
@@ -127,6 +130,8 @@ type Reply = SnapshotPage | number | Promise<SnapshotPage | number>;
 
 class FakeServer {
   readonly requests: (Query & { path: string })[] = [];
+  /** The protocol header of each request, in order. */
+  readonly protocols: (string | null)[] = [];
   constructor(private readonly handler: (q: Query) => Reply) {}
 
   readonly fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -134,6 +139,7 @@ class FakeServer {
     const projects = url.searchParams.get("projects");
     const q: Query = { cursor: url.searchParams.get("cursor"), projects: projects === null ? null : projects.split(",") };
     this.requests.push({ ...q, path: url.pathname });
+    this.protocols.push(new Headers(init?.headers).get(PROTOCOL_HEADER));
     const aborted = new Promise<never>((_, reject) =>
       init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
     );
@@ -204,6 +210,7 @@ function newClient(store: WorkspaceStore, server: FakeServer = new FakeServer(()
   const onReject = vi.fn();
   const onSignedOut = vi.fn();
   const onRemoved = vi.fn();
+  const onUpdateRequired = vi.fn();
   const client = new SyncClient({
     workspaceId: W,
     object: W,
@@ -217,11 +224,12 @@ function newClient(store: WorkspaceStore, server: FakeServer = new FakeServer(()
     onReject,
     onSignedOut,
     onRemoved,
+    onUpdateRequired,
     ...extra,
   });
   cleanup.push(() => client.stop());
   const socket = (): FakeSocket => sockets[sockets.length - 1]!;
-  return { client, server, sockets, socket, onReject, onSignedOut, onRemoved };
+  return { client, server, sockets, socket, onReject, onSignedOut, onRemoved, onUpdateRequired };
 }
 
 /**
@@ -294,7 +302,7 @@ describe("sync client", () => {
     expect(client.status).toBe("connecting");
 
     socket().open();
-    expect(socket().messages()).toEqual([{ t: "hello", object: W, lastSyncId: 10 }]);
+    expect(socket().messages()).toEqual([{ t: "hello", v: PROTOCOL_VERSION, object: W, lastSyncId: 10 }]);
     expect(client.status).toBe("syncing");
     socket().receive({ t: "visibility", projectIds: ["p1", "p2"] });
     socket().receive({ t: "changes", changes: [], more: false, upTo: 10 });
@@ -357,7 +365,7 @@ describe("sync client", () => {
     expect(second.store.projects.has("p2")).toBe(false);
     expect(second.store.issues.has("i-p2")).toBe(false);
     b.socket().open();
-    expect(b.socket().messages()).toEqual([{ t: "hello", object: W, lastSyncId: 14 }]);
+    expect(b.socket().messages()).toEqual([{ t: "hello", v: PROTOCOL_VERSION, object: W, lastSyncId: 14 }]);
   });
 
   it("unacked tx is resent after reconnect", async () => {
@@ -380,7 +388,7 @@ describe("sync client", () => {
     socket().receive({ t: "caught-up", syncId: 10 });
     await flush();
     expect(socket().messages()).toEqual([
-      { t: "hello", object: W, lastSyncId: 10 },
+      { t: "hello", v: PROTOCOL_VERSION, object: W, lastSyncId: 10 },
       { t: "tx", tx: { id: txId, projectId: "p1", ops: [updateOp("i-p1", "Mine")] } },
     ]);
   });
@@ -476,7 +484,7 @@ describe("sync client", () => {
     expect(sockets).toHaveLength(2);
     await goLive(socket(), 20, ["p1"]);
     expect(socket().messages()).toEqual([
-      { t: "hello", object: W, lastSyncId: 20 },
+      { t: "hello", v: PROTOCOL_VERSION, object: W, lastSyncId: 20 },
       { t: "tx", tx: { id: txId, projectId: "p1", ops: [updateOp("i-p1", "Kept")] } },
     ]);
   });
@@ -541,7 +549,7 @@ describe("sync client", () => {
       changes: [change({ syncId: 11, data: { title: "A" } }), change({ syncId: 12, data: { title: "B" } })],
       more: true,
     });
-    expect(socket().messages()).toEqual([{ t: "hello", object: W, lastSyncId: 10 }]);
+    expect(socket().messages()).toEqual([{ t: "hello", v: PROTOCOL_VERSION, object: W, lastSyncId: 10 }]);
     expect(store.lastSyncIds).toEqual({ [W]: 12 });
 
     socket().receive({ t: "changes", changes: [change({ syncId: 13, data: { title: "C" } })], more: true, upTo: 260 });
@@ -567,7 +575,7 @@ describe("sync client", () => {
     expect(store.lastSyncIds).toEqual({ [W]: 15 });
     expect(store.issues.get("i-p1")?.title).toBe("Twelve");
     expect(store.issues.get("i-p2")?.title).toBe("Fifteen");
-    expect(socket().messages()).toEqual([{ t: "hello", object: W, lastSyncId: 10 }]);
+    expect(socket().messages()).toEqual([{ t: "hello", v: PROTOCOL_VERSION, object: W, lastSyncId: 10 }]);
   });
 
   it("ack confirms and drops the tx from the outbox", async () => {
@@ -1308,5 +1316,97 @@ describe("a socket refused before it opened", () => {
     expect(sockets).toHaveLength(4);
     expect(onSignedOut).not.toHaveBeenCalled();
     expect(onRemoved).not.toHaveBeenCalled();
+  });
+});
+
+describe("after a deploy changed the protocol", () => {
+  /** A change of an entity this bundle does not know, as a newer server would send it. */
+  const labelChange = { ...change({ syncId: 11, data: { name: "bug" } }), entity: "label", entityId: "l1", projectId: null };
+
+  it("snapshot requests carry the protocol version", async () => {
+    const { store } = await newStore();
+    const { client, server } = newClient(store, pagedServer([fullSnapshot()]));
+    await client.start();
+    expect(server.protocols).toEqual([String(PROTOCOL_VERSION)]);
+  });
+
+  it("CLOSE_UPDATE_REQUIRED stops and asks for a reload, keeping unsent edits", async () => {
+    const { store, persistence } = await loadedStore();
+    const { client, sockets, socket, onSignedOut, onRemoved, onUpdateRequired } = newClient(store);
+    await client.start();
+    await goLive(socket(), 10);
+    const txId = client.mutate([updateOp("i-p1", "Typed before the deploy")]);
+
+    socket().serverClose(CLOSE_UPDATE_REQUIRED);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onUpdateRequired).toHaveBeenCalledOnce();
+    expect(onSignedOut).not.toHaveBeenCalled();
+    expect(onRemoved).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(1);
+    expect(client.status).toBe("offline");
+    // The edit stays, and so does its outbox entry: it is resent after the reload.
+    expect(store.pendingTransactions().map((t) => t.id)).toEqual([txId]);
+    await settle(persistence);
+    expect((await outboxInDb()).map((t) => t.id)).toEqual([txId]);
+  });
+
+  it("a 426 from the snapshot route asks for a reload, with no retry", async () => {
+    const { store } = await newStore();
+    const { client, server, sockets, onUpdateRequired } = newClient(store, new FakeServer(() => 426));
+    await client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onUpdateRequired).toHaveBeenCalledOnce();
+    expect(server.requests).toHaveLength(1);
+    expect(sockets).toHaveLength(0);
+    expect(client.status).toBe("offline");
+  });
+
+  it("a 426 on a backfill page asks for a reload", async () => {
+    const { store } = await loadedStore();
+    const { client, server, socket, onUpdateRequired } = newClient(store, new FakeServer(() => 426));
+    await client.start();
+    await goLive(socket(), 10);
+
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onUpdateRequired).toHaveBeenCalledOnce();
+    expect(server.requests).toHaveLength(1);
+    expect(client.status).toBe("offline");
+  });
+
+  it("an unparseable server message asks for a reload, and the cursor stays", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { store } = await loadedStore();
+    const { client, sockets, socket, onUpdateRequired } = newClient(store);
+    await client.start();
+    await goLive(socket(), 10);
+
+    socket().receive(JSON.stringify({ t: "changes", changes: [labelChange], more: false }));
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onUpdateRequired).toHaveBeenCalledOnce();
+    expect(store.lastSyncIds[W]).toBe(10);
+    expect(sockets).toHaveLength(1);
+    expect(client.status).toBe("offline");
+    expect(errors).toHaveBeenCalledWith("filigree: unreadable sync message", expect.anything());
+  });
+
+  it("an unparseable snapshot page asks for a reload, with no retry", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { store } = await newStore();
+    const newer = { ...fullSnapshot(), entities: [{ entity: "label", rows: [{ id: "l1" }] }] } as unknown as SnapshotPage;
+    const { client, server, sockets, onUpdateRequired } = newClient(store, new FakeServer(() => newer));
+    await client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onUpdateRequired).toHaveBeenCalledOnce();
+    expect(server.requests).toHaveLength(1);
+    expect(sockets).toHaveLength(0);
+    expect(store.lastSyncIds[W]).toBeUndefined();
+    expect(errors).toHaveBeenCalledWith("filigree: unreadable snapshot page", expect.anything());
   });
 });

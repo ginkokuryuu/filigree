@@ -24,3 +24,21 @@ export const KEEPALIVE_MS = 60_000;
  * this deadline the status would stay `live` while edits buffer.
  */
 export const LIVENESS_TIMEOUT_MS = 10_000;
+
+/**
+ * The sync protocol's version. `hello` carries it as `v`, and snapshot requests send it in
+ * `PROTOCOL_HEADER`. Bump it whenever a change would break a client still running the previous bundle
+ * (a new entity, op kind or message field it would fail to parse): that client is then told to reload
+ * instead of reconnecting forever. A bump needs no migration: the outbox survives the reload.
+ */
+export const PROTOCOL_VERSION = 1;
+/** The snapshot request header carrying `PROTOCOL_VERSION`; a missing or other value is answered 426. */
+export const PROTOCOL_HEADER = "x-filigree-protocol";
+
+/**
+ * WebSocket close codes the object sends (Task 1.7): 1007 a frame that fails `parseClientMessage`; 4401
+ * the session expired; 4403 not a member of the object; `CLOSE_UPDATE_REQUIRED` a `hello` whose `v` is
+ * missing or not `PROTOCOL_VERSION` (4426, after HTTP 426 Upgrade Required). The client reconnects after
+ * any other code.
+ */
+export const CLOSE_UPDATE_REQUIRED = 4426;

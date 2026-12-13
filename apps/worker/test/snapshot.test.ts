@@ -2,6 +2,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   CHANGES_MAX_BYTES,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
   SNAPSHOT_PAGE_SIZE,
   snapshotPage,
   type EntityName,
@@ -27,11 +29,13 @@ async function setup(): Promise<Ws> {
 
 type Query = { cursor?: string; projects?: readonly string[] };
 
+/** `headers` go over the defaults: the cookie, and the current protocol version (a stale client is answered 426). */
 function getSnapshot(workspaceId: string, cookie: string | null, q: Query = {}, headers: Record<string, string> = {}) {
   const url = new URL(`${ORIGIN}/api/w/${workspaceId}/snapshot`);
   if (q.cursor !== undefined) url.searchParams.set("cursor", q.cursor);
   if (q.projects !== undefined) url.searchParams.set("projects", q.projects.join(","));
-  return exports.default.fetch(new Request(url, { headers: { ...(cookie === null ? {} : { cookie }), ...headers } }));
+  const base: Record<string, string> = { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION), ...(cookie === null ? {} : { cookie }) };
+  return exports.default.fetch(new Request(url, { headers: { ...base, ...headers } }));
 }
 
 /** Every page of the snapshot, through the Worker, each checked against the `snapshotPage` schema. */
@@ -121,6 +125,19 @@ describe("snapshot", () => {
     const res2 = await getSnapshot(ws.workspaceId, (await signIn(stale)).cookie);
     expect(res2.status).toBe(403);
     expect(await res2.json()).toEqual({ error: "forbidden" });
+  });
+
+  it("a snapshot request without the current protocol version → 426", async () => {
+    const ws = await setup();
+    const missing = await exports.default.fetch(
+      new Request(`${ORIGIN}/api/w/${ws.workspaceId}/snapshot`, { headers: { cookie: ws.ownerCookie } }),
+    );
+    expect(missing.status).toBe(426);
+    expect(await missing.json()).toEqual({ error: "update_required" });
+    for (const v of [String(PROTOCOL_VERSION - 1), String(PROTOCOL_VERSION + 1), "one"]) {
+      expect((await getSnapshot(ws.workspaceId, ws.ownerCookie, {}, { [PROTOCOL_HEADER]: v })).status).toBe(426);
+    }
+    expect((await getSnapshot(ws.workspaceId, ws.ownerCookie)).status).toBe(200);
   });
 
   it("a malformed cursor → 400", async () => {

@@ -7,7 +7,10 @@ vi.hoisted(() => {
   const { window } = (globalThis as unknown as { jsdom: { window: Window } }).jsdom;
   Object.defineProperty(globalThis, "localStorage", { value: window.localStorage, configurable: true, writable: true });
 });
+// Toasts are recorded, not rendered.
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
+import { toast } from "sonner";
 import { databaseName, openPersistence } from "@/store/persist";
 import type { WebSocketLike } from "@/sync/sync-client";
 import { CACHE_KEY, me, meConfirmed, restoreSession, setMe, type Me } from "./session";
@@ -73,9 +76,9 @@ function stubFetch(meAnswer: Me | number | Promise<Response>) {
 /**
  * The sync client's network, recorded: every socket it opens and every snapshot request it makes. The
  * snapshot never answers unless `snapshot` is given (most tests only ask whether the client started);
- * with it, every snapshot request gets that page.
+ * with it, every snapshot request gets that page (or that HTTP status).
  */
-function network(opts: { snapshot?: object } = {}) {
+function network(opts: { snapshot?: object | number } = {}) {
   const sockets: { url: string; sent: string[]; ws: WebSocketLike }[] = [];
   const snapshotRequests: string[] = [];
   const deps: RuntimeDeps = {
@@ -95,6 +98,7 @@ function network(opts: { snapshot?: object } = {}) {
     fetch: (input) => {
       snapshotRequests.push(String(input));
       if (opts.snapshot === undefined) return new Promise<Response>(() => undefined);
+      if (typeof opts.snapshot === "number") return Promise.resolve(new Response(null, { status: opts.snapshot }));
       return Promise.resolve(new Response(JSON.stringify(opts.snapshot), { status: 200 }));
     },
   };
@@ -406,5 +410,21 @@ describe("a sync socket refused before it opened", () => {
     expect(net.sockets).toHaveLength(2);
     expect(onSignedOut).not.toHaveBeenCalled();
     expect(onRemoved).not.toHaveBeenCalled();
+  });
+});
+
+describe("a server on a newer protocol", () => {
+  it("stops sync and shows a toast that stays until the user reloads", async () => {
+    setMe(meOf("x"));
+    const net = network({ snapshot: 426 });
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, net.deps);
+    await flush();
+
+    expect(runtime.client.status).toBe("offline");
+    expect(net.snapshotRequests).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith(
+      "Filigree was updated. Reload to continue.",
+      expect.objectContaining({ duration: Infinity, dismissible: false, action: expect.objectContaining({ label: "Reload" }) }),
+    );
   });
 });

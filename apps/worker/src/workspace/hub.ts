@@ -7,8 +7,10 @@ import {
   CATCHUP_BATCH,
   CATCHUP_MAX,
   CHANGES_MAX_BYTES,
+  CLOSE_UPDATE_REQUIRED,
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
+  isOutdatedHello,
   parseClientMessage,
   workspaceObjectName,
   type Actor,
@@ -37,6 +39,7 @@ export type SocketAttachment = {
 export const ACTOR_HEADER = "x-filigree-actor";
 export type ActorHeader = { userId: string; sessionExpiresAt: number };
 
+/** The close codes (the full list is next to `CLOSE_UPDATE_REQUIRED`, 4426, in @filigree/sync's constants.ts). */
 export const CLOSE_INVALID_FRAME = 1007;
 export const CLOSE_SESSION_EXPIRED = 4401;
 export const CLOSE_NOT_A_MEMBER = 4403;
@@ -104,13 +107,19 @@ export class Hub {
 
   /** `start`: the object isolate's cold/warm flag for this invocation, for its route mark (tail/trace.ts). */
   message(ws: WebSocket, raw: string | ArrayBuffer, start: Start): void {
-    // A socket the server already closed (4401, 4403, 1007) gets nothing more done for it.
+    // A socket the server already closed (4401, 4403, 4426, 1007) gets nothing more done for it.
     if (ws.readyState !== WebSocket.OPEN) return;
     let msg: ClientMessage;
     try {
       if (typeof raw !== "string") throw new Error("binary frame");
       msg = parseClientMessage(raw);
     } catch {
+      // A client on another protocol version is told to reload, not that its frame is broken.
+      if (typeof raw === "string" && isOutdatedHello(raw)) {
+        markRoute(this.traceEnv, "ws hello", start);
+        close(ws, CLOSE_UPDATE_REQUIRED, "update required");
+        return;
+      }
       markRoute(this.traceEnv, "ws invalid", start);
       close(ws, CLOSE_INVALID_FRAME, "invalid frame");
       return;

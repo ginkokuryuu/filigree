@@ -98,6 +98,19 @@ export function startSession(): Promise<void> {
 }
 
 /**
+ * The server runs a newer protocol and sync has stopped: a toast that stays until the user reloads.
+ * Unsent edits are kept in the outbox and resent after the reload.
+ */
+function showUpdateRequired(): void {
+  toast("Filigree was updated. Reload to continue.", {
+    id: "update-required",
+    duration: Infinity,
+    dismissible: false,
+    action: { label: "Reload", onClick: () => window.location.reload() },
+  });
+}
+
+/**
  * The sync client's access check after a refused upgrade (`GET /api/me`): 401, or another user now signed
  * in on this browser, is `signed-out`; signed in without the workspace is `removed`; a failed request or
  * any other status is `unknown`, so the client keeps its backoff. Changes no session state: the
@@ -128,6 +141,7 @@ async function open(
     onSignedOut: handlers.onSignedOut,
     onRemoved: () => handlers.onRemoved(workspace),
     checkAccess: () => checkAccess(user.id, workspace.id),
+    onUpdateRequired: showUpdateRequired,
     ...(deps.socketFactory ? { socketFactory: deps.socketFactory } : {}),
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });

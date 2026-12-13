@@ -6,6 +6,7 @@ import {
   CHANGES_MAX_BYTES,
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
+  PROTOCOL_VERSION,
   TX_MAX_BYTES,
   transaction,
   workspaceObjectName,
@@ -138,7 +139,7 @@ type CatchUp = {
 
 /** hello, then pull after every message that carries `upTo` and `more: true`, until `caught-up`. */
 async function catchUp(sock: TestSocket, object: string, lastSyncId: number): Promise<CatchUp> {
-  sock.send({ t: "hello", object, lastSyncId });
+  sock.send({ t: "hello", v: PROTOCOL_VERSION, object, lastSyncId });
   const messages: ServerMessage[] = [];
   let pulls = 0;
   for (;;) {
@@ -280,7 +281,7 @@ describe("hub", () => {
     await createIssues(ws, ws.projectId, CATCHUP_BATCH + 1);
 
     const sock = await openSocket(ws.workspaceId, ws.ownerCookie);
-    sock.send({ t: "hello", object: ws.object, lastSyncId: from });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: from });
     expect((await sock.next()).t).toBe("visibility");
     const first = await sock.next();
     expect(first).toMatchObject({ t: "changes", more: true, upTo: from + CATCHUP_BATCH });
@@ -305,7 +306,7 @@ describe("hub", () => {
     const end = await current(ws);
 
     const sock = await openSocket(ws.workspaceId, cookie);
-    sock.send({ t: "hello", object: ws.object, lastSyncId: from });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: from });
     expect((await sock.next()).t).toBe("visibility");
     expect(await sock.next()).toEqual({ t: "changes", changes: [], more: true, upTo: from + CATCHUP_BATCH });
 
@@ -324,7 +325,7 @@ describe("hub", () => {
     const a = await connected(ws, ws.ownerCookie);
 
     const bs = await openSocket(ws.workspaceId, cookie);
-    bs.send({ t: "hello", object: ws.object, lastSyncId: 0 });
+    bs.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: 0 });
     expect((await bs.next()).t).toBe("visibility");
     const firstBatch = await bs.next();
     expect(firstBatch).toMatchObject({ t: "changes", more: true, upTo: CATCHUP_BATCH });
@@ -409,7 +410,7 @@ describe("hub", () => {
     await addPrivateProject(ws, "OTHER");
 
     const sock = await openSocket(ws.workspaceId, cookie);
-    sock.send({ t: "hello", object: ws.object, lastSyncId: 0 });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: 0 });
     expect(await sock.next()).toEqual({ t: "visibility", projectIds: [ws.projectId, mine].sort() });
     expect((await sock.next()).t).toBe("changes");
   });
@@ -468,14 +469,14 @@ describe("hub", () => {
       state.storage.sql.exec("UPDATE meta SET value = '10' WHERE key = 'pruned_floor'");
     });
     const sock = await openSocket(ws.workspaceId, ws.ownerCookie);
-    sock.send({ t: "hello", object: ws.object, lastSyncId: 5 });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: 5 });
     expect(await sock.next()).toEqual({ t: "resnapshot" });
   });
 
   it("hello ahead of current gets resnapshot", async () => {
     const ws = await setup();
     const sock = await openSocket(ws.workspaceId, ws.ownerCookie);
-    sock.send({ t: "hello", object: ws.object, lastSyncId: (await current(ws)) + 1 });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: (await current(ws)) + 1 });
     expect(await sock.next()).toEqual({ t: "resnapshot" });
   });
 
@@ -488,7 +489,7 @@ describe("hub", () => {
       );
     });
     const sock = await openSocket(ws.workspaceId, ws.ownerCookie);
-    sock.send({ t: "hello", object: ws.object, lastSyncId: 1 });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: 1 });
     expect(await sock.next()).toEqual({ t: "resnapshot" });
   });
 
@@ -508,7 +509,7 @@ describe("hub", () => {
     const sock = await openSocket(ws.workspaceId, ws.ownerCookie);
     sock.send({ t: "pull", after: 0 });
     // Messages are answered in order: had the pull been answered, its reply would come first.
-    sock.send({ t: "hello", object: ws.object, lastSyncId: await current(ws) });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: await current(ws) });
     expect((await sock.next()).t).toBe("visibility");
   });
 
@@ -518,18 +519,18 @@ describe("hub", () => {
     const end = await current(ws);
 
     // A first hello answered with resnapshot.
-    sock.send({ t: "hello", object: workspaceObjectName(crypto.randomUUID()), lastSyncId: end });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: workspaceObjectName(crypto.randomUUID()), lastSyncId: end });
     expect(await sock.next()).toEqual({ t: "resnapshot" });
     sock.send({ t: "pull", after: end });
-    sock.send({ t: "hello", object: ws.object, lastSyncId: end });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: end });
     expect((await sock.next()).t).toBe("visibility");
     expect((await sock.next((m) => m.t === "caught-up")).t).toBe("caught-up");
 
     // A hello after an accepted one, answered with resnapshot, also stops pulls.
-    sock.send({ t: "hello", object: ws.object, lastSyncId: end + 1 });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: end + 1 });
     expect(await sock.next()).toEqual({ t: "resnapshot" });
     sock.send({ t: "pull", after: end });
-    sock.send({ t: "hello", object: ws.object, lastSyncId: end });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: end });
     expect((await sock.next()).t).toBe("visibility");
   });
 
@@ -667,7 +668,7 @@ describe("hub", () => {
   it("hello for another object gets resnapshot", async () => {
     const ws = await setup();
     const sock = await openSocket(ws.workspaceId, ws.ownerCookie);
-    sock.send({ t: "hello", object: workspaceObjectName(crypto.randomUUID()), lastSyncId: await current(ws) });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: workspaceObjectName(crypto.randomUUID()), lastSyncId: await current(ws) });
     expect(await sock.next()).toEqual({ t: "resnapshot" });
   });
 
@@ -765,10 +766,27 @@ describe("hub", () => {
     for (let i = 0; i < 3; i++) await createIssues(ws, secret, 1, { description: "é".repeat(75_000) });
 
     const sock = await openSocket(ws.workspaceId, cookie);
-    sock.send({ t: "hello", object: ws.object, lastSyncId: from });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: from });
     expect((await sock.next()).t).toBe("visibility");
     // Two hidden 150 KB rows reach the cap: the batch stops after the second.
     expect(await sock.next()).toEqual({ t: "changes", changes: [], more: true, upTo: from + 2 });
+  });
+
+  it("a hello with a missing or other protocol version closes the socket with 4426", async () => {
+    const ws = await setup();
+    const hellos = [
+      { t: "hello", object: ws.object, lastSyncId: 0 },
+      { t: "hello", v: PROTOCOL_VERSION - 1, object: ws.object, lastSyncId: 0 },
+      { t: "hello", v: PROTOCOL_VERSION + 1, object: ws.object, lastSyncId: 0 },
+      // A later protocol may change the hello's other fields too: the version is judged first.
+      { t: "hello", v: PROTOCOL_VERSION + 1, object: 7 },
+    ];
+    for (const hello of hellos) {
+      const sock = await openSocket(ws.workspaceId, ws.ownerCookie);
+      sock.sendRaw(JSON.stringify(hello));
+      expect((await sock.closed).code).toBe(4426);
+      expect(sock.frames).toEqual([]);
+    }
   });
 
   it("a malformed or oversized frame closes the socket with 1007", async () => {

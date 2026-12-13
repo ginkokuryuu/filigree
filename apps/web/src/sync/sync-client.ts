@@ -4,11 +4,14 @@
 // Replicache's push/pull client, ideas only. One client per sync object; Phase 1 has one, for the
 // workspace object, and each tab runs its own (no leader tab in Phase 1).
 import {
+  CLOSE_UPDATE_REQUIRED,
   KEEPALIVE_MS,
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
   LIVENESS_TIMEOUT_MS,
   OP_SCOPE,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
   TX_MAX_BYTES,
   parseServerMessage,
   projectObjectName,
@@ -73,6 +76,12 @@ export interface SyncClientOptions {
    * a rejection, keeps the normal backoff. The app backs it with `GET /api/me`.
    */
   checkAccess?: () => Promise<AccessCheck>;
+  /**
+   * The server runs a newer protocol than this bundle (close code `CLOSE_UPDATE_REQUIRED`, HTTP 426, or a
+   * message or snapshot page this bundle cannot parse). Sync has stopped; ask the user to reload. The
+   * outbox is kept, so unsent edits are resent after the reload.
+   */
+  onUpdateRequired?: () => void;
 }
 
 /** What `checkAccess` found. `member` and `unknown` (a network error, an unexpected answer) both keep reconnecting. */
@@ -82,7 +91,7 @@ export type AccessCheck = "signed-out" | "removed" | "member" | "unknown";
 export const BACKOFF_MIN_MS = 250;
 export const BACKOFF_MAX_MS = 10_000;
 
-/** The object's close codes (1.7). */
+/** The object's close codes (1.7); `CLOSE_UPDATE_REQUIRED` comes from @filigree/sync. */
 const CLOSE_SESSION_EXPIRED = 4401;
 const CLOSE_NOT_A_MEMBER = 4403;
 
@@ -130,6 +139,18 @@ class HttpError extends Error {
   }
 }
 
+/** A snapshot page that is not JSON or not the `snapshotPage` shape: the server speaks a newer protocol. */
+class UnreadablePageError extends Error {
+  constructor(readonly cause: unknown) {
+    super("unreadable snapshot page");
+  }
+}
+
+/** A snapshot failure that retrying cannot fix: the session ended (401, 403) or the bundle is outdated. */
+function isFinalPageError(e: unknown): boolean {
+  return e instanceof UnreadablePageError || (e instanceof HttpError && [401, 403, 426].includes(e.status));
+}
+
 const utf8 = new TextEncoder();
 
 /** A `?projects=` backfill in flight. */
@@ -158,6 +179,7 @@ export class SyncClient {
   private readonly onSignedOut: (() => void) | undefined;
   private readonly onRemoved: (() => void) | undefined;
   private readonly checkAccess: (() => Promise<AccessCheck>) | undefined;
+  private readonly onUpdateRequired: (() => void) | undefined;
 
   private running = false;
   /** The current socket. Events from any other socket are ignored. */
@@ -192,6 +214,7 @@ export class SyncClient {
     this.onSignedOut = opts.onSignedOut;
     this.onRemoved = opts.onRemoved;
     this.checkAccess = opts.checkAccess;
+    this.onUpdateRequired = opts.onUpdateRequired;
     makeObservable<SyncClient, "currentStatus" | "progress">(this, {
       currentStatus: observableRef,
       progress: observableRef,
@@ -270,10 +293,20 @@ export class SyncClient {
       this.openSocket();
     } catch (e) {
       if (signal.aborted) return;
-      if (e instanceof HttpError && e.status === 401) this.endSession(CLOSE_SESSION_EXPIRED);
-      else if (e instanceof HttpError && e.status === 403) this.endSession(CLOSE_NOT_A_MEMBER);
-      else this.scheduleReconnect();
+      if (!this.endOnFinalPageError(e)) this.scheduleReconnect();
     }
+  }
+
+  /** Ends sync after a snapshot failure that retrying cannot fix (`isFinalPageError`); false for any other error. */
+  private endOnFinalPageError(e: unknown): boolean {
+    if (e instanceof HttpError && e.status === 401) this.endSession(CLOSE_SESSION_EXPIRED);
+    else if (e instanceof HttpError && e.status === 403) this.endSession(CLOSE_NOT_A_MEMBER);
+    else if (e instanceof UnreadablePageError) {
+      console.error("filigree: unreadable snapshot page", e.cause);
+      this.updateRequired();
+    } else if (isFinalPageError(e)) this.updateRequired(); // 426
+    else return false;
+    return true;
   }
 
   /** The full snapshot, page by page to the end. Pages may be short or empty (1.8). */
@@ -296,9 +329,9 @@ export class SyncClient {
 
   /**
    * One page, a failed request retried on the backoff from the same cursor (the cursor carries page
-   * 1's syncId, so the pages stay consistent). HTTP 401 and 403 are thrown, not retried. Null once
-   * `signal` aborts. `offlineWhileWaiting`: show `offline` during the wait (first load only; a
-   * backfill runs while live, and sends must continue).
+   * 1's syncId, so the pages stay consistent). HTTP 401, 403 and 426, and an unreadable page, are
+   * thrown, not retried (`isFinalPageError`). Null once `signal` aborts. `offlineWhileWaiting`: show
+   * `offline` during the wait (first load only; a backfill runs while live, and sends must continue).
    */
   private async fetchPageRetrying(
     cursor: string | null,
@@ -312,7 +345,7 @@ export class SyncClient {
         return signal.aborted ? null : page;
       } catch (e) {
         if (signal.aborted) return null;
-        if (e instanceof HttpError && (e.status === 401 || e.status === 403)) throw e;
+        if (isFinalPageError(e)) throw e;
         if (offlineWhileWaiting) this.setStatus("offline");
         await wait(backoffDelay(failures), signal);
         if (signal.aborted) return null;
@@ -331,9 +364,17 @@ export class SyncClient {
     if (projects !== null) params.set("projects", projects.join(","));
     const query = params.toString();
     const path = `/api/w/${encodeURIComponent(this.workspaceId)}/snapshot${query === "" ? "" : `?${query}`}`;
-    const res = await this.fetchFn(path, { signal });
+    const res = await this.fetchFn(path, { signal, headers: { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) } });
     if (!res.ok) throw new HttpError(res.status);
-    return snapshotPage.parse(await res.json());
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch (e) {
+      throw e instanceof SyntaxError ? new UnreadablePageError(e) : e;
+    }
+    const page = snapshotPage.safeParse(body);
+    if (!page.success) throw new UnreadablePageError(page.error);
+    return page.data;
   }
 
   private openSocket(): void {
@@ -363,7 +404,7 @@ export class SyncClient {
       return;
     }
     this.setStatus("syncing");
-    this.send({ t: "hello", object: this.object, lastSyncId });
+    this.send({ t: "hello", v: PROTOCOL_VERSION, object: this.object, lastSyncId });
     // Answered by the object's auto-response without waking it (1.7).
     this.keepaliveTimer = setInterval(() => {
       this.sendRaw(KEEPALIVE_PING);
@@ -374,6 +415,10 @@ export class SyncClient {
   private closed(code: number, everOpened: boolean): void {
     if (code === CLOSE_SESSION_EXPIRED || code === CLOSE_NOT_A_MEMBER) {
       this.endSession(code);
+      return;
+    }
+    if (code === CLOSE_UPDATE_REQUIRED) {
+      this.updateRequired();
       return;
     }
     // Never opened: the upgrade may have been refused (401/403 read as 1006). Ask before the next attempt.
@@ -411,6 +456,16 @@ export class SyncClient {
     if (code === CLOSE_SESSION_EXPIRED) this.onSignedOut?.();
     else if (this.object === workspaceObjectName(this.workspaceId)) this.onRemoved?.();
     else this.store.clearObject(this.object); // a project object (Phase 4): only its data goes
+  }
+
+  /**
+   * The server speaks a newer protocol than this bundle: no reconnect can help, so stop and ask for a
+   * reload. The store and outbox stay as they are, so unsent edits are resent after the reload; the
+   * cursor never passed anything this bundle could not read.
+   */
+  private updateRequired(): void {
+    this.stop();
+    this.onUpdateRequired?.();
   }
 
   /** Drops the current connection and reconnects after the backoff. */
@@ -502,8 +557,9 @@ export class SyncClient {
     try {
       msg = parseServerMessage(String(data));
     } catch (e) {
+      // A message this bundle cannot read comes from a newer server: reconnecting would only replay it.
       console.error("filigree: unreadable sync message", e);
-      this.restart();
+      this.updateRequired();
       return;
     }
     try {
@@ -717,8 +773,7 @@ export class SyncClient {
       this.finishBackfill(b);
     } catch (e) {
       if (signal.aborted) return;
-      if (e instanceof HttpError && e.status === 401) return this.endSession(CLOSE_SESSION_EXPIRED);
-      if (e instanceof HttpError && e.status === 403) return this.endSession(CLOSE_NOT_A_MEMBER);
+      if (this.endOnFinalPageError(e)) return;
       console.error("filigree: backfill failed", e);
       this.restart();
     } finally {

@@ -29,6 +29,7 @@
 //
 // Rows written per run: 51 edits (about 7 object rows each); 112 sessions created and signed out in D1.
 import { parseArgs } from "node:util";
+import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../packages/sync/src/constants.ts";
 import { PRESETS } from "../tools/seed/src/generate.ts";
 import { P99_MIN_INVOCATIONS } from "./cpu-gate.ts";
 
@@ -88,6 +89,8 @@ async function call(route: string, path: string, init: { token?: string; body?: 
   if (method !== "GET") headers.origin = origin;
   if (init.token !== undefined) headers.cookie = `${SESSION_COOKIE}=${init.token}`;
   if (init.dev) headers["x-filigree-dev-key"] = devKey!;
+  // The snapshot route answers 426 to a request without the current protocol version.
+  headers[PROTOCOL_HEADER] = String(PROTOCOL_VERSION);
   if (init.body !== undefined) headers["content-type"] = "application/json";
   count(route);
   const res = await fetch(`${origin}${path}`, {
@@ -190,7 +193,7 @@ async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: 
     }
   }
 
-  ws.send(JSON.stringify({ t: "hello", object: walk.object, lastSyncId: walk.syncId }));
+  ws.send(JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, object: walk.object, lastSyncId: walk.syncId }));
   count(ROUTE.hello);
   // `resnapshot` (the log moved past the catch-up limit) is fine here: transactions need no hello.
   await next((m) => m.t === "caught-up" || m.t === "resnapshot", "caught-up");

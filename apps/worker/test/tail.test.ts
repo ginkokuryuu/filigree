@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { workspaceObjectName } from "@filigree/sync";
+import { PROTOCOL_HEADER, PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
 import { ROUTE_MARK_PREFIX, dataPoints, type RouteMark, type TraceInput } from "../src/tail/trace";
@@ -58,7 +58,10 @@ describe("route marks", () => {
     const marks = captureMarks();
     const workspaceId = crypto.randomUUID();
     // Unauthenticated: 401 from requireSession, still marked with the handler's pattern.
-    const res = await app.fetch(new Request(`${ORIGIN}/api/w/${workspaceId}/snapshot?cursor=abc`), env);
+    const res = await app.fetch(
+      new Request(`${ORIGIN}/api/w/${workspaceId}/snapshot?cursor=abc`, { headers: { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) } }),
+      env,
+    );
     expect(res.status).toBe(401);
     await app.fetch(new Request(`${ORIGIN}/api/health`), env);
     await app.fetch(new Request(`${ORIGIN}/api/nope/${workspaceId}`), env);
@@ -75,12 +78,15 @@ describe("route marks", () => {
     const ws = await createWorkspace(owner);
     const { cookie } = await signIn(owner);
 
-    const page = await app.fetch(new Request(`${ORIGIN}/api/w/${ws.workspaceId}/snapshot`, { headers: { cookie } }), env);
+    const page = await app.fetch(
+      new Request(`${ORIGIN}/api/w/${ws.workspaceId}/snapshot`, { headers: { cookie, [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) } }),
+      env,
+    );
     expect(page.status).toBe(200);
     await page.arrayBuffer();
 
     const sock = await openSocket(ws.workspaceId, cookie);
-    sock.send({ t: "hello", object: workspaceObjectName(ws.workspaceId), lastSyncId: 0 });
+    sock.send({ t: "hello", v: PROTOCOL_VERSION, object: workspaceObjectName(ws.workspaceId), lastSyncId: 0 });
     await sock.next((m) => m.t === "caught-up");
     const txId = crypto.randomUUID();
     sock.send({
