@@ -7,6 +7,7 @@ import {
   dropSocket,
   expect,
   expectReconnected,
+  issueIdOf,
   issueRow,
   issueTitle,
   openLive,
@@ -65,7 +66,7 @@ test("edit made offline is sent once on reconnect", async ({ team, request }) =>
   await createIssue(a.page, title);
   const row = issueRow(b.page, title);
   await expect(row).toBeVisible();
-  const issueId = await row.getAttribute("data-issue-id");
+  const issueId = await issueIdOf(row);
   expect(issueId).toBeTruthy();
   await row.click();
   await expect(issueTitle(b.page)).toHaveText(title);

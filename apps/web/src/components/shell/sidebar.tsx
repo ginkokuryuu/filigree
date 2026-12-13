@@ -1,10 +1,10 @@
 // The sidebar (UI layout spec §1): workspace switcher, primary nav, the project rows (colour swatch,
 // key, name) with "+" for admins and owners, and the footer with the user and the sync status. Inbox
-// shows the unread count (Task 2.4). Rows for screens that arrive later (Search, My issues, Views) are
-// left out until their phases.
+// shows the unread count (Task 2.4); My issues opens the list of the issues assigned to the user (Task
+// 2.5). Rows for screens that arrive later (Search, Views) are left out until their phases.
 import { Link, useNavigate } from "@tanstack/react-router";
 import { can } from "@filigree/domain";
-import { Check, ChevronsUpDown, Inbox, LayoutList, LogOut, Plus, Settings, SquarePen } from "lucide-react";
+import { Check, ChevronsUpDown, CircleUserRound, Inbox, LayoutList, LogOut, Plus, Settings, SquarePen } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useId, type ReactNode } from "react";
 import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
@@ -125,6 +125,17 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
                 {unread}
               </span>
             )}
+          </Link>
+          <Link
+            to="/w/$slug/my-issues"
+            params={{ slug: workspace.slug }}
+            search={{}}
+            className={row}
+            activeProps={{ className: ACTIVE, "aria-current": "page" }}
+            onClick={onNavigate}
+          >
+            <CircleUserRound aria-hidden className="size-4 text-ink-2" />
+            My issues
           </Link>
           <Link
             to="/w/$slug/issues"

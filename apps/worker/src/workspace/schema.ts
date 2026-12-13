@@ -112,4 +112,14 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
       sql.exec("CREATE INDEX attachments_issue ON attachments (issue_id)");
     },
   },
+  {
+    // Task 2.5: the board's manual order (the plan's "schema v5", after Task 2.3 took 5). The column only:
+    // no backfill, since an UPDATE of every issue in the constructor's blockConcurrencyWhile would write
+    // one row per issue (5,000 in the staging `loadtest` object) and far exceed 10 ms. NULL sorts after
+    // placed issues, by number. Not indexed: clients sort locally, so a placement writes the row only.
+    version: 6,
+    up: (sql) => {
+      sql.exec("ALTER TABLE issues ADD COLUMN sort_order REAL");
+    },
+  },
 ];

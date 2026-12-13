@@ -75,9 +75,15 @@ export interface Issue {
   createdAt: number;
   updatedAt: number;
   priority: Priority;
+  /**
+   * The board's manual order within a column (Task 2.5): a midpoint between the neighbours of a drop.
+   * null until the issue is first placed by hand; null sorts after placed issues, by `number`.
+   */
+  sortOrder: number | null;
 }
 
-export type IssuePatch = Partial<Pick<Issue, "title" | "description" | "stateId" | "assigneeId" | "priority">>;
+/** `sortOrder` is a placement, not an edit: it writes no activity and leaves `updatedAt` alone. */
+export type IssuePatch = Partial<Pick<Issue, "title" | "description" | "stateId" | "assigneeId" | "priority">> & { sortOrder?: number };
 
 /**
  * The label palette's keys, in the legend's order. A label stores a key, never a hex value, so its

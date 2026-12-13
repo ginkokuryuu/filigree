@@ -5,6 +5,7 @@ import {
   devCall,
   dropSocket,
   expect,
+  issueIdOf,
   issueRow,
   issueTitle,
   openLive,
@@ -22,7 +23,7 @@ test("rejected transaction rolls back the local change", async ({ team, request 
   await createIssue(a.page, "Viewer cannot rename this");
   const row = issueRow(viewer.page, "Viewer cannot rename this");
   await expect(row).toBeVisible();
-  const issueId = await row.getAttribute("data-issue-id");
+  const issueId = await issueIdOf(row);
   expect(issueId).toBeTruthy();
   await row.click();
   await expect(issueTitle(viewer.page)).toHaveText("Viewer cannot rename this");

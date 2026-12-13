@@ -1,12 +1,21 @@
-// One 40px list row (UI layout spec §3): key · status symbol · title · created date · assignee. The
-// whole row is a link to the issue, named by its key and title. Priority and labels arrive with their
-// fields (Phase 2); the row's pickers arrive with the Phase 2 list.
+// One 40px list row (UI layout spec §3): checkbox · priority · key · status · title (with up to two label
+// chips from 1024px) · created · updated · assignee, as the Display menu's properties choose. The whole row
+// is a link to the issue, named by its key and title (the link's box covers the row); the checkbox and the
+// pickers sit above it and change the issue in place. A row reads its own issue from the store by id, so
+// an edit re-renders that row only.
 import { Link } from "@tanstack/react-router";
+import { Tag } from "lucide-react";
 import { observer } from "mobx-react-lite";
+import type { CSSProperties, MouseEvent } from "react";
 import { MemberAvatar } from "@/components/member-avatar";
+import { Checkbox } from "@/components/ui/checkbox";
+import { PRIORITY_LABELS, type DisplayProperty } from "@/lib/display";
+import type { Selection } from "@/lib/selection";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn, formatFullDate, formatShortDate } from "@/lib/utils";
 import type { IssueView } from "@/store/workspace-store";
+import { AssigneePicker, IssueLabels, LabelPicker, PriorityPicker, StatusPicker, useCanEdit } from "./pickers";
+import { PriorityIcon } from "./priority-icon";
 import { StatusIcon } from "./status-icon";
 
 /** `WEB-12`, or `WEB-?` until the server assigns the number (Review Focus 5). */
@@ -18,50 +27,139 @@ export function issueKeyLabel(issue: IssueView, projectKey: string | undefined):
 export const issueParam = (issue: IssueView) => issue.key ?? issue.id;
 
 /**
- * The list's column grid, shared by the rows and the column header row: key (64px, from 640px),
- * status, title, created (from 768px), assignee.
+ * The list's column grid, shared by the rows, the column header and the group bands. Its columns follow
+ * the shown properties, per breakpoint: the key from 640px, the dates from 768px (`rowGrid`). Its status and
+ * title lines are named, so a group band puts its symbol over the status column and its name over the titles.
  */
-export const ROW_GRID =
-  "grid grid-cols-[16px_minmax(0,1fr)_24px] gap-x-3 px-4 sm:grid-cols-[64px_16px_minmax(0,1fr)_24px] md:grid-cols-[64px_16px_minmax(0,1fr)_56px_24px]";
+export const ROW_GRID = "grid grid-cols-(--cols) gap-x-3 px-4 sm:grid-cols-(--cols-sm) md:grid-cols-(--cols-md)";
 
-export const IssueRow = observer(function IssueRow({ issue }: { issue: IssueView }) {
+/** The `--cols` variables of `ROW_GRID` for these properties. */
+export function rowGrid(properties: readonly DisplayProperty[]): CSSProperties {
+  const has = (p: DisplayProperty) => properties.includes(p);
+  const columns = (from: "base" | "sm" | "md") => {
+    const wide = from !== "base";
+    const dated = from === "md";
+    return [
+      "14px", // checkbox
+      has("priority") && "16px",
+      wide && has("key") && "var(--spacing-key)",
+      "[status-start] 16px [status-end title-start]", // status
+      "minmax(0,1fr) [title-end]",
+      dated && has("created") && "56px",
+      dated && has("updated") && "56px",
+      has("assignee") && "24px",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  };
+  return { "--cols": columns("base"), "--cols-sm": columns("sm"), "--cols-md": columns("md") } as CSSProperties;
+}
+
+function DateCell({ ms, label }: { ms: number; label: string }) {
+  return (
+    <time
+      dateTime={new Date(ms).toISOString()}
+      title={`${label} ${formatFullDate(ms)}`}
+      className="hidden text-right text-xs text-ink-2 tabular-nums md:block"
+    >
+      {formatShortDate(ms)}
+    </time>
+  );
+}
+
+export const IssueRow = observer(function IssueRow({
+  issueId,
+  properties,
+  selection,
+  grid,
+}: {
+  issueId: string;
+  properties: readonly DisplayProperty[];
+  selection: Selection;
+  /** `rowGrid(properties)`, computed once by the list. */
+  grid: CSSProperties;
+}) {
   const { workspace, store } = useWorkspace();
+  const canEdit = useCanEdit();
+  const issue = store.issues.get(issueId);
+  if (issue === undefined) return <div className="h-row border-b pointer-coarse:h-touch" />;
   const project = store.projects.get(issue.projectId);
   const state = store.workflowStates.get(issue.stateId);
   const assignee = issue.assigneeId === null ? undefined : store.members.get(issue.assigneeId);
   const key = issueKeyLabel(issue, project?.key);
+  const has = (p: DisplayProperty) => properties.includes(p);
+  const selected = selection.isSelected(issue.id);
+  const focused = selection.isFocused(issue.id);
+  const selecting = selection.size > 0;
+  const hasLabels = (store.labelIds.get(issue.id)?.size ?? 0) > 0;
+
+  const onCheck = (e: MouseEvent) => {
+    e.preventDefault();
+    if (e.shiftKey) selection.selectRange(issue.id);
+    else selection.toggle(issue.id);
+  };
 
   return (
-    <Link
-      to="/w/$slug/issue/$key"
-      params={{ slug: workspace.slug, key: issueParam(issue) }}
-      aria-label={`${key} ${issue.title}`}
+    <div
       data-issue-id={issue.id}
+      data-selected={selected || undefined}
+      data-focused={focused || undefined}
+      style={grid}
       className={cn(
         ROW_GRID,
-        "h-row items-center border-b text-sm outline-none pointer-coarse:h-touch hover:bg-hover focus-visible:bg-selected focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        "group/row relative h-row items-center border-b text-sm pointer-coarse:h-touch not-data-selected:not-data-focused:hover:bg-hover",
+        "has-[a:focus-visible]:bg-selected data-selected:bg-selected data-focused:bg-selected",
+        "data-focused:outline-2 data-focused:-outline-offset-2 data-focused:outline-ring",
       )}
     >
-      <span
+      <Checkbox
+        aria-label={`Select ${key}`}
+        checked={selected}
+        onClick={onCheck}
         className={cn(
-          "hidden truncate key-ref text-xs text-ink-2 sm:block",
-          issue.key === null && "unconfirmed",
+          "z-10 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 data-[state=checked]:opacity-100 pointer-coarse:opacity-100",
+          selecting && "opacity-100",
         )}
-      >
-        {key}
-      </span>
-      <span title={state?.name} className="flex">
+      />
+      {has("priority") && (
+        <PriorityPicker issues={[issue]} label={`Priority: ${PRIORITY_LABELS[issue.priority]}`} disabled={!canEdit} className="size-4 justify-center">
+          <PriorityIcon priority={issue.priority} />
+        </PriorityPicker>
+      )}
+      {has("key") && (
+        <span className={cn("hidden truncate key-ref text-xs text-ink-2 sm:block", issue.key === null && "unconfirmed")}>{key}</span>
+      )}
+      <StatusPicker issues={[issue]} label={`Status: ${state?.name ?? "unknown"}`} disabled={!canEdit} className="size-4 justify-center">
         <StatusIcon category={state?.category} />
-      </span>
-      <span className="truncate">{issue.title}</span>
-      <time
-        dateTime={new Date(issue.createdAt).toISOString()}
-        title={formatFullDate(issue.createdAt)}
-        className="hidden text-right text-xs text-ink-2 tabular-nums md:block"
-      >
-        {formatShortDate(issue.createdAt)}
-      </time>
-      <MemberAvatar name={assignee?.name ?? null} image={assignee?.image ?? null} />
-    </Link>
+      </StatusPicker>
+      <div className="flex min-w-0 items-center gap-2">
+        <Link
+          to="/w/$slug/issue/$key"
+          params={{ slug: workspace.slug, key: issueParam(issue) }}
+          aria-label={`${key} ${issue.title}`}
+          className="min-w-0 truncate outline-none after:absolute after:inset-0 after:content-['']"
+        >
+          {issue.title}
+        </Link>
+        {has("labels") && (
+          <LabelPicker
+            issues={[issue]}
+            label={hasLabels ? "Labels" : "Add labels"}
+            disabled={!canEdit}
+            align="end"
+            className={cn("ml-auto hidden shrink-0 lg:inline-flex", !hasLabels && "size-5 justify-center text-ink-2 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100")}
+          >
+            {hasLabels ? <IssueLabels issueId={issue.id} /> : <Tag aria-hidden className="size-3.5" />}
+          </LabelPicker>
+        )}
+      </div>
+      {has("created") && <DateCell ms={issue.createdAt} label="Created" />}
+      {has("updated") && <DateCell ms={issue.updatedAt} label="Updated" />}
+      {has("assignee") && (
+        <AssigneePicker issues={[issue]} label={`Assignee: ${assignee?.name ?? "unassigned"}`} disabled={!canEdit} className="size-6 rounded-full">
+          <MemberAvatar name={assignee?.name ?? null} image={assignee?.image ?? null} />
+        </AssigneePicker>
+      )}
+    </div>
   );
 });

@@ -1,6 +1,6 @@
 // `/w/:slug/settings` (UI layout spec §7): the settings sub-nav inside the content pane and the page
 // it opens, one column of at most 640px. Only the pages that exist are listed (Profile, for everyone, then
-// Members and Projects; Labels arrives with Task 2.5, the rest later). From 768px the sub-nav is a column on the left; below,
+// Members, Projects and Labels; the rest later). From 768px the sub-nav is a column on the left; below,
 // a row of tabs under the header.
 import { Link, Navigate, Outlet, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
@@ -10,6 +10,7 @@ const PAGES = [
   { to: "/w/$slug/settings/profile", name: "Profile" },
   { to: "/w/$slug/settings/members", name: "Members" },
   { to: "/w/$slug/settings/projects", name: "Projects" },
+  { to: "/w/$slug/settings/labels", name: "Labels" },
 ] as const;
 
 const TAB =

@@ -1,5 +1,6 @@
 // IndexedDB persistence for the workspace store (decision 0001): confirmed entity rows and sync
-// cursors on a 200 ms debounce, the outbox immediately. One database per user and workspace, shared by
+// cursors on a 200 ms debounce (a failed write is retried on a backoff), the outbox immediately, and
+// each page's display settings (Task 2.5) outside the store's state. One database per user and workspace, shared by
 // every tab of it, so the outbox is written one transaction at a time and never cleared and rewritten.
 // Another user of the same browser never opens it, and sign-out deletes them all
 // (`deleteLocalDatabases`).
@@ -7,6 +8,9 @@ import type { EntityName, ObjectName, SyncId, Transaction, TxId } from "@filigre
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
 
 export const SAVE_DEBOUNCE_MS = 200;
+/** Retries of a failed debounced write: 250 ms, doubling to at most 10 s (the sync client's backoff). */
+export const SAVE_RETRY_MIN_MS = 250;
+export const SAVE_RETRY_MAX_MS = 10_000;
 
 /** One confirmed entity row (a 1.1 domain shape) and the sync object it came from. */
 export interface StoredEntity {
@@ -57,12 +61,26 @@ export interface Persistence {
   putOutbox(tx: Transaction): Promise<void>;
   /** Removes these transactions from the outbox, at once. IDs not in it are ignored. */
   deleteOutbox(txIds: TxId[]): Promise<void>;
-  close(): void;
+  /**
+   * A page's display settings (Task 2.5), keyed by page (`/w/<slug>/issues?project=KEY`): what
+   * `saveDisplay` stored, unparsed (the caller validates it), or undefined. Not part of `StoreState`:
+   * a database holding only display settings still loads as empty, and a store schema reset keeps them.
+   */
+  loadDisplay(page: string): Promise<unknown>;
+  /** Every page's display settings, by page: read once when the workspace opens, so no page waits for them. */
+  loadDisplays(): Promise<Map<string, unknown>>;
+  /** Stores a page's display settings, at once (no debounce). */
+  saveDisplay(page: string, value: unknown): Promise<void>;
+  /** Writes any queued delta (and stops retrying), then closes the database. */
+  close(): Promise<void>;
 }
 
-// Meta keys carry the object name after the first colon (object names may contain colons).
+// Meta keys carry the object name after the first colon (object names may contain colons). Display
+// settings are kept under `display:<page>`, outside the store's state.
 type MetaKind = "lastSyncId" | "loadedProjects" | "pendingSnapshot";
 const metaKey = (kind: MetaKind, object: ObjectName): string => `${kind}:${object}`;
+const DISPLAY_PREFIX = "display:";
+const isDisplayKey = (key: string): boolean => key.startsWith(DISPLAY_PREFIX);
 
 interface FiligreeDB extends DBSchema {
   entities: { key: [EntityName, string]; value: StoredEntity };
@@ -117,9 +135,9 @@ export async function openPersistence({ userId, workspaceId }: { userId: string;
  * Bump it whenever an entity is added or an entity's shape changes (the Phase 2 rule that bumps
  * `PROTOCOL_VERSION`): rows stored by the previous bundle lack the new fields. A database without the
  * key was written before Task 2.1 (version 1). History: 2, Task 2.1 (priority, labels, comments, activity);
- * 3, Task 2.2 (a project's `color`); 4, Task 2.3 (attachments).
+ * 3, Task 2.2 (a project's `color`); 4, Task 2.3 (attachments); 5, Task 2.5 (an issue's `sortOrder`).
  */
-export const STORE_SCHEMA_VERSION = 4;
+export const STORE_SCHEMA_VERSION = 5;
 /** The `meta` key holding `STORE_SCHEMA_VERSION`. It has no colon, so `load` never reads it as an object's record. */
 const SCHEMA_KEY = "storeSchema";
 
@@ -127,13 +145,14 @@ const SCHEMA_KEY = "storeSchema";
  * When the stored rows are another store schema version's, clears the entities and every cursor
  * (`lastSyncId`, `loadedProjects`, `pendingSnapshot`) and records the current version, in one
  * transaction. The outbox stays: its transactions are resent after the resnapshot the missing cursor
- * makes the next start load.
+ * makes the next start load. Display settings stay too: they describe pages, not rows.
  */
 async function resetOutdatedRows(db: IDBPDatabase<FiligreeDB>): Promise<void> {
   const tx = db.transaction(["entities", "meta"], "readwrite");
   const meta = tx.objectStore("meta");
   if ((await meta.get(SCHEMA_KEY)) !== STORE_SCHEMA_VERSION) {
-    await Promise.all([tx.objectStore("entities").clear(), meta.clear()]);
+    const cursors = (await meta.getAllKeys()).filter((key) => !isDisplayKey(key));
+    await Promise.all([tx.objectStore("entities").clear(), ...cursors.map((key) => meta.delete(key))]);
     await meta.put(STORE_SCHEMA_VERSION, SCHEMA_KEY);
   }
   await tx.done;
@@ -177,6 +196,9 @@ class IdbPersistence implements Persistence {
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Flushes run one at a time, so a failed batch is requeued before any newer one is written. */
   private writing: Promise<void> = Promise.resolve();
+  /** Failed flushes in a row: the next retry's backoff. */
+  private failures = 0;
+  private closed = false;
 
   constructor(private readonly db: IDBPDatabase<FiligreeDB>) {}
 
@@ -189,7 +211,7 @@ class IdbPersistence implements Persistence {
       tx.objectStore("meta").getAll(),
     ]);
     await tx.done;
-    const records = metaKeys.filter((key) => key !== SCHEMA_KEY);
+    const records = metaKeys.filter((key) => key !== SCHEMA_KEY && !isDisplayKey(key));
     if (entities.length === 0 && outbox.length === 0 && records.length === 0) return null;
 
     const state: StoreState = { entities, lastSyncIds: {}, loadedProjects: {}, pendingSnapshots: {}, outbox };
@@ -207,14 +229,26 @@ class IdbPersistence implements Persistence {
   }
 
   save(delta: StoreDelta): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("the local database is closed"));
     addDelta((this.queued ??= emptyBatch()), delta);
-    this.timer ??= setTimeout(() => {
-      this.timer = null;
-      this.writing = this.writing.then(() => this.flush());
-    }, SAVE_DEBOUNCE_MS);
+    this.schedule(SAVE_DEBOUNCE_MS);
     return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
   }
 
+  /** Flushes the queue after `ms`, unless a flush is already scheduled (or the database is closing). */
+  private schedule(ms: number): void {
+    if (this.closed) return;
+    this.timer ??= setTimeout(() => {
+      this.timer = null;
+      this.writing = this.writing.then(() => this.flush());
+    }, ms);
+  }
+
+  /**
+   * Writes the queued batch. A failure rejects that batch's waiters (the store reports it), keeps the
+   * batch queued under anything newer, and retries the queue on a backoff even if nothing else is saved:
+   * otherwise the rows and cursors would wait for the next change, which may never come.
+   */
   private async flush(): Promise<void> {
     const batch = this.queued;
     const waiters = this.waiters;
@@ -234,11 +268,13 @@ class IdbPersistence implements Persistence {
         requests.push(value === undefined ? meta.delete(key) : meta.put(value, key));
       }
       await Promise.all([...requests, tx.done]);
+      this.failures = 0;
       for (const w of waiters) w.resolve();
     } catch (e) {
-      // Keep the batch under anything queued since, so the next save writes it again.
+      // Keep the batch under anything queued since, so the retry (or the next save) writes it again.
       this.queued = mergeBatch(batch, this.queued ?? emptyBatch());
       for (const w of waiters) w.reject(e);
+      this.schedule(Math.min(SAVE_RETRY_MAX_MS, SAVE_RETRY_MIN_MS * 2 ** this.failures++));
     }
   }
 
@@ -261,7 +297,33 @@ class IdbPersistence implements Persistence {
     await Promise.all([...deletes, tx.done]);
   }
 
-  close(): void {
+  async loadDisplay(page: string): Promise<unknown> {
+    return this.db.get("meta", `${DISPLAY_PREFIX}${page}`);
+  }
+
+  async loadDisplays(): Promise<Map<string, unknown>> {
+    const range = IDBKeyRange.bound(DISPLAY_PREFIX, `${DISPLAY_PREFIX}￿`);
+    const tx = this.db.transaction("meta", "readonly");
+    const [keys, values] = await Promise.all([tx.store.getAllKeys(range), tx.store.getAll(range)]);
+    await tx.done;
+    return new Map(keys.map((key, i) => [key.slice(DISPLAY_PREFIX.length), values[i]]));
+  }
+
+  async saveDisplay(page: string, value: unknown): Promise<void> {
+    await this.db.put("meta", value, `${DISPLAY_PREFIX}${page}`);
+  }
+
+  /**
+   * Stops the debounce and any retry, writes what is queued (one last attempt: a failure rejects its
+   * waiters and is not retried), then closes the database.
+   */
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.writing = this.writing.then(() => this.flush());
+    await this.writing;
     this.db.close();
   }
 }

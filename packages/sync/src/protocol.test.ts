@@ -4,6 +4,7 @@ import { ATTACHMENT_MAX_BYTES } from "@filigree/domain";
 import {
   HTTP_ONLY_OPS,
   ISSUE_UPDATE_ALL_FIELDS_BUDGET,
+  ISSUE_UPDATE_SORT_ORDER_BUDGET,
   NOTIFICATION_ROW_BUDGET,
   OP_SCOPE,
   PROJECT_MEMBER_DELETE_BUDGET,
@@ -254,6 +255,7 @@ describe("objects and budgets", () => {
       "notification.markRead": 2,
     });
     expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(11);
+    expect(ISSUE_UPDATE_SORT_ORDER_BUDGET).toBe(3);
     expect(NOTIFICATION_ROW_BUDGET).toBe(1);
     expect([PROJECT_MEMBER_INSERT_BUDGET, PROJECT_MEMBER_DELETE_BUDGET]).toEqual([3, 2]);
   });
@@ -547,6 +549,23 @@ describe("Task 2.3 ops", () => {
   });
 
   it("the protocol version moved on for the new entity and op kinds", () => {
-    expect(PROTOCOL_VERSION).toBe(5);
+    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe("Task 2.5: sortOrder", () => {
+  const update = (patch: unknown) => op.safeParse({ kind: "issue.update", issueId: "i1", patch });
+
+  it("an issue patch takes a finite sortOrder, alone or with other fields", () => {
+    for (const sortOrder of [0, -1.5, 1e-12, 123456.789]) expect(update({ sortOrder }).success, String(sortOrder)).toBe(true);
+    expect(update({ sortOrder: 2, priority: 1 }).success).toBe(true);
+  });
+
+  it("refuses a sortOrder that is not a finite number", () => {
+    for (const sortOrder of ["1", null, Infinity, NaN]) expect(update({ sortOrder }).success, String(sortOrder)).toBe(false);
+  });
+
+  it("the protocol version moved on for Issue.sortOrder", () => {
+    expect(PROTOCOL_VERSION).toBe(6);
   });
 });

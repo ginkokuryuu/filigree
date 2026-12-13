@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import type { Activity, Attachment, Issue, Label, Member, Project, ProjectMember, WorkflowState } from "@filigree/domain";
+import type { Activity, Attachment, Issue, IssuePatch, Label, Member, Project, ProjectMember, WorkflowState } from "@filigree/domain";
 import type { AckMessage, Change, EntityName, Notification, SnapshotPage, Transaction } from "@filigree/sync";
 import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +27,7 @@ const issue = (over: Partial<Issue> & Pick<Issue, "id">): Issue => ({
   createdAt: 1,
   updatedAt: 1,
   priority: 0,
+  sortOrder: null,
   ...over,
 });
 const i1 = issue({ id: "i1" });
@@ -62,7 +63,7 @@ const change = (over: Partial<Change> & Pick<Change, "syncId" | "action" | "data
   projectId: "p1",
   ...over,
 });
-const update = (issueId: string, patch: Partial<Issue>, id = `tx-${issueId}`, projectId = "p1"): Transaction => ({
+const update = (issueId: string, patch: IssuePatch, id = `tx-${issueId}`, projectId = "p1"): Transaction => ({
   id,
   projectId,
   ops: [{ kind: "issue.update", issueId, patch }],
@@ -95,6 +96,9 @@ function track(inner: Persistence): Tracked {
       outboxWrites.push(p);
       return p;
     },
+    loadDisplay: (page) => inner.loadDisplay(page),
+    loadDisplays: () => inner.loadDisplays(),
+    saveDisplay: (page, value) => inner.saveDisplay(page, value),
     close: () => inner.close(),
   };
 }
@@ -697,6 +701,30 @@ describe("workspace store", () => {
     expect(store.labelIds.size).toBe(0);
   });
 
+  it("the store derives no line and keeps updatedAt for a sortOrder-only patch", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+
+    // Optimistic: the placement shows at once, and updatedAt stays (a drag never reorders "updated" lists).
+    store.applyLocal(update("i1", { sortOrder: 2.5 }, "tx-place"));
+    expect(store.issues.get("i1")).toMatchObject({ sortOrder: 2.5, updatedAt: 1, pending: true });
+    store.confirm(ack("tx-place", 11));
+
+    // The server's change carries sortOrder alone: no activity line, updatedAt kept.
+    store.applyChanges(W, [change({ syncId: 11, action: "update", data: { sortOrder: 2.5 }, actor: { userId: ME, via: null } })]);
+    expect(store.issues.get("i1")).toMatchObject({ sortOrder: 2.5, updatedAt: 1, pending: false });
+    expect(store.activity.size).toBe(0);
+
+    // A mixed patch: a line for the state, none for the placement; an optimistic mixed patch bumps updatedAt.
+    store.applyChanges(W, [change({ syncId: 12, action: "update", data: { stateId: "s1", sortOrder: -1, updatedAt: 40 } })]);
+    expect([...store.activity.values()].map((a) => a.field)).toEqual(["stateId"]);
+    expect(store.issues.get("i1")).toMatchObject({ sortOrder: -1, updatedAt: 40 });
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    store.applyLocal(update("i1", { priority: 3, sortOrder: 9 }, "tx-mixed"));
+    expect(store.issues.get("i1")).toMatchObject({ sortOrder: 9, priority: 3, updatedAt: 1000 });
+    vi.restoreAllMocks();
+  });
+
   it("labelIds indexes each issue's labels, pending adds and removes included", async () => {
     const { store } = await newStore();
     const snap = fullSnapshot();
@@ -774,7 +802,7 @@ describe("workspace store", () => {
     expect(store.issues.size).toBe(0);
     expect(store.pendingTransactions()).toEqual([tx1]);
     expect(await outboxInDb()).toEqual([tx1]);
-    expect(STORE_SCHEMA_VERSION).toBe(4);
+    expect(STORE_SCHEMA_VERSION).toBe(5);
 
     // The resnapshot it now needs; the next start keeps what it loads.
     store.loadSnapshotPage(fullSnapshot());
@@ -801,6 +829,31 @@ describe("workspace store", () => {
 
     const { store } = await newStore();
     // Its catch-up would never carry the attachments it missed: it loads a snapshot again.
+    expect(store.lastSyncIds).toEqual({});
+    expect(store.issues.size).toBe(0);
+    expect(store.pendingTransactions()).toEqual([tx1]);
+    expect(await outboxInDb()).toEqual([tx1]);
+  });
+
+  it("a store written by the previous schema (4, before sortOrder) resnapshots and keeps its outbox", async () => {
+    const tx1 = update("i1", { title: "Unsent" }, "tx-unsent");
+    const old = await openDB(databaseName(ME, workspaceId), DB_VERSION, {
+      upgrade(db) {
+        db.createObjectStore("entities", { keyPath: ["entity", "id"] });
+        db.createObjectStore("meta");
+        db.createObjectStore("outbox", { autoIncrement: true }).createIndex("id", "id", { unique: true });
+      },
+    });
+    const v4Issue: Record<string, unknown> = { ...i1 };
+    delete v4Issue.sortOrder;
+    await old.put("entities", { entity: "issue", id: "i1", object: W, row: v4Issue });
+    await old.put("meta", 4, "storeSchema");
+    await old.put("meta", 10, `lastSyncId:${W}`);
+    await old.add("outbox", tx1);
+    old.close();
+
+    const { store } = await newStore();
+    // Its rows lack sortOrder and its catch-up would never carry it: it loads a snapshot again.
     expect(store.lastSyncIds).toEqual({});
     expect(store.issues.size).toBe(0);
     expect(store.pendingTransactions()).toEqual([tx1]);

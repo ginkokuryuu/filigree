@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-13T11:20:05.479Z",
+  "generatedAt": "2026-12-13T16:06:10.484Z",
   "title": "Design System: Filigree",
   "extensions": {
     "colorMeta": {
@@ -548,6 +548,38 @@
       "description": "A floating overlay; the rejected-change toast is the error toast: urgent icon, ink text.",
       "html": "<div class=\"ds-toast\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"var(--urgent)\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z\"/><path d=\"m15 9-6 6M9 9l6 6\"/></svg>Change rejected: you can no longer edit this issue.</div>",
       "css": ".ds-toast{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:flex;align-items:center;gap:8px;width:340px;padding:14px 16px;border:1px solid var(--rule);border-radius:3px;background:var(--popover);color:var(--ink);font-size:14px;box-shadow:var(--overlay-shadow)}"
+    },
+    {
+      "name": "Checkbox",
+      "kind": "checkbox",
+      "refersTo": "checkbox",
+      "description": "Row selection (X). 14px, 2px radius, the control boundary on the field ground; checked, an ink fill with a sheet-coloured check, so water stays rare. Hit area 24px, 44px on coarse pointers.",
+      "html": "<span class=\"ds-check-row\"><button class=\"ds-checkbox\" role=\"checkbox\" aria-checked=\"false\" aria-label=\"Select WEB-12\"></button><button class=\"ds-checkbox\" role=\"checkbox\" aria-checked=\"true\" aria-label=\"Select WEB-13\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M20 6 9 17l-5-5\"/></svg></button></span>",
+      "css": ".ds-check-row{display:inline-flex;gap:16px}.ds-checkbox{position:relative;display:grid;place-items:center;width:14px;height:14px;padding:0;border:1px solid var(--control);border-radius:2px;background:var(--field);color:var(--sheet);cursor:pointer;transition:border-color 160ms cubic-bezier(0.22,1,0.36,1),background-color 160ms cubic-bezier(0.22,1,0.36,1)}.ds-checkbox::before{content:\"\";position:absolute;inset:-5px}.ds-checkbox:hover{border-color:var(--ink-2)}.ds-checkbox[aria-checked=true]{border-color:var(--ink);background:var(--ink)}.ds-checkbox:focus-visible{outline:2px solid var(--water);outline-offset:2px}"
+    },
+    {
+      "name": "Board Column",
+      "kind": "custom",
+      "refersTo": "board-column",
+      "description": "One workflow state on the board: 320px on the opaque group band, 3px radius, a 34px header (symbol, name, count, +), cards 8px apart; scrolls on its own, virtualized.",
+      "html": "<section class=\"ds-board-col\"><header class=\"ds-board-col-head\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--ochre)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/><path d=\"M8 4.5A3.5 3.5 0 0 1 8 11.5Z\" fill=\"var(--ochre)\" stroke=\"none\"/></svg><b>In Progress</b><span>3</span></header><div class=\"ds-board-col-body\"></div></section>",
+      "css": ".ds-board-col{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:flex;flex-direction:column;width:320px;min-height:160px;border-radius:3px;background:var(--group);color:var(--ink)}.ds-board-col-head{display:flex;align-items:center;gap:10px;height:34px;padding:0 12px;font-size:14px}.ds-board-col-head span{color:var(--ink-2);font-variant-numeric:tabular-nums}.ds-board-col-body{padding:0 8px 8px}"
+    },
+    {
+      "name": "Board Card",
+      "kind": "card",
+      "refersTo": "board-card",
+      "description": "An issue on the board: field ground, hairline, 3px radius, no shadow (it sits on the sheet). Status symbol, key and avatar; the title in at most two lines; priority and label chips. Hover takes the ink-3 edge; the drag overlay alone floats with the overlay shadow; the drop indicator is a 2px water line.",
+      "html": "<article class=\"ds-card\"><div class=\"ds-card-top\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--ink-2)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/></svg><span class=\"ds-card-key\">WEB-128</span></div><a class=\"ds-card-title\" href=\"#\">Login button does nothing in Safari</a><div class=\"ds-card-meta\"><span class=\"ds-card-chip\"><i style=\"background:var(--label-red)\"></i>Bug</span></div></article>",
+      "css": ".ds-card{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:flex;flex-direction:column;gap:6px;width:296px;padding:10px 12px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font-size:14px;transition:border-color 160ms cubic-bezier(0.22,1,0.36,1)}.ds-card:hover{border-color:var(--ink-3)}.ds-card-top{display:flex;align-items:center;gap:8px;height:20px}.ds-card-key{font-size:12px;font-weight:600;letter-spacing:.03em;font-variant-numeric:tabular-nums;color:var(--ink-2)}.ds-card-title{color:inherit;text-decoration:none;line-height:20px}.ds-card-meta{display:flex;gap:6px}.ds-card-chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 6px;border:1px solid var(--rule);border-radius:3px;background:var(--field);font-size:11.5px;font-weight:600}.ds-card-chip i{width:8px;height:8px;border-radius:1px}"
+    },
+    {
+      "name": "Bulk Bar",
+      "kind": "custom",
+      "refersTo": "bulk-bar",
+      "description": "With a selection, a toolbar floats at the bottom of the list: the count, then Status, Priority, Assignee and Labels as outline pickers, and Clear. A floating overlay: popover ground, hairline, overlay shadow. Never a delete.",
+      "html": "<div class=\"ds-bulk\" role=\"toolbar\" aria-label=\"3 selected\"><b>3 selected</b><span class=\"ds-bulk-rule\"></span><button class=\"ds-bulk-btn\">Status</button><button class=\"ds-bulk-btn\">Priority</button><button class=\"ds-bulk-btn\">Assignee</button><button class=\"ds-bulk-btn\">Labels</button></div>",
+      "css": ".ds-bulk{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:inline-flex;align-items:center;gap:8px;padding:8px 8px 8px 12px;border:1px solid var(--rule);border-radius:3px;background:var(--popover);color:var(--ink);font-size:14px;box-shadow:var(--overlay-shadow)}.ds-bulk b{font-weight:600;font-variant-numeric:tabular-nums}.ds-bulk-rule{width:1px;height:20px;margin:0 4px;background:var(--rule)}.ds-bulk-btn{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;height:32px;padding:0 10px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font-size:14px;font-weight:600;cursor:pointer}.ds-bulk-btn:focus-visible{outline:2px solid var(--water);outline-offset:2px}"
     }
   ],
   "narrative": {

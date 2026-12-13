@@ -19,6 +19,6 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.4",
     "drizzle-kit": "0.31.11",
-    "wrangler": "4.171.1"
+    "wrangler": "^4.172"
   }
 }

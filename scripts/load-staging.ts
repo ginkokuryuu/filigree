@@ -14,7 +14,9 @@
 //    - 110 `GET /api/me` on one session;
 //    - 110 `POST /api/auth/sign-out`, each on its own session (then the main session's own sign-out);
 //    - one sync socket: `hello`, then 50 one-field edits, each awaiting its ack. Edits stay at 50 (decision
-//      0003's rows-written reserve), so `ws tx` is gated by the 10 ms rule only.
+//      0003's rows-written reserve), so `ws tx` is gated by the 10 ms rule only. Then one bulk edit (Task 2.5):
+//      the bulk bar's largest transaction, `BULK_TX_MAX_ISSUES` issues reassigned to a member other than the
+//      owner, so the event includes the notification write (one row per issue) as well as apply and broadcast.
 //    - attachments (Task 2.3), when `GET /api/me` reports `features.attachments` (staging has R2): 3 uploads of
 //      100 KB by the owner, 20 downloads, then `attachment.remove` of the 3 on the same socket, so staging's
 //      storage does not grow. Under 100 invocations each, so the upload and download routes are gated by the
@@ -33,10 +35,12 @@
 // Fails when the walk sees fewer issues than the loadtest preset has: a partially seeded workspace would
 // silently measure less than the worst case (delete the workspace and let CI seed it again).
 //
-// Rows written per run: 51 edits (about 7 object rows each); 112 sessions created and signed out in D1; with
+// Rows written per run: 51 edits (about 7 object rows each); one bulk edit of `BULK_TX_MAX_ISSUES` (20) issues (6 rows each, 1
+// `applied_tx` row and 20 notification rows: 141); 112 sessions created and signed out in D1; with
 // R2 on, 4 uploads (4 object rows and 2 quota rows each), their 4 removals (3 rows and 1 quota row each) and
 // at most 1 download flush: about 41.
 import { parseArgs } from "node:util";
+import { BULK_TX_MAX_ISSUES } from "../packages/sync/src/budgets.ts";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../packages/sync/src/constants.ts";
 import { PRESETS } from "../tools/seed/src/generate.ts";
 import { P99_MIN_INVOCATIONS } from "./cpu-gate.ts";
@@ -128,7 +132,7 @@ async function devSession(): Promise<string> {
   return ((await res.json()) as { cookie: string }).cookie;
 }
 
-type IssueRef = { id: string; projectId: string };
+type IssueRef = { id: string; projectId: string; assigneeId: string | null };
 type SnapshotPage = {
   object: string | null;
   syncId: number | null;
@@ -136,7 +140,7 @@ type SnapshotPage = {
   nextCursor: string | null;
 };
 
-type Walk = { object: string; syncId: number; issues: IssueRef[]; pages: number };
+type Walk = { object: string; syncId: number; issues: IssueRef[]; memberIds: string[]; pages: number };
 
 /** Snapshot pages from the first, `maxPages` of them (all when omitted): page 1's `object` and `syncId`, and the issues seen. */
 async function walkSnapshot(token: string, maxPages = Infinity): Promise<Walk> {
@@ -144,6 +148,7 @@ async function walkSnapshot(token: string, maxPages = Infinity): Promise<Walk> {
   let object = "";
   let syncId = 0;
   const issues: IssueRef[] = [];
+  const memberIds: string[] = [];
   let pages = 0;
   do {
     const query: string = cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`;
@@ -155,12 +160,15 @@ async function walkSnapshot(token: string, maxPages = Infinity): Promise<Walk> {
     }
     pages++;
     for (const group of page.entities) {
+      if (group.entity === "member") for (const row of group.rows) memberIds.push(String(row.userId));
       if (group.entity !== "issue") continue;
-      for (const row of group.rows) issues.push({ id: String(row.id), projectId: String(row.projectId) });
+      for (const row of group.rows) {
+        issues.push({ id: String(row.id), projectId: String(row.projectId), assigneeId: row.assigneeId == null ? null : String(row.assigneeId) });
+      }
     }
     cursor = page.nextCursor;
   } while (cursor !== null && pages < maxPages);
-  return { object, syncId, issues, pages };
+  return { object, syncId, issues, memberIds, pages };
 }
 
 type ServerMessage = { t: string; txId?: string; code?: string; message?: string };
@@ -223,11 +231,21 @@ async function attachmentLoad(token: string, issue: IssueRef, stamp: string, upl
   return uploaded;
 }
 
+/** One bulk-bar transaction (Task 2.5): every issue of `issues` (one project) reassigned to `assigneeId`. */
+type Bulk = { issues: IssueRef[]; assigneeId: string };
+
 /**
- * One sync socket: `hello`, then `edits` one-field issue updates, then an `attachment.remove` of each of
- * `removals`, each awaiting its ack; then a clean close.
+ * One sync socket: `hello`, then `edits` one-field issue updates, then the `bulk` transaction, then an
+ * `attachment.remove` of each of `removals`, each awaiting its ack; then a clean close.
  */
-async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: string, removals: Uploaded[] = []): Promise<void> {
+async function syncSession(
+  token: string,
+  walk: Walk,
+  edits: IssueRef[],
+  stamp: string,
+  removals: Uploaded[] = [],
+  bulk: Bulk | null = null,
+): Promise<void> {
   const url = new URL(`/api/w/${workspaceId}/sync`, origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   // The Worker's upgrade and the object's.
@@ -287,6 +305,14 @@ async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: 
     const reply = await next((m) => (m.t === "ack" || m.t === "reject") && m.txId === txId, `ack of ${txId}`);
     if (reply.t === "reject") fail(`edit ${i + 1} rejected: ${reply.code} ${reply.message}`);
   }
+  if (bulk !== null) {
+    const txId = crypto.randomUUID();
+    const ops = bulk.issues.map((issue) => ({ kind: "issue.update", issueId: issue.id, patch: { assigneeId: bulk.assigneeId } }));
+    ws.send(JSON.stringify({ t: "tx", tx: { id: txId, projectId: bulk.issues[0]!.projectId, ops } }));
+    count(ROUTE.tx);
+    const reply = await next((m) => (m.t === "ack" || m.t === "reject") && m.txId === txId, `ack of ${txId}`);
+    if (reply.t === "reject") fail(`bulk edit rejected: ${reply.code} ${reply.message}`);
+  }
   for (const file of removals) {
     const txId = crypto.randomUUID();
     ws.send(JSON.stringify({ t: "tx", tx: { id: txId, projectId: file.projectId, ops: [{ kind: "attachment.remove", attachmentId: file.id }] } }));
@@ -340,8 +366,14 @@ for (const token of signOutTokens) await call(ROUTE.signOut, "/api/auth/sign-out
 console.error(`me: ${ME_REQUESTS}, sign-out: ${SIGN_OUTS}`);
 const uploaded = attachmentsOn ? await attachmentLoad(mainToken, walk.issues[0]!, stamp) : [];
 if (!attachmentsOn) console.error("attachments: off (no R2)");
-await syncSession(mainToken, walk, walk.issues.slice(0, EDITS), stamp, uploaded);
-console.error(`edits: ${EDITS}, attachments removed: ${uploaded.length}`);
+// The bulk edit: the next BULK_TX_MAX_ISSUES issues of the first one's project, all reassigned to a member who
+// is neither the owner (an actor is never notified) nor the first one's current assignee, so the issues change
+// on every run and each notifies.
+const bulkIssues = walk.issues.filter((i) => i.projectId === walk.issues[0]!.projectId).slice(EDITS, EDITS + BULK_TX_MAX_ISSUES);
+const bulkAssignee = walk.memberIds.find((m) => m !== userId && m !== bulkIssues[0]?.assigneeId);
+if (bulkIssues.length < BULK_TX_MAX_ISSUES || bulkAssignee === undefined) fail("the workspace has too few issues or members for the bulk edit");
+await syncSession(mainToken, walk, walk.issues.slice(0, EDITS), stamp, uploaded, { issues: bulkIssues, assigneeId: bulkAssignee });
+console.error(`edits: ${EDITS}, bulk edit: ${bulkIssues.length} issues, attachments removed: ${uploaded.length}`);
 // Leave no session behind.
 await call(ROUTE.signOut, "/api/auth/sign-out", { token: mainToken });
 

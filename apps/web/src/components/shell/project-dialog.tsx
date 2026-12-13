@@ -36,14 +36,25 @@ export function keyProblem(store: WorkspaceStore, key: string, projectId: string
  * the chosen one ringed in water, and its name written beside the group, so the choice is never colour
  * alone.
  */
-export function ProjectColorPicker({ value, onChange, label = "Colour" }: { value: LabelColor; onChange: (c: LabelColor) => void; label?: string }) {
+export function ProjectColorPicker({
+  value,
+  onChange,
+  label = "Colour",
+  keys = PROJECT_KEYS,
+}: {
+  value: LabelColor;
+  onChange: (c: LabelColor) => void;
+  label?: string;
+  /** The keys offered: a project's (every key but grey) by default; a label takes all ten. */
+  keys?: readonly LabelColor[];
+}) {
   const name = useId();
   return (
     <fieldset className="flex flex-col gap-1.5">
       <legend className="mb-1.5 text-sm font-semibold">{label}</legend>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <div className="-ml-1 flex flex-wrap">
-          {PROJECT_KEYS.map((key) => (
+          {keys.map((key) => (
             <label
               key={key}
               title={capitalised(key)}

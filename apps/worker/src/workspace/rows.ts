@@ -66,6 +66,7 @@ export const ENTITY_COLUMNS: { readonly [E in EntityName]: { readonly [F in keyo
     createdAt: "created_at",
     updatedAt: "updated_at",
     priority: "priority",
+    sortOrder: "sort_order",
   },
   member: { userId: "user_id", role: "role", name: "name", image: "image", joinedAt: "joined_at" },
   workflow_state: { id: "id", projectId: "project_id", name: "name", category: "category", position: "position" },

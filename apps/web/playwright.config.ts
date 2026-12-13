@@ -17,6 +17,8 @@ const local = "--env local";
 
 export default defineConfig({
   testDir: "e2e",
+  // Loads the perf seed (10,000 issues) once, after the web server is up (Task 2.5).
+  globalSetup: "./e2e/global-setup.ts",
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
   retries: process.env.CI ? 1 : 0,

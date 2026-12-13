@@ -58,6 +58,13 @@ describe("labelName", () => {
     expect(labelNameKey(" Bug")).toBe(labelNameKey("bUG "));
     expect(labelNameKey("Ärger")).toBe(labelNameKey("ärger"));
   });
+  it("labelNameKey treats composed and decomposed accents as one name (NFC)", () => {
+    const composed = "Café";
+    const decomposed = "Café";
+    expect(composed).not.toBe(decomposed);
+    expect(labelNameKey(composed)).toBe(labelNameKey(decomposed));
+    expect(labelNameKey(` ${decomposed.toUpperCase()} `)).toBe("café");
+  });
 });
 
 describe("labelColor and issuePriority", () => {

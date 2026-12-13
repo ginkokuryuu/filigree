@@ -12,6 +12,7 @@ import { workspaceObjectName, type RejectCode } from "@filigree/sync";
 import { reaction, when } from "mobx";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { DisplaySettings } from "./display";
 import { deleteLocalDatabases, openPersistence, type Persistence } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
 import { SyncClient, type AccessCheck, type SyncClientOptions } from "@/sync/sync-client";
@@ -36,6 +37,8 @@ export interface WorkspaceRuntime {
   user: SessionUser;
   store: WorkspaceStore;
   client: SyncClient;
+  /** Each list or board page's display settings (Task 2.5), read when the workspace opened. */
+  display: DisplaySettings;
 }
 
 export interface RuntimeHandlers {
@@ -150,6 +153,7 @@ async function open(
   const persistence = await openPersistence({ userId: user.id, workspaceId: workspace.id });
   const store = new WorkspaceStore(persistence, { userId: user.id });
   await store.load();
+  const display = new DisplaySettings(persistence, await persistence.loadDisplays().catch(() => new Map<string, unknown>()));
   const client = new SyncClient({
     workspaceId: workspace.id,
     object: workspaceObjectName(workspace.id),
@@ -181,7 +185,7 @@ async function open(
     cancelStart();
     stopNotifications();
   };
-  return { runtime: { workspace, user, store, client }, persistence, cancelSync };
+  return { runtime: { workspace, user, store, client, display }, persistence, cancelSync };
 }
 
 /** The open runtime for this workspace and user, opening it (and closing any other) if needed. */
@@ -208,7 +212,7 @@ export async function closeWorkspace(): Promise<void> {
     const { runtime, persistence, cancelSync } = await closing.opening;
     cancelSync();
     runtime.client.stop();
-    persistence.close();
+    await persistence.close();
   } catch {
     // It never opened.
   }
@@ -314,12 +318,23 @@ function scheduleMeRetry(): void {
     meRetryTimer = null;
     void loadMe(true);
   }, delay);
+  // Back online: ask at once instead of waiting out the backoff (up to 30 s; B-M1).
+  globalThis.addEventListener?.("online", retryMeNow);
+}
+
+/** The browser came back online while a retry waits: the retry runs now. */
+function retryMeNow(): void {
+  if (meRetryTimer === null) return;
+  clearTimeout(meRetryTimer);
+  meRetryTimer = null;
+  void loadMe(true);
 }
 
 function stopMeRetry(): void {
   if (meRetryTimer !== null) clearTimeout(meRetryTimer);
   meRetryTimer = null;
   meRetryAttempt = 0;
+  globalThis.removeEventListener?.("online", retryMeNow);
 }
 
 /**

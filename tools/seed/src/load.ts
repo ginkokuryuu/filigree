@@ -2,12 +2,12 @@
 //   DEV_ENDPOINTS_KEY=<key> pnpm seed:load --url <origin> --preset <name> --slug <slug>
 //     [--tables <t1,t2,…>] [--comments-per-issue <n>] [--activity-per-issue <n>]
 // Generates the preset locally and posts `seed/workspace`. A new workspace then gets the rows of
-// `--tables` (default: members, projects, workflow_states, issues), table by table, one batch per request.
+// `--tables` (default: members, projects, workflow_states, issues, labels, issue_labels), table by table, one batch per request.
 // An existing one (the slug already taken) gets only the tables `--tables` names: a top-up, such as
 // comments for the staging `loadtest` workspace (Task 2.1), against the same generated issue ids.
 // `--comments-per-issue` and `--activity-per-issue` keep at most that many of each issue's rows, so a
 // top-up fits the Free plan's 100,000 rows written a day (a comment writes 2 rows: the row and its
-// index; an activity row 1). Prints `{ workspaceId, ownerUserId }` as JSON.
+// index; an activity row 1). Prints `{ workspaceId, ownerUserId, memberUserId, issues }` as JSON.
 import { parseArgs } from "node:util";
 import { generateWorkspace, PRESETS, type SeedData, type SeedOptions } from "./generate.ts";
 
@@ -15,10 +15,13 @@ import { generateWorkspace, PRESETS, type SeedData, type SeedOptions } from "./g
 const BATCH = 100;
 
 /** The dev seed's tables, in load order (`seedRowSchemas` in the worker's dev-seed.ts). */
-const TABLES = ["members", "projects", "workflow_states", "issues", "comments", "activity"] as const;
+const TABLES = ["members", "projects", "workflow_states", "issues", "labels", "issue_labels", "comments", "activity"] as const;
 type Table = (typeof TABLES)[number];
-/** What a new workspace gets without `--tables`: comments and activity of a large preset are far over a day's rows. */
-const DEFAULT_TABLES: readonly Table[] = ["members", "projects", "workflow_states", "issues"];
+/**
+ * What a new workspace gets without `--tables`: comments and activity of a large preset are far over a day's
+ * rows. Labels are few; a preset without them (every one but `perf`) sends none.
+ */
+const DEFAULT_TABLES: readonly Table[] = ["members", "projects", "workflow_states", "issues", "labels", "issue_labels"];
 
 const { values } = parseArgs({
   options: {
@@ -107,6 +110,8 @@ const rowsOf: Record<Table, () => Record<string, unknown>[]> = {
   projects: () => data.projects.map((p) => ({ ...p, id: projectId(p.id) })),
   workflow_states: () => data.workflowStates.map((s) => ({ ...s, project_id: projectId(s.project_id) })),
   issues: () => data.issues.map((i) => ({ ...i, project_id: projectId(i.project_id) })),
+  labels: () => data.labels,
+  issue_labels: () => data.issueLabels.map((l) => ({ ...l, project_id: projectId(l.project_id) })),
   comments: () => capPerIssue(data.comments, commentsPerIssue).map((c) => ({ ...c, project_id: projectId(c.project_id) })),
   activity: () => capPerIssue(data.activity, activityPerIssue).map((a) => ({ ...a, project_id: projectId(a.project_id) })),
 };
@@ -118,4 +123,9 @@ for (const table of tables) {
   console.error(`${table}: ${rows.length}`);
 }
 
-console.log(JSON.stringify({ workspaceId: ws.workspaceId, ownerUserId: ws.ownerUserId }));
+// `memberUserId`: the first seeded member whose role is `member` (the e2e tests sign in as them); `issues` the
+// issues the preset holds.
+const member = data.members.find((m) => m.role === "member");
+console.log(
+  JSON.stringify({ workspaceId: ws.workspaceId, ownerUserId: ws.ownerUserId, memberUserId: member?.user_id ?? null, issues: data.issues.length }),
+);

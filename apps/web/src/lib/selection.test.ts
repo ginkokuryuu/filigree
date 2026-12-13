@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { Selection } from "./selection";
+
+describe("Selection (the API Task 2.7's keymap drives)", () => {
+  it("J and K move the focus through the shown order, stopping at the ends", () => {
+    const s = new Selection();
+    s.setOrder(["a", "b", "c"]);
+    expect(s.moveFocus(1)).toBe("a");
+    expect(s.moveFocus(1)).toBe("b");
+    expect(s.isFocused("b")).toBe(true);
+    expect(s.isFocused("a")).toBe(false);
+    expect(s.moveFocus(1)).toBe("c");
+    expect(s.moveFocus(1)).toBe("c");
+    expect(s.moveFocus(-1)).toBe("b");
+    const fresh = new Selection();
+    fresh.setOrder(["a", "b", "c"]);
+    expect(fresh.moveFocus(-1)).toBe("c");
+  });
+
+  it("X toggles the focused issue; Shift selects a range from the last toggled one", () => {
+    const s = new Selection();
+    s.setOrder(["a", "b", "c", "d", "e"]);
+    s.moveFocus(1);
+    s.toggle();
+    expect(s.ids).toEqual(["a"]);
+    s.selectRange("d");
+    expect(s.ids).toEqual(["a", "b", "c", "d"]);
+    s.toggle("b");
+    expect(s.ids).toEqual(["a", "c", "d"]);
+    expect(s.size).toBe(3);
+    s.clear();
+    expect(s.size).toBe(0);
+  });
+
+  it("drops selected and focused issues the page no longer shows", () => {
+    const s = new Selection();
+    s.setOrder(["a", "b", "c"]);
+    s.toggle("a");
+    s.toggle("c");
+    s.focus("c");
+    s.setOrder(["a", "b"]);
+    expect(s.ids).toEqual(["a"]);
+    expect(s.focusedId).toBeNull();
+  });
+});

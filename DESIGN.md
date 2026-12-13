@@ -199,6 +199,31 @@ components:
     typography: "{typography.title}"
     height: "{spacing.header}"
     padding: "0 16px"
+  checkbox:
+    backgroundColor: "{colors.field}"
+    rounded: "{rounded.mark}"
+    size: "14px"
+  checkbox-checked:
+    backgroundColor: "{colors.ink}"
+    textColor: "{colors.sheet}"
+    rounded: "{rounded.mark}"
+    size: "14px"
+  board-column:
+    backgroundColor: "{colors.group}"
+    rounded: "{rounded.box}"
+    width: "{spacing.column}"
+  board-card:
+    backgroundColor: "{colors.field}"
+    textColor: "{colors.ink}"
+    typography: "{typography.body}"
+    rounded: "{rounded.box}"
+    padding: "10px 12px"
+  bulk-bar:
+    backgroundColor: "{colors.field}"
+    textColor: "{colors.ink}"
+    typography: "{typography.body}"
+    rounded: "{rounded.box}"
+    padding: "8px 8px 8px 12px"
 ---
 
 # Design System: Filigree
@@ -312,13 +337,17 @@ Page-header key chip: 11px, 700, +0.08em, hairline box.
 
 A fixed app shell on a 16px gutter. Left, the 240px legend panel; below 768px it becomes a 256px drawer behind a 48px top bar on the legend ground. The work area opens with the double neat-line, then the 56px page header (title, key chip, count, controls, one primary button), then on the issue list the 40px legend strip (each state's symbol, name and count; below 640px symbol and count only, still named `<State>, <count>` for assistive tech), then a 28px caps column header (from 768px), then sticky 34px group bands and 40px rows.
 
-List rows use one grid shared with the column header and the group bands: 64px key (from 640px), 16px symbol, flexible title, 56px date (from 768px), 24px avatar, 12px column gap.
+The page header's tools (the filter box, Filter, Display and the list/board switch) sit beside the title from 1024px; below it they take a 44px row of their own under the title, icons only.
+
+List rows use one grid shared with the column header and the group bands: 14px checkbox, 16px priority, 64px key (from 640px), 16px status symbol, flexible title (with up to two label chips at its end, from 1024px), 56px created and updated dates (from 768px), 24px avatar, 12px column gap. The Display menu's properties drop their columns. The grid names its status and title lines, so a group band puts its collapse button over the checkbox, priority and key columns, its symbol over the status column, and its name over the titles.
+
+The board: one 320px column per workflow state, in workflow order, 16px apart inside a 16px inset; the board scrolls sideways and each column scrolls on its own.
 
 The issue page centres a 768px text column (plus 16px gutters inside it) in the space left of the 288px properties panel; below 1024px the properties stack and the page keeps the 16px gutter.
 
-Reserved for later tasks, tokens already set: board columns 320px; the command palette 640px wide. Everything else about those surfaces is open for their tasks.
+Reserved for a later task, token already set: the command palette 640px wide. Everything else about it is open for Task 2.7.
 
-Breakpoints: 640px (key column appears; legend strip shows names), 768px (sidebar replaces drawer; dates and column header appear; toasts move bottom-right), 1024px (properties panel beside the text column).
+Breakpoints: 640px (key column appears; legend strip shows names), 768px (sidebar replaces drawer; dates and column header appear; toasts move bottom-right), 1024px (properties panel beside the text column; label chips in rows; the page header's tools beside the title).
 
 ### Named Rules
 **The Density Rule.** List rows are 40px, nav rows 32px, group bands 34px. On coarse pointers and in the drawer, every row, group band, menu item, button, icon button and input grows to 44px; density never wins over touch.
@@ -356,7 +385,7 @@ Semibold, compact, no lift.
 - **Error:** urgent border with a faint urgent ring.
 
 ### Chips
-- **Label chip** (`label-chip`): 20px tall, field ground, hairline, 3px radius, 11.5px 600 ink text, an 8px square swatch in the label colour, 5px gap. At most two per row, then `+n` in the same chip. Utility exists; the label field arrives in Phase 2.
+- **Label chip** (`label-chip`): 20px tall, field ground, hairline, 3px radius, 11.5px 600 ink text, an 8px square swatch in the label colour, 5px gap. At most two per row, then `+n` in the same chip.
 - **Key chip** (page header): 11px 700 +0.08em ink-2 in a hairline box.
 
 ### Navigation (the legend panel)
@@ -366,13 +395,34 @@ Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16
 - **Row:** 40px (44px on touch), hairline below, whole row is a link.
 - **Hover:** the hover tint.
 - **Keyboard focus (J/K):** the selected tint plus a full 2px water outline inset on the row. Never a one-sided bar.
-- **X selection:** the selected tint plus a checked box at the row's start; the box appears on hover or focus. The selection tint is set; the checkbox component itself (and its checked fill) is open for Task 2.5. Its boundary is the control token.
-- **Sticky group header:** the opaque group band with a hairline below, on the rows' grid: collapse button, state symbol, name and count, and a "+" at the end.
+- **X selection:** the selected tint plus a checked box at the row's start; the box appears on hover or focus (always on coarse pointers, and on every row while anything is selected). A selected row keeps its tint under the pointer.
+- **Sticky group header:** the opaque group band with a hairline below, on the rows' grid: collapse button, the group's symbol (a state's or priority's shape, an assignee's avatar, a label's swatch), name and count, and a "+" at the end for a state group.
+- **In-place pickers:** the priority and status symbols, the label chips and the avatar are buttons over the row's link (a hover tint with a 2px radius, a hit area 4px past the symbol, 12px on coarse pointers). A row without labels shows a 14px ink-2 tag icon in their place on hover or focus.
 - **Pending key** (`WEB-?`) and **unconfirmed field:** the `unconfirmed` utility, a 1px dotted underline in ink-3 with a 3px offset, removed on acknowledgement. No spinner.
 - **Agent badge** (`agent-badge`): after an actor's name; an 18px outlined tag, 10.5px 700 capitals at +0.08em in ink-2, hairline, 3px radius. Utility exists; first used with the activity feed.
 
-### Drag (board and list, later tasks)
-The source drops to 0.4 opacity; the overlay is a card on the field ground with the overlay shadow, not rotated; the drop indicator is a 2px water line. These are tokens (`--drag-source`, `--drop`, `--overlay-shadow`); the card component and the board column ground are open for their tasks.
+### Checkbox
+- **Style** (`checkbox`): 14px square, 2px radius (a mark), 1px control boundary (ink-3, at least 3:1) on the field ground; hover takes an ink-2 boundary.
+- **Checked** (`checkbox-checked`): an ink fill and ink boundary with a sheet-coloured check (lucide's check at 12px, the 1.5px stroke). Not water: the Water-Is-Rare Rule keeps the one water fill for the primary action, and the selected row's water tint already says "selected".
+- **Focus:** a 2px water outline at 2px offset. The hit area reaches 5px past the box (24px), 15px on coarse pointers (44px).
+
+### Board
+- **Column** (`board-column`): 320px on the opaque group band, 3px radius, no rule; a 34px header (44px on touch) with the state symbol, the name in 700, the count in ink-2 tabular numerals and "+" at the end; cards 8px apart inside an 8px inset. A column under a drag takes a hairline ring.
+- **Card** (`board-card`): field ground, hairline, 3px radius, no shadow (it sits on the sheet), 10px by 12px padding, 6px between its lines: status symbol, key in `key-ref` ink-2 and the 20px avatar at the end; the title in at most two lines; priority and label chips. Hover takes an ink-3 edge; keyboard focus a 2px water outline inside its edge; a selected card a 10% water mix on the field.
+
+### Drag (board)
+The source drops to 0.4 opacity; the overlay is the card on the field ground with an ink-3 edge and the overlay shadow, not rotated, with no drop animation; the drop indicator is a 2px water line between the cards (`--drag-source`, `--drop`, `--overlay-shadow`). Within a column, cards move only in manual order; across columns, a drop changes the state.
+
+### Bulk bar
+With a selection, a toolbar floats 16px above the bottom of the list, centred (`bulk-bar`, a floating overlay: popover ground, hairline, overlay shadow): the count in 600 tabular numerals, a hairline divider, Status, Priority, Assignee and Labels as 32px outline pickers (44px on touch), and Clear. It wraps on a phone. It never offers delete.
+
+### Pickers, Display and Filter menus
+- **Status, priority, assignee:** menus of radio items, each with its legend symbol or avatar, under a caps label.
+- **Labels:** a popover: a search field ruled off at the top ("Find or create a label…"), then the labels with their swatches, a check on those every chosen issue has (a count on those some have), and **Create label "…"** with a plus when no label has the typed name. Arrow keys move the active row (the accent tint); Enter takes it.
+- **Display:** Layout, Group by, Order by (radio items) and Properties (check items) under caps labels; Reset to default when changed. The Display button carries a 7px ink dot ringed in the sheet when the page is not at its default.
+- **Filter:** submenus of check items per field (Status, Assignee, Priority, Label), each with its symbol; the button shows the number of active values.
+- **Layout switch:** list and board icons in one hairline box; the current one takes the selected tint and ink.
+- **Legend strip:** a state in the filter is pressed: the selected tint and semibold text.
 
 ### Overlays
 - **Dialog:** popover ground, hairline ring, overlay shadow, 3px radius, scrim behind with no blur. Its heading is in sentence case in the Title style (700, 19px/24px, ink) ("New issue", "New project", "Remove member"), with any helper sentence under it in ink-2; never small caps.

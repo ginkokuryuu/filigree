@@ -1,0 +1,262 @@
+// The issue list (UI layout spec §3), virtualized with TanStack Virtual: 40px rows (44px on coarse
+// pointers), 34px group bands that stick while their rows scroll, overscan 10. Only the rows in view are
+// in the DOM, so a 10,000-issue project renders a few dozen. Groups come from `groupIssues` as ids; each
+// row reads its own issue from the store.
+import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
+import { ChevronDown, Plus } from "lucide-react";
+import { observer } from "mobx-react-lite";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
+import { MemberAvatar } from "@/components/member-avatar";
+import { Button } from "@/components/ui/button";
+import type { IssueDisplay, IssueGroup } from "@/lib/display";
+import { swatchColor } from "@/lib/legend";
+import type { Selection } from "@/lib/selection";
+import { useMediaQuery } from "@/lib/use-media-query";
+import { useWorkspace } from "@/lib/workspace-runtime";
+import { cn } from "@/lib/utils";
+import { IssueRow, ROW_GRID, rowGrid } from "./issue-row";
+import { PriorityIcon } from "./priority-icon";
+import { StatusIcon } from "./status-icon";
+
+/** Rows and group bands (DESIGN.md: 40px and 34px; 44px on coarse pointers). */
+const ROW_PX = 40;
+const GROUP_PX = 34;
+const TOUCH_PX = 44;
+export const OVERSCAN = 10;
+
+type Item = { kind: "group"; group: IssueGroup } | { kind: "row"; id: string; groupId: string };
+
+/** What the page can ask of the list: the legend strip's jump. */
+export interface VirtualIssueListHandle {
+  /** Expands the group, scrolls its band to the top (instantly) and focuses its collapse button. */
+  jumpTo(groupId: string): void;
+}
+
+/** The symbol before a group's name: the state's, the priority's, the assignee's avatar, the label's swatch. */
+const GroupSymbol = observer(function GroupSymbol({ group }: { group: IssueGroup }) {
+  const { store } = useWorkspace();
+  if (group.category !== undefined) return <StatusIcon category={group.category} className="size-[15px]" />;
+  if (group.priority !== undefined) return <PriorityIcon priority={group.priority} className="size-[15px]" />;
+  if (group.groupId.startsWith("assignee:")) {
+    const member = store.members.get(group.groupId.slice("assignee:".length));
+    return <MemberAvatar name={member?.name ?? null} image={member?.image ?? null} className="size-4" />;
+  }
+  if (group.groupId.startsWith("label:")) {
+    const label = store.labels.get(group.groupId.slice("label:".length));
+    return label ? (
+      <span aria-hidden className="mx-1 size-2 rounded-[1px]" style={{ background: swatchColor(label.color) }} />
+    ) : (
+      <span aria-hidden className="mx-1 size-2 rounded-[1px] border border-ink-3" />
+    );
+  }
+  return <span aria-hidden />;
+});
+
+/**
+ * A sticky group band, on the rows' grid: the collapse button over the checkbox and priority (and key)
+ * columns, the symbol over the status column, the name and count over the titles, and "+" (a state group)
+ * at the end.
+ */
+function GroupBand({
+  group,
+  grid,
+  collapsed,
+  onToggle,
+  onNewIssue,
+}: {
+  group: IssueGroup;
+  grid: CSSProperties;
+  collapsed: boolean;
+  onToggle: () => void;
+  onNewIssue: ((group: IssueGroup) => void) | undefined;
+}) {
+  return (
+    <div data-group-id={group.groupId} style={grid} className={cn(ROW_GRID, "h-group items-center border-b bg-group pr-2 pointer-coarse:h-touch")}>
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        aria-label={`${collapsed ? "Expand" : "Collapse"} ${group.label}`}
+        onClick={onToggle}
+        className="col-[1/status-start] -ml-1.5 grid size-7 place-items-center rounded-md text-ink-2 outline-none hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring pointer-coarse:size-11"
+      >
+        <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", collapsed && "-rotate-90")} />
+      </button>
+      <span className="col-[status] flex justify-center">
+        <GroupSymbol group={group} />
+      </span>
+      <div className="col-[title-start/-1] flex min-w-0 items-center gap-2">
+        <h2 className="flex min-w-0 items-center gap-2 text-sm font-bold">
+          <span className="truncate">{group.label}</span>
+          <span className="font-normal text-ink-2 tabular-nums">{group.issueIds.length}</span>
+        </h2>
+        {onNewIssue !== undefined && group.category !== undefined && (
+          <Button variant="ghost" size="icon-sm" aria-label={`New issue in ${group.label}`} onClick={() => onNewIssue(group)} className="ml-auto text-ink-2">
+            <Plus aria-hidden />
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export const VirtualIssueList = observer(function VirtualIssueList({
+  groups,
+  display,
+  selection,
+  label,
+  onNewIssue,
+  handle,
+}: {
+  groups: IssueGroup[];
+  display: IssueDisplay;
+  selection: Selection;
+  /** The list's accessible name ("Issues in Website"). */
+  label: string;
+  /** "+" on a state group's band. */
+  onNewIssue?: (group: IssueGroup) => void;
+  handle?: Ref<VirtualIssueListHandle>;
+}) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const coarse = useMediaQuery("(pointer: coarse)");
+  const headers = display.groupBy !== "none";
+
+  const items = useMemo(() => {
+    const out: Item[] = [];
+    for (const group of groups) {
+      if (headers) out.push({ kind: "group", group });
+      if (!collapsed.has(group.groupId)) for (const id of group.issueIds) out.push({ kind: "row", id, groupId: group.groupId });
+    }
+    return out;
+  }, [groups, collapsed, headers]);
+  const headerIndexes = useMemo(() => items.flatMap((item, i) => (item.kind === "group" ? [i] : [])), [items]);
+
+  // The issues as shown, for J/K and range selection; an issue in two label groups counts once.
+  useEffect(() => {
+    const seen = new Set<string>();
+    const order: string[] = [];
+    for (const item of items) {
+      if (item.kind !== "row" || seen.has(item.id)) continue;
+      seen.add(item.id);
+      order.push(item.id);
+    }
+    selection.setOrder(order);
+  }, [items, selection]);
+
+  const activeHeader = useRef(0);
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      // The band of the group at the top stays rendered (and sticks) while its rows scroll under it.
+      activeHeader.current = [...headerIndexes].reverse().find((i) => range.startIndex >= i) ?? -1;
+      const indexes = new Set(defaultRangeExtractor(range));
+      if (activeHeader.current >= 0) indexes.add(activeHeader.current);
+      return [...indexes].sort((a, b) => a - b);
+    },
+    [headerIndexes],
+  );
+
+  const virtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => scroller.current,
+    estimateSize: (i) => (coarse ? TOUCH_PX : items[i]?.kind === "group" ? GROUP_PX : ROW_PX),
+    getItemKey: (i) => {
+      const item = items[i]!;
+      return item.kind === "group" ? `g:${item.group.groupId}` : `r:${item.groupId}:${item.id}`;
+    },
+    overscan: OVERSCAN,
+    rangeExtractor,
+  });
+  useEffect(() => virtualizer.measure(), [coarse, virtualizer]);
+
+  const toggle = (groupId: string) =>
+    setCollapsed((c) => {
+      const next = new Set(c);
+      if (!next.delete(groupId)) next.add(groupId);
+      return next;
+    });
+
+  const pendingJump = useRef<string | null>(null);
+  const [jumpTick, setJumpTick] = useState(0);
+  useImperativeHandle(
+    handle,
+    () => ({
+      jumpTo(groupId) {
+        pendingJump.current = groupId;
+        if (collapsed.has(groupId)) {
+          setCollapsed((c) => {
+            const next = new Set(c);
+            next.delete(groupId);
+            return next;
+          });
+        } else {
+          setJumpTick((t) => t + 1);
+        }
+      },
+    }),
+    [collapsed],
+  );
+  // After the expand (or at once), scroll the band to the top and focus its visible collapse button.
+  useEffect(() => {
+    const groupId = pendingJump.current;
+    if (groupId === null) return;
+    const index = items.findIndex((item) => item.kind === "group" && item.group.groupId === groupId);
+    if (index < 0) return;
+    pendingJump.current = null;
+    // Instant: the jump is a state change, not motion.
+    virtualizer.scrollToIndex(index, { align: "start" });
+    const focus = (tries: number) => {
+      const band = scroller.current?.querySelector<HTMLElement>(`[data-group-id="${CSS.escape(groupId)}"]`);
+      // The first visible button: below 640px the band's first collapse button is display:none.
+      const target = band ? [...band.querySelectorAll<HTMLElement>("button[aria-expanded]")].find((b) => b.offsetParent !== null) : undefined;
+      if (target) target.focus({ preventScroll: true });
+      else if (tries > 0) requestAnimationFrame(() => focus(tries - 1));
+    };
+    requestAnimationFrame(() => focus(5));
+  }, [items, jumpTick, virtualizer]);
+
+  const grid = useMemo(() => rowGrid(display.properties), [display.properties]);
+  const virtualItems = virtualizer.getVirtualItems();
+
+  return (
+    <div ref={scroller} role="region" aria-label={label} className="relative min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
+      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        {virtualItems.map((v) => {
+          const item = items[v.index];
+          if (item === undefined) return null;
+          const sticky = item.kind === "group" && v.index === activeHeader.current;
+          return (
+            <div
+              key={v.key}
+              data-index={v.index}
+              className={cn("left-0 w-full", sticky ? "sticky top-0 z-20" : "absolute top-0", item.kind === "group" && !sticky && "z-10")}
+              style={sticky ? { height: v.size } : { height: v.size, transform: `translateY(${v.start}px)` }}
+            >
+              {item.kind === "group" ? (
+                <GroupBand group={item.group} grid={grid} collapsed={collapsed.has(item.group.groupId)} onToggle={() => toggle(item.group.groupId)} onNewIssue={onNewIssue} />
+              ) : (
+                <IssueRow issueId={item.id} properties={display.properties} selection={selection} grid={grid} />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
+/** The caps column header over the list, on the rows' grid. */
+export function ColumnHeader({ properties }: { properties: IssueDisplay["properties"] }) {
+  const has = (p: IssueDisplay["properties"][number]) => properties.includes(p);
+  return (
+    <div aria-hidden style={rowGrid(properties)} className={cn(ROW_GRID, "caps hidden h-7 items-center border-b md:grid")}>
+      <span />
+      {has("priority") && <span />}
+      {has("key") && <span>Ref</span>}
+      <span />
+      <span>Title</span>
+      {has("created") && <span className="text-right">Created</span>}
+      {has("updated") && <span className="text-right">Updated</span>}
+      {has("assignee") && <span />}
+    </div>
+  );
+}

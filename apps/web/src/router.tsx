@@ -9,8 +9,9 @@ import { announceDiscarded, installSessionListener, startSession } from "@/lib/w
 import { InboxPage, validateInboxSearch } from "@/routes/inbox";
 import { InvitePage } from "@/routes/invite.$token";
 import { IssuePage } from "@/routes/issue.$key";
-import { IssuesPage, validateIssuesSearch } from "@/routes/issues";
+import { IssuesPage, MyIssuesPage, validateIssuesSearch, validateMyIssuesSearch } from "@/routes/issues";
 import { SettingsIndex, SettingsLayout } from "@/routes/settings";
+import { LabelsPage } from "@/routes/settings.labels";
 import { MembersPage } from "@/routes/settings.members";
 import { ProfilePage } from "@/routes/settings.profile";
 import { ProjectsPage } from "@/routes/settings.projects";
@@ -51,6 +52,13 @@ const issuesRoute = createRoute({
   component: IssuesPage,
 });
 
+const myIssuesRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/my-issues",
+  validateSearch: validateMyIssuesSearch,
+  component: MyIssuesPage,
+});
+
 const inboxRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/inbox",
@@ -65,6 +73,7 @@ const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, pa
 const settingsProfileRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/profile", component: ProfilePage });
 const settingsMembersRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/members", component: MembersPage });
 const settingsProjectsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/projects", component: ProjectsPage });
+const settingsLabelsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/labels", component: LabelsPage });
 
 const routeTree = rootRoute.addChildren([
   signInRoute,
@@ -72,9 +81,10 @@ const routeTree = rootRoute.addChildren([
   inviteRoute,
   workspaceRoute.addChildren([
     issuesRoute,
+    myIssuesRoute,
     inboxRoute,
     issueRoute,
-    settingsRoute.addChildren([settingsIndexRoute, settingsProfileRoute, settingsMembersRoute, settingsProjectsRoute]),
+    settingsRoute.addChildren([settingsIndexRoute, settingsProfileRoute, settingsMembersRoute, settingsProjectsRoute, settingsLabelsRoute]),
   ]),
 ]);
 

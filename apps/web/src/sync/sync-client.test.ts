@@ -56,6 +56,7 @@ const issue = (id: string, projectId: string, over: Partial<Issue> = {}): Issue 
   createdAt: 1,
   updatedAt: 1,
   priority: 0,
+  sortOrder: null,
   ...over,
 });
 
@@ -190,6 +191,9 @@ function track(inner: Persistence): Tracked {
       return record(Promise.reject(new Error("QuotaExceededError")));
     },
     deleteOutbox: (ids) => record(inner.deleteOutbox(ids)),
+    loadDisplay: (page) => inner.loadDisplay(page),
+    loadDisplays: () => inner.loadDisplays(),
+    saveDisplay: (page, value) => inner.saveDisplay(page, value),
     close: () => inner.close(),
   };
 }

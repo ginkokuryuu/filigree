@@ -93,6 +93,34 @@ describe("seed", () => {
     expect(d.members).toHaveLength(40);
   });
 
+  it("the perf preset is 10,000 issues in one project, a few labels, no comments and no activity", () => {
+    const d = generateWorkspace(PRESETS.perf);
+    expect(d.projects).toHaveLength(1);
+    expect(d.issues).toHaveLength(10_000);
+    expect(d.comments).toEqual([]);
+    expect(d.activity).toEqual([]);
+    expect(d.labels.length).toBeGreaterThanOrEqual(3);
+    expect(d.labels.length).toBeLessThanOrEqual(8);
+    const issueIds = new Set(d.issues.map((i) => i.id));
+    const labelIds = new Set(d.labels.map((l) => l.id));
+    expect(d.issueLabels.length).toBeGreaterThan(0);
+    for (const link of d.issueLabels) {
+      expect(issueIds.has(link.issue_id) && labelIds.has(link.label_id)).toBe(true);
+      expect(link.project_id).toBe(d.projects[0]!.id);
+    }
+    // At most one link per issue and label.
+    expect(new Set(d.issueLabels.map((l) => `${l.issue_id}:${l.label_id}`)).size).toBe(d.issueLabels.length);
+  });
+
+  it("labels never change the other presets' rows", () => {
+    // The staging loadtest workspace was seeded once: its ids must stay what they were.
+    const before = generateWorkspace({ ...small });
+    expect(before.labels).toEqual([]);
+    expect(before.issueLabels).toEqual([]);
+    const withLabels = generateWorkspace({ ...small, labels: 4 });
+    expect({ ...withLabels, labels: [], issueLabels: [] }).toEqual(before);
+  });
+
   it("generated ids are unique", () => {
     // The large preset: every id of every table, 700,000-odd of them.
     const d = generateWorkspace(PRESETS.large);

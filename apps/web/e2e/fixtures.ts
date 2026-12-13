@@ -7,6 +7,8 @@ import {
   type APIRequestContext,
   type Browser,
   type BrowserContext,
+  type BrowserContextOptions,
+  type Locator,
   type Page,
   type WebSocketRoute,
 } from "@playwright/test";
@@ -47,8 +49,8 @@ async function devSession(request: APIRequestContext, userId: string): Promise<s
  * makes the cookie non-`Secure`, which Chromium refuses for a `__Host-` name ("Invalid cookie
  * fields"). Chromium still sends a `Secure` cookie to http://localhost.
  */
-async function signedInContext(browser: Browser, token: string): Promise<BrowserContext> {
-  const context = await browser.newContext({ baseURL: BASE_URL });
+async function signedInContext(browser: Browser, token: string, options: BrowserContextOptions = {}): Promise<BrowserContext> {
+  const context = await browser.newContext({ ...options, baseURL: BASE_URL });
   const url = BASE_URL.replace(/^http:/, "https:");
   await context.addCookies([{ name: SESSION_COOKIE, value: token, url, secure: true, httpOnly: true, sameSite: "Lax" }]);
   return context;
@@ -230,6 +232,9 @@ export async function createIssue(page: Page, title: string): Promise<void> {
 /** The list row of the issue titled `title`. */
 export const issueRow = (page: Page, title: string) => page.getByRole("link", { name: new RegExp(`\\b${escape(title)}$`) });
 
+/** The id of the issue a list row's link opens: the row (Task 2.5) carries it, around the link. */
+export const issueIdOf = (link: Locator) => link.locator("xpath=ancestor-or-self::*[@data-issue-id][1]").getAttribute("data-issue-id");
+
 /** Renames the issue open on the issue page: click the title, type, Enter. */
 export async function renameOpenIssue(page: Page, title: string): Promise<void> {
   await issueTitle(page).getByRole("button").click();
@@ -275,3 +280,64 @@ function routed(person: Person): SocketSwitch {
   if (person.sockets === null) throw new Error(`call routeSockets(${person.userId}) before opening the page`);
   return person.sockets;
 }
+
+// --- the perf seed (Task 2.5) ---
+
+/** The environment variable global-setup.ts passes the perf workspace in. */
+export const PERF_SEED_ENV = "FILIGREE_E2E_PERF_SEED";
+
+/** The `perf` preset as global-setup.ts loaded it: 10,000 issues in one project. */
+export interface PerfSeed {
+  slug: string;
+  workspaceId: string;
+  /** The seed's first member, the owner. */
+  ownerUserId: string;
+  /** A seed member with the `member` role. */
+  memberUserId: string;
+  projectKey: string;
+  issues: number;
+}
+
+export function perfSeed(): PerfSeed {
+  const raw = process.env[PERF_SEED_ENV];
+  if (raw === undefined) throw new Error(`${PERF_SEED_ENV} is not set: global-setup.ts loads the perf seed`);
+  return JSON.parse(raw) as PerfSeed;
+}
+
+/**
+ * A signed-in browser for `userId` (an existing user), with one page; `options` set the context's viewport,
+ * colour scheme and the like. Close its context when done.
+ */
+export async function personAs(
+  browser: Browser,
+  request: APIRequestContext,
+  userId: string,
+  options: BrowserContextOptions = {},
+): Promise<Person> {
+  const token = await devSession(request, userId);
+  const context = await signedInContext(browser, token, options);
+  // The seed's members have pictures on a host that does not exist: answer at once instead of a DNS failure each.
+  await context.route("https://avatars.example.com/**", (route) => route.fulfill({ status: 404 }));
+  return { userId, token, context, page: await context.newPage(), sockets: null };
+}
+
+/**
+ * Opens `url` and waits until the app is caught up; the perf snapshot is about 60 pages. Below 768px the
+ * sync status is in the closed drawer, so a narrow page waits for the header's count instead.
+ */
+export async function openPerf(page: Page, url: string): Promise<void> {
+  await page.goto(url);
+  const narrow = (page.viewportSize()?.width ?? 1280) < 768;
+  // The header's count shows once the snapshot has loaded.
+  if (narrow) await expect(headerCount(page)).toBeVisible({ timeout: 60_000 });
+  else await expect(syncStatus(page)).toHaveAttribute("data-status", "live", { timeout: 60_000 });
+}
+
+/** The page header's count (the issues the page shows): `10000 issues` to assistive tech. */
+export const headerCount = (page: Page) => page.locator("main header").locator(".tabular-nums").first();
+
+/** What `headerCount` reads for `n` issues. */
+export const issuesText = (n: number) => new RegExp(`^${n} issues?$`);
+
+/** Perf tests open 10,000 issues in one or two browsers. */
+export const PERF_TIMEOUT_MS = 120_000;

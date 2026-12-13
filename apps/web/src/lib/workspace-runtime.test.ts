@@ -46,7 +46,7 @@ async function localCopy(userId: string): Promise<void> {
     projectId: "p1",
     ops: [{ kind: "issue.update", issueId: "i1", patch: { title: "unsent" } }],
   });
-  p.close();
+  await p.close();
 }
 
 const filigreeDatabases = async () =>
@@ -226,6 +226,37 @@ describe("session and local data", () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(1);
       expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a failed /api/me is asked again as soon as the browser is back online (B-M1)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      cacheUser("x");
+      restoreSession();
+      let online = false;
+      const fetchMock = vi.fn(async () => {
+        if (!online) throw new TypeError("network down");
+        return new Response(JSON.stringify(meOf("x")), { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await loadMe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(meConfirmed()).toBe(false);
+      // Back online long before the next retry (1 s): asked at once, not when the backoff fires.
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      await flush();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(meConfirmed()).toBe(true);
+      // Confirmed: the backoff and the listener are gone.
+      await vi.advanceTimersByTimeAsync(60_000);
+      window.dispatchEvent(new Event("online"));
+      await flush();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

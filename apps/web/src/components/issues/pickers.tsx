@@ -1,0 +1,412 @@
+// The field pickers (UI layout spec §3–§5): status, priority, assignee and labels, opened in place on a
+// list row, a board card, the issue page and the bulk bar. Each takes the issues it changes (one, or the
+// selection) and renders its own trigger. Changes are optimistic; `applyToIssues` sends one transaction per
+// project (decision 0004: one scope per transaction) of at most `BULK_TX_MAX_ISSUES` issues each.
+import {
+  can,
+  canSeeProject,
+  LABEL_COLORS,
+  labelNameKey,
+  type IssuePatch,
+  type Label,
+  type LabelColor,
+  type Member,
+  type Priority,
+} from "@filigree/domain";
+import { BULK_TX_MAX_ISSUES, type Op } from "@filigree/sync";
+import { Check, Plus } from "lucide-react";
+import { observer } from "mobx-react-lite";
+import { useId, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { MemberAvatar } from "@/components/member-avatar";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { PRIORITY_LABELS, PRIORITY_ORDER } from "@/lib/display";
+import { byOrder, legendOf, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
+import { swatchColor } from "@/lib/legend";
+import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
+import { cn } from "@/lib/utils";
+import { uuidv7 } from "@/sync/sync-client";
+import type { IssueView, WorkspaceStore } from "@/store/workspace-store";
+import { PriorityIcon } from "./priority-icon";
+import { StatusIcon } from "./status-icon";
+
+// --- changes ---
+
+/**
+ * Sends `opsOf(issue)` for every issue: grouped by project (one scope per transaction), in transactions
+ * of at most `BULK_TX_MAX_ISSUES` issues (the measured CPU cap of one commit event). Each transaction is
+ * atomic within its project; together they are not. Returns the transactions sent.
+ */
+export function applyToIssues(client: WorkspaceRuntime["client"], issues: readonly IssueView[], opsOf: (issue: IssueView) => Op[]): number {
+  const byProject = new Map<string, IssueView[]>();
+  for (const issue of issues) {
+    let list = byProject.get(issue.projectId);
+    if (list === undefined) byProject.set(issue.projectId, (list = []));
+    list.push(issue);
+  }
+  let sent = 0;
+  try {
+    for (const list of byProject.values()) {
+      for (let i = 0; i < list.length; i += BULK_TX_MAX_ISSUES) {
+        const ops = list.slice(i, i + BULK_TX_MAX_ISSUES).flatMap(opsOf);
+        if (ops.length === 0) continue;
+        client.mutate(ops);
+        sent++;
+      }
+    }
+  } catch (e) {
+    toast.error(`The change couldn't be made: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return sent;
+}
+
+/** An `issue.update` of `patch` for each issue whose fields it changes. */
+export function patchIssues(client: WorkspaceRuntime["client"], issues: readonly IssueView[], patch: IssuePatch): void {
+  applyToIssues(client, issues, (issue) => {
+    const changes = Object.entries(patch).some(([field, value]) => issue[field as keyof IssueView] !== value);
+    return changes ? [{ kind: "issue.update", issueId: issue.id, patch }] : [];
+  });
+}
+
+/** Whether the signed-in user may change issues (viewers may not; the server rejects them anyway). */
+export function useCanEdit(): boolean {
+  const { store, user } = useWorkspace();
+  const role = store.members.get(user.id)?.role;
+  return role !== undefined && can(role, "issue.write");
+}
+
+// --- shared pieces ---
+
+/** A picker's trigger: an icon (or a short value) button, quiet on the sheet, with its field in its name. */
+export const PICKER_TRIGGER =
+  "relative z-10 inline-flex min-w-0 items-center gap-1.5 rounded-sm outline-none transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none data-[state=open]:bg-muted before:absolute before:-inset-1 before:content-[''] pointer-coarse:before:-inset-3";
+
+/** The workflow-state entries the issues can move to: one project's states, or the merged entries of several. */
+function stateEntries(store: WorkspaceStore, issues: readonly IssueView[]): StateEntry[] {
+  const projects = new Set(issues.map((i) => i.projectId));
+  const states = [...store.workflowStates.values()].filter((s) => projects.has(s.projectId));
+  return legendOf(states, []).sort(byOrder(WORKFLOW));
+}
+
+/** The members who can see every project of these issues, by name. */
+export function assignableMembers(store: WorkspaceStore, issues: readonly IssueView[]): Member[] {
+  const projects = [...new Set(issues.map((i) => i.projectId))].map((id) => store.projects.get(id)).filter((p) => p !== undefined);
+  const membersOf = new Map<string, Set<string>>();
+  for (const pm of store.projectMembers.values()) {
+    let set = membersOf.get(pm.projectId);
+    if (set === undefined) membersOf.set(pm.projectId, (set = new Set()));
+    set.add(pm.userId);
+  }
+  return [...store.members.values()]
+    .filter((m) => projects.every((p) => canSeeProject(m, p, membersOf.get(p.id) ?? new Set())))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The one value every issue shares, or undefined when they differ. */
+function shared<T>(issues: readonly IssueView[], read: (i: IssueView) => T): T | undefined {
+  const first = issues[0];
+  if (first === undefined) return undefined;
+  const value = read(first);
+  return issues.every((i) => read(i) === value) ? value : undefined;
+}
+
+const MIXED = "\u0000mixed";
+const UNASSIGNED = "\u0000none";
+
+interface PickerProps {
+  issues: readonly IssueView[];
+  /** The trigger's content; the trigger itself is a button with the picker's accessible name. */
+  children: ReactNode;
+  /** The trigger's accessible name ("Status: Todo"). */
+  label: string;
+  className?: string;
+  align?: "start" | "center" | "end";
+  disabled?: boolean;
+}
+
+// --- status ---
+
+export const StatusPicker = observer(function StatusPicker({ issues, children, label, className, align = "start", disabled }: PickerProps) {
+  const { store, client } = useWorkspace();
+  const [open, setOpen] = useState(false);
+  const entries = open ? stateEntries(store, issues) : [];
+  const entryOf = (issue: IssueView) => entries.find((e) => e.states.some((s) => s.id === issue.stateId))?.id;
+  const value = open ? (shared(issues, entryOf) ?? MIXED) : MIXED;
+  const choose = (entryId: string) => {
+    const entry = entries.find((e) => e.id === entryId);
+    if (entry === undefined) return;
+    applyToIssues(client, issues, (issue) => {
+      const state = entry.states.find((s) => s.projectId === issue.projectId);
+      return state === undefined || state.id === issue.stateId ? [] : [{ kind: "issue.update", issueId: issue.id, patch: { stateId: state.id } }];
+    });
+  };
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+        {children}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-52" align={align} onClick={(e) => e.stopPropagation()}>
+        <DropdownMenuLabel>Status</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={value} onValueChange={choose}>
+          {entries.map((e) => (
+            <DropdownMenuRadioItem key={e.id} value={e.id}>
+              <StatusIcon category={e.category} />
+              <span className="truncate">{e.name}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+});
+
+// --- priority ---
+
+export const PriorityPicker = observer(function PriorityPicker({ issues, children, label, className, align = "start", disabled }: PickerProps) {
+  const { client } = useWorkspace();
+  const current = shared(issues, (i) => i.priority);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+        {children}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-44" align={align} onClick={(e) => e.stopPropagation()}>
+        <DropdownMenuLabel>Priority</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={current === undefined ? MIXED : String(current)}
+          onValueChange={(v) => patchIssues(client, issues, { priority: Number(v) as Priority })}
+        >
+          {PRIORITY_ORDER.map((p) => (
+            <DropdownMenuRadioItem key={p} value={String(p)}>
+              <PriorityIcon priority={p} />
+              {PRIORITY_LABELS[p]}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+});
+
+// --- assignee ---
+
+export const AssigneePicker = observer(function AssigneePicker({ issues, children, label, className, align = "end", disabled }: PickerProps) {
+  const { store, client } = useWorkspace();
+  const [open, setOpen] = useState(false);
+  const members = open ? assignableMembers(store, issues) : [];
+  const current = shared(issues, (i) => i.assigneeId);
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+        {children}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="max-h-80 w-60" align={align} onClick={(e) => e.stopPropagation()}>
+        <DropdownMenuLabel>Assignee</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={current === undefined ? MIXED : (current ?? UNASSIGNED)}
+          onValueChange={(id) => patchIssues(client, issues, { assigneeId: id === UNASSIGNED ? null : id })}
+        >
+          <DropdownMenuRadioItem value={UNASSIGNED}>
+            <MemberAvatar name={null} className="size-5" />
+            Unassigned
+          </DropdownMenuRadioItem>
+          {members.map((m) => (
+            <DropdownMenuRadioItem key={m.userId} value={m.userId}>
+              <MemberAvatar name={m.name} image={m.image} className="size-5" />
+              <span className="truncate">{m.name}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+});
+
+// --- labels ---
+
+/** The active labels, by name. */
+export function activeLabels(store: WorkspaceStore): Label[] {
+  return [...store.labels.values()].filter((l) => l.archivedAt === null).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A new label's colour: the first key (grey last) no label uses yet, else the keys in turn. */
+export function nextLabelColor(labels: readonly Label[]): LabelColor {
+  const used = new Set(labels.map((l) => l.color));
+  const keys: readonly LabelColor[] = [...LABEL_COLORS.filter((k) => k !== "grey"), "grey"];
+  return keys.find((k) => !used.has(k)) ?? keys[labels.length % keys.length]!;
+}
+
+/** A label's chip: an 8px swatch before ink text on the field ground (the chip contrast rule). */
+export function LabelChip({ label, className }: { label: Pick<Label, "name" | "color">; className?: string }) {
+  return (
+    <span className={cn("label-chip min-w-0", className)}>
+      <span aria-hidden className="size-2 shrink-0 rounded-[1px]" style={{ background: swatchColor(label.color) }} />
+      <span className="truncate">{label.name}</span>
+    </span>
+  );
+}
+
+/**
+ * The label picker: a search field over the workspace's labels (a combobox; arrow keys move, Enter
+ * toggles), each checked when every issue has it. When no label has the typed name, it offers
+ * **Create label "…"**, which creates the label (`label.create`) and applies it.
+ */
+export const LabelPicker = observer(function LabelPicker({ issues, children, label, className, align = "start", disabled }: PickerProps) {
+  const { store, client } = useWorkspace();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const listId = useId();
+  const labels = open ? activeLabels(store) : [];
+  const key = labelNameKey(query);
+  const matches = key === "" ? labels : labels.filter((l) => labelNameKey(l.name).includes(key));
+  const exact = key !== "" && labels.some((l) => labelNameKey(l.name) === key);
+  const name = query.trim().normalize("NFC");
+  const canCreate = name !== "" && name.length <= 50 && !exact;
+  const options = matches.length + (canCreate ? 1 : 0);
+  const at = Math.min(active, Math.max(0, options - 1));
+
+  const has = (labelId: string) => issues.filter((i) => store.labelIds.get(i.id)?.has(labelId) ?? false).length;
+  const toggle = (labelId: string) => {
+    const all = has(labelId) === issues.length;
+    applyToIssues(client, issues, (issue) => {
+      const on = store.labelIds.get(issue.id)?.has(labelId) ?? false;
+      if (all) return on ? [{ kind: "issue.removeLabel", issueId: issue.id, labelId }] : [];
+      return on ? [] : [{ kind: "issue.addLabel", issueId: issue.id, labelId }];
+    });
+  };
+  const create = () => {
+    const labelId = uuidv7();
+    try {
+      client.mutate([{ kind: "label.create", labelId, name, color: nextLabelColor([...store.labels.values()]) }]);
+    } catch (e) {
+      toast.error(`The label couldn't be created: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    applyToIssues(client, issues, (issue) => [{ kind: "issue.addLabel", issueId: issue.id, labelId }]);
+    setQuery("");
+  };
+  const pick = (i: number) => {
+    const match = matches[i];
+    if (match !== undefined) toggle(match.id);
+    else if (canCreate) create();
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        setQuery("");
+        setActive(0);
+      }}
+    >
+      <PopoverTrigger aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+        {children}
+      </PopoverTrigger>
+      <PopoverContent align={align} className="w-64 gap-0 p-1" onClick={(e) => e.stopPropagation()}>
+        <input
+          role="combobox"
+          aria-label="Labels"
+          aria-expanded
+          aria-controls={listId}
+          aria-activedescendant={options > 0 ? `${listId}-${at}` : undefined}
+          autoFocus
+          placeholder="Find or create a label…"
+          value={query}
+          maxLength={50}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              if (options > 0) setActive((at + (e.key === "ArrowDown" ? 1 : options - 1)) % options);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              if (options > 0) pick(at);
+            }
+          }}
+          className="mb-1 h-9 w-full rounded-sm border-b border-border bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground pointer-coarse:h-11 md:text-sm"
+        />
+        <div id={listId} role="listbox" aria-label="Labels" aria-multiselectable className="flex max-h-64 flex-col overflow-y-auto">
+          {matches.map((l, i) => {
+            const count = has(l.id);
+            const checked = count === issues.length && count > 0;
+            return (
+              <div
+                key={l.id}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={checked}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseMove={() => setActive(i)}
+                onClick={() => pick(i)}
+                className={cn(
+                  "flex h-8 cursor-default items-center gap-2 rounded-sm px-2 text-sm select-none pointer-coarse:h-11",
+                  i === at && "bg-accent",
+                )}
+              >
+                <span aria-hidden className="size-2 shrink-0 rounded-[1px]" style={{ background: swatchColor(l.color) }} />
+                <span className="min-w-0 flex-1 truncate">{l.name}</span>
+                {checked ? (
+                  <Check aria-hidden className="size-4" />
+                ) : count > 0 ? (
+                  <span className="text-xs text-ink-2 tabular-nums">{count}</span>
+                ) : null}
+              </div>
+            );
+          })}
+          {canCreate && (
+            <div
+              id={`${listId}-${matches.length}`}
+              role="option"
+              aria-selected={false}
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseMove={() => setActive(matches.length)}
+              onClick={() => pick(matches.length)}
+              className={cn(
+                "flex h-8 cursor-default items-center gap-2 rounded-sm px-2 text-sm select-none pointer-coarse:h-11",
+                at === matches.length && "bg-accent",
+              )}
+            >
+              <Plus aria-hidden className="size-4 text-ink-2" />
+              <span className="min-w-0 truncate">Create label "{name}"</span>
+            </div>
+          )}
+          {options === 0 && <p className="px-2 py-2 text-sm text-ink-2">No labels yet. Type a name to create one.</p>}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+});
+
+/** The labels of one issue, as chips: at most `max`, then `+n` in the same chip (§3). */
+export const IssueLabels = observer(function IssueLabels({ issueId, max = 2 }: { issueId: string; max?: number }) {
+  const { store } = useWorkspace();
+  const ids = store.labelIds.get(issueId);
+  const labels = [...(ids ?? [])]
+    .map((id) => store.labels.get(id))
+    .filter((l): l is Label => l !== undefined)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (labels.length === 0) return null;
+  const shown = labels.slice(0, max);
+  const more = labels.length - shown.length;
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      {shown.map((l) => (
+        <LabelChip key={l.id} label={l} className="max-w-32" />
+      ))}
+      {more > 0 && <span className="label-chip tabular-nums">+{more}</span>}
+    </span>
+  );
+});

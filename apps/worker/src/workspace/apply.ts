@@ -647,6 +647,7 @@ function applyProjectOps(
           createdAt: now,
           updatedAt: now,
           priority: op.priority ?? 0,
+          sortOrder: null,
         };
         // No `activity` row: the issue page's "created the issue" line comes from createdAt and creatorId.
         insertEntity(db, "issue", issue);
@@ -666,12 +667,20 @@ function applyProjectOps(
         for (const f of PATCH_FIELDS) {
           if (op.patch[f] !== undefined) Object.assign(patch, { [f]: op.patch[f] });
         }
-        if (Object.keys(patch).length === 0) throw new Reject("invalid", `${at}: patch sets no field`);
+        const sortOrder = op.patch.sortOrder;
+        if (Object.keys(patch).length === 0 && sortOrder === undefined) throw new Reject("invalid", `${at}: patch sets no field`);
         if (patch.stateId !== undefined) checkState(db, at, patch.stateId, projectId);
         if (patch.assigneeId != null) checkMember(db, at, patch.assigneeId, "assignee");
 
-        // (5) Only the patched fields: concurrent edits to other fields survive.
-        const data: Partial<Issue> = { ...patch, updatedAt: now };
+        // (5) Only the patched fields: concurrent edits to other fields survive. `sortOrder` (Task 2.5) is a
+        // placement, not an edit: alone it leaves `updated_at` as it was (a drag never reorders "updated"
+        // lists), and it never writes an `activity` row.
+        const edited = Object.keys(patch).length > 0;
+        const data: Partial<Issue> = {
+          ...patch,
+          ...(sortOrder !== undefined ? { sortOrder } : {}),
+          ...(edited ? { updatedAt: now } : {}),
+        };
         updateRow(db, "issue", data, op.issueId);
         changes.push(
           appendChange(

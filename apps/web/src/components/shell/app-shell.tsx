@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { CreateIssueProvider, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
-import { me } from "@/lib/session";
+import { me, meConfirmed } from "@/lib/session";
 import { useMediaQuery, WIDE } from "@/lib/use-media-query";
 import {
   closeWorkspace,
@@ -152,6 +152,9 @@ export const WorkspaceLayout = observer(function WorkspaceLayout() {
     );
   }
   if (session !== undefined && workspace === undefined) {
+    // The cached answer may simply be older than the workspace (created or joined in another browser):
+    // only the server's own answer may say it is not found (B-M4). Offline, that waits for the network.
+    if (!meConfirmed()) return <ShellSkeleton />;
     return (
       <Message title="Workspace not found">
         <p className="text-sm text-muted-foreground">There is no workspace at /w/{slug}, or you are not a member of it.</p>

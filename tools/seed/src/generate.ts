@@ -7,6 +7,11 @@ export type SeedOptions = {
   commentsPerIssue: [min: number, max: number];
   activityPerIssue: [min: number, max: number];
   members: number;
+  /**
+   * Workspace labels (Task 2.5's `perf` preset); each issue gets up to two of them. Drawn from a separate
+   * generator after everything else, so a preset without labels (0, the default) keeps every id it had.
+   */
+  labels?: number;
 };
 
 export type MemberRole = "owner" | "admin" | "member" | "viewer";
@@ -64,6 +69,9 @@ export type ActivityRow = {
   created_at: number;
 };
 
+export type LabelRow = { id: string; name: string; color: string; archived_at: number | null };
+export type IssueLabelRow = { issue_id: string; label_id: string; project_id: string };
+
 export type SeedData = {
   members: MemberRow[];
   projects: ProjectRow[];
@@ -71,16 +79,33 @@ export type SeedData = {
   issues: IssueRow[];
   comments: CommentRow[];
   activity: ActivityRow[];
+  labels: LabelRow[];
+  issueLabels: IssueLabelRow[];
 };
 
-export const PRESETS: Record<"large" | "small" | "loadtest", SeedOptions> = {
+export const PRESETS: Record<"large" | "small" | "loadtest" | "perf", SeedOptions> = {
   large: { seed: 1, projects: 8, issuesPerProject: 5000, commentsPerIssue: [0, 12], activityPerIssue: [2, 20], members: 40 },
   small: { seed: 1, projects: 2, issuesPerProject: 50, commentsPerIssue: [0, 3], activityPerIssue: [1, 3], members: 5 },
   // The persistent staging workspace of the CPU budget check (Task 1.9): 1 project x 5,000 issues + 40 members,
   // about 30,000 rows written, loaded once. With large's seed and ranges it is exactly large's members and its
   // first project (WEB), the data decision 0002 measured.
   loadtest: { seed: 1, projects: 1, issuesPerProject: 5000, commentsPerIssue: [0, 12], activityPerIssue: [2, 20], members: 40 },
+  // The list and board e2e tests (Tasks 2.5 and 2.8): 10,000 issues in one project, a few labels, no comments
+  // and no activity, about 61,000 rows written locally (the CI e2e job loads it instead of `large`).
+  perf: { seed: 1, projects: 1, issuesPerProject: 10_000, commentsPerIssue: [0, 0], activityPerIssue: [0, 0], members: 40, labels: 6 },
 };
+
+/** The perf preset's label names, in order; a palette key each (`LABEL_COLORS` in @filigree/domain). */
+const LABELS: [string, string][] = [
+  ["Bug", "red"],
+  ["Feature", "blue"],
+  ["Docs", "teal"],
+  ["Design", "rose"],
+  ["Performance", "amber"],
+  ["Security", "brown"],
+  ["Chore", "grey"],
+  ["Question", "olive"],
+];
 
 const BASE_EPOCH = Date.UTC(2026, 0, 1);
 const DAY = 86_400_000;
@@ -244,5 +269,30 @@ export function generateWorkspace(opts: SeedOptions): SeedData {
     }
   }
 
-  return { members, projects, workflowStates, issues, comments, activity };
+  // Labels last, from their own generator: the rows above are the same with or without them.
+  const labels: LabelRow[] = [];
+  const issueLabels: IssueLabelRow[] = [];
+  const labelCount = Math.min(opts.labels ?? 0, LABELS.length);
+  if (labelCount > 0) {
+    const lrand = mulberry32(opts.seed + 0x1abe1);
+    const lhex = (n: number) => {
+      let out = "";
+      for (let i = 0; i < n; i++) out += Math.floor(lrand() * 16).toString(16);
+      return out;
+    };
+    const luuid = () => `${lhex(8)}-${lhex(4)}-4${lhex(3)}-${(8 + Math.floor(lrand() * 4)).toString(16)}${lhex(3)}-${lhex(12)}`;
+    for (const [name, color] of LABELS.slice(0, labelCount)) labels.push({ id: luuid(), name, color, archived_at: null });
+    for (const issue of issues) {
+      // About half the issues get one label, a few of those a second.
+      if (lrand() < 0.5) continue;
+      const first = Math.floor(lrand() * labelCount);
+      issueLabels.push({ issue_id: issue.id, label_id: labels[first]!.id, project_id: issue.project_id });
+      if (lrand() < 0.2) {
+        const second = (first + 1 + Math.floor(lrand() * (labelCount - 1))) % labelCount;
+        issueLabels.push({ issue_id: issue.id, label_id: labels[second]!.id, project_id: issue.project_id });
+      }
+    }
+  }
+
+  return { members, projects, workflowStates, issues, comments, activity, labels, issueLabels };
 }

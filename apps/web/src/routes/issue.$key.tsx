@@ -1,32 +1,25 @@
 // `/w/:slug/issue/:key`: the issue page (UI layout spec §5) with its title and description, edited in
-// place, and the properties panel (Status, Assignee). Rendered from the local store only; changes are
+// place, and the properties panel (Status, Priority, Assignee, Labels: the pickers of the list, Task 2.5). Rendered from the local store only; changes are
 // optimistic, and a rejected one reverts with a toast (from the sync client's onReject).
-import { canSeeProject, type Issue, type IssuePatch } from "@filigree/domain";
+import type { Issue, IssuePatch } from "@filigree/domain";
 import { Link, useParams } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { statesOf } from "@/components/issues/create-issue-dialog";
 import { issueKeyLabel } from "@/components/issues/issue-row";
+import { AssigneePicker, IssueLabels, LabelPicker, PriorityPicker, StatusPicker, useCanEdit } from "@/components/issues/pickers";
+import { PriorityIcon } from "@/components/issues/priority-icon";
 import { StatusIcon } from "@/components/issues/status-icon";
+import { PRIORITY_LABELS } from "@/lib/display";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import { projectSwatch } from "@/lib/legend";
 import { cn, formatFullDate, formatRelative } from "@/lib/utils";
 import type { IssueView } from "@/store/workspace-store";
-
-const UNASSIGNED = "";
 
 /** Applies one patch to the issue as its own transaction. */
 function update(client: WorkspaceRuntime["client"], issue: IssueView, patch: IssuePatch): void {
@@ -139,71 +132,41 @@ function Property({ label, children }: { label: string; children: ReactNode }) {
 }
 
 const PICKER =
-  "-mx-2 h-8 w-[calc(100%+1rem)] justify-start gap-2 px-2 font-normal pointer-coarse:h-11 hover:bg-hover data-[state=open]:bg-muted";
+  "-mx-2 h-8 w-[calc(100%+1rem)] justify-start gap-2 rounded-md px-2 text-sm font-normal pointer-coarse:h-11 before:hidden";
 
 const Properties = observer(function Properties({ issue }: { issue: IssueView }) {
-  const { store, client } = useWorkspace();
-  const project = store.projects.get(issue.projectId);
-  const states = statesOf(store, issue.projectId);
+  const { store } = useWorkspace();
+  const canEdit = useCanEdit();
   const state = store.workflowStates.get(issue.stateId);
   const assignee = issue.assigneeId === null ? undefined : store.members.get(issue.assigneeId);
   const creator = store.members.get(issue.creatorId);
-  const projectMembers = new Set(
-    [...store.projectMembers.values()].filter((pm) => pm.projectId === issue.projectId).map((pm) => pm.userId),
-  );
-  // Members who can see the project; the server accepts any workspace member as assignee.
-  const assignable = [...store.members.values()]
-    .filter((m) => project === undefined || canSeeProject(m, project, projectMembers))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const hasLabels = (store.labelIds.get(issue.id)?.size ?? 0) > 0;
 
+  // The pickers of the list and the board (Task 2.5), opened in place.
   return (
     <div className="grid gap-1 sm:grid-cols-2 sm:gap-x-8 lg:flex lg:flex-col">
       <Property label="Status">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className={PICKER} aria-label={`Status: ${state?.name ?? "unknown"}`}>
-              <StatusIcon category={state?.category} />
-              <span className="truncate">{state?.name ?? "Unknown"}</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-52" align="start">
-            <DropdownMenuRadioGroup value={issue.stateId} onValueChange={(stateId) => update(client, issue, { stateId })}>
-              {states.map((s) => (
-                <DropdownMenuRadioItem key={s.id} value={s.id}>
-                  <StatusIcon category={s.category} />
-                  {s.name}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <StatusPicker issues={[issue]} label={`Status: ${state?.name ?? "unknown"}`} disabled={!canEdit} className={PICKER}>
+          <StatusIcon category={state?.category} />
+          <span className="truncate">{state?.name ?? "Unknown"}</span>
+        </StatusPicker>
+      </Property>
+      <Property label="Priority">
+        <PriorityPicker issues={[issue]} label={`Priority: ${PRIORITY_LABELS[issue.priority]}`} disabled={!canEdit} className={PICKER}>
+          <PriorityIcon priority={issue.priority} />
+          <span className={issue.priority === 0 ? "truncate text-ink-2" : "truncate"}>{PRIORITY_LABELS[issue.priority]}</span>
+        </PriorityPicker>
       </Property>
       <Property label="Assignee">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className={PICKER} aria-label={`Assignee: ${assignee?.name ?? "unassigned"}`}>
-              <MemberAvatar name={assignee?.name ?? null} image={assignee?.image ?? null} className="size-5" />
-              <span className={assignee ? "truncate" : "truncate text-ink-2"}>{assignee?.name ?? "Unassigned"}</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-60" align="end">
-            <DropdownMenuRadioGroup
-              value={issue.assigneeId ?? UNASSIGNED}
-              onValueChange={(id) => update(client, issue, { assigneeId: id === UNASSIGNED ? null : id })}
-            >
-              <DropdownMenuRadioItem value={UNASSIGNED}>
-                <MemberAvatar name={null} className="size-5" />
-                Unassigned
-              </DropdownMenuRadioItem>
-              {assignable.map((m) => (
-                <DropdownMenuRadioItem key={m.userId} value={m.userId}>
-                  <MemberAvatar name={m.name} image={m.image} className="size-5" />
-                  <span className="truncate">{m.name}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <AssigneePicker issues={[issue]} label={`Assignee: ${assignee?.name ?? "unassigned"}`} disabled={!canEdit} align="start" className={PICKER}>
+          <MemberAvatar name={assignee?.name ?? null} image={assignee?.image ?? null} className="size-5" />
+          <span className={assignee ? "truncate" : "truncate text-ink-2"}>{assignee?.name ?? "Unassigned"}</span>
+        </AssigneePicker>
+      </Property>
+      <Property label="Labels">
+        <LabelPicker issues={[issue]} label={hasLabels ? "Labels" : "Add labels"} disabled={!canEdit} className={cn(PICKER, "h-auto min-h-8 flex-wrap py-1")}>
+          {hasLabels ? <IssueLabels issueId={issue.id} max={6} /> : <span className="text-ink-2">Add labels</span>}
+        </LabelPicker>
       </Property>
       <dl className="mt-4 flex flex-col gap-2 border-t pt-4 text-xs sm:col-span-2 lg:mt-5">
         <Meta label="Created by">{creator?.name ?? "Unknown"}</Meta>

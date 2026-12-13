@@ -20,9 +20,12 @@ export const labelName = z.string().trim().min(1).max(50);
 /** A palette key, never a hex value. */
 export const labelColor = z.enum(LABEL_COLORS);
 
-/** The form two label names are compared in: equal keys are the same name (Task 3.2 resolves labels by it). */
+/**
+ * The form two label names are compared in: equal keys are the same name (Task 3.2 resolves labels by it).
+ * NFC first, so "Café" typed composed or decomposed is one name.
+ */
 export function labelNameKey(name: string): string {
-  return name.trim().toLowerCase();
+  return name.trim().normalize("NFC").toLowerCase();
 }
 
 /** 1-100 characters after trimming (the create-workspace form's first project takes the same rule). */

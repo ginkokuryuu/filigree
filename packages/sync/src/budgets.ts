@@ -86,3 +86,30 @@ export const PROJECT_MEMBER_DELETE_BUDGET = 2;
  * `activity` 5, `sync_log` 1, `applied_tx` 1.
  */
 export const ISSUE_UPDATE_ALL_FIELDS_BUDGET = 11;
+
+/**
+ * Maximum `rowsWritten` of an `issue.update` whose patch sets only `sortOrder` (Task 2.5, measured): the
+ * issue row 1 (`sort_order` is not indexed, and `updated_at` is not touched), `sync_log` 1, `applied_tx` 1.
+ * No `activity` row, alone or in a mixed patch, so a patch of every field plus `sortOrder` stays at
+ * `ISSUE_UPDATE_ALL_FIELDS_BUDGET`.
+ */
+export const ISSUE_UPDATE_SORT_ORDER_BUDGET = 3;
+
+/**
+ * The most issues the bulk bar changes from the browser (layout spec §3, Task 2.5): a change to at most
+ * this many selected issues is sent as one transaction per project (or several, see `BULK_TX_MAX_ISSUES`).
+ * Above it the bar offers the bulk-edit job (Task 4.6). Equal to the 50-op cap of one transaction.
+ */
+export const BULK_SELECTION_MAX = 50;
+
+/**
+ * The most issues one bulk-bar transaction changes (Task 2.5). Measured in the workers pool as the whole
+ * commit event (parse, apply, broadcast to three sockets, the notification write and push;
+ * `apps/worker/test/bulk-cpu.test.ts`, on a desktop machine): a 50-issue assign took 7–10 ms (median 8),
+ * over the 7 ms design line; 40 issues 5–8 ms, 30 issues 4–7 ms, 25 issues 4–6 ms (up to 9 under load),
+ * 20 issues 3–4 ms. Cloudflare's CPUs may be slower than the machine measured, so the cap keeps the margin:
+ * a selection of up to `BULK_SELECTION_MAX` is sent in transactions of at most 20 issues each, per project
+ * (three for 50); each is atomic, together they are not. The staging CPU gate runs one at this size
+ * (scripts/load-staging.ts).
+ */
+export const BULK_TX_MAX_ISSUES = 20;

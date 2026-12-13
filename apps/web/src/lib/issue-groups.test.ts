@@ -32,6 +32,7 @@ function issue(id: string, projectId: string, stateId: string, createdAt = 0): I
     createdAt,
     updatedAt: createdAt,
     priority: 0,
+    sortOrder: null,
   };
 }
 

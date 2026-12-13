@@ -895,6 +895,7 @@ export class WorkspaceStore {
           createdAt: p.at,
           updatedAt: p.at,
           priority: op.priority ?? 0,
+          sortOrder: null,
         };
         return issue;
       }
@@ -903,7 +904,9 @@ export class WorkspaceStore {
         if (row === undefined || row.projectId !== p.tx.projectId) return row;
         const patch: Row = {};
         for (const [field, value] of Object.entries(op.patch)) if (value !== undefined) patch[field] = value;
-        return { ...row, ...patch, updatedAt: p.at };
+        // `sortOrder` alone is a placement, not an edit: the server leaves `updatedAt` as it was (Task 2.5).
+        const placementOnly = Object.keys(patch).every((field) => field === "sortOrder");
+        return placementOnly ? { ...row, ...patch } : { ...row, ...patch, updatedAt: p.at };
       }
       case "issue.addLabel": {
         // Already on the issue: a no-op, as on the server.

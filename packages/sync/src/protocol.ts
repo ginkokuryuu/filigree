@@ -51,6 +51,8 @@ export const issuePatch = z
     stateId: id.optional(),
     assigneeId: id.nullable().optional(),
     priority: issuePriority.optional(),
+    // The board's manual order (Task 2.5). Finite only: JSON has no Infinity or NaN.
+    sortOrder: z.number().finite().optional(),
   })
   .refine(setsAField, { message: "patch must set at least one field" });
 
