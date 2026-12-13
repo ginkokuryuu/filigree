@@ -45,9 +45,8 @@
   "preview_urls": false,
   // Bindings and vars are NOT inherited by environments, so each environment repeats them.
   // compatibility_*, main, assets, migrations (DO) and observability ARE inherited.
-  // tail_consumers is NOT inherited either (wrangler marks it notInheritable), and the top level has none:
-  // only staging is tailed, by filigree-staging-tail (wrangler.tail.jsonc, deployed first), for the CI
-  // CPU budget check (Task 1.9). A self-hosted deploy uses the top level and gets no Tail Worker.
+  // No environment declares tail_consumers: Tail Workers are a Workers Paid feature, and Filigree runs on
+  // the Free plan. The CI CPU budget check reads Workers Logs instead.
   "env": {
     "staging": {
       "account_id": "f0f44e6c65a1566581cdd413e87cb650",
@@ -77,8 +76,9 @@
       ],
       "analytics_engine_datasets": [
         { "binding": "METRICS", "dataset": "filigree_staging_metrics" }
-      ],
-      "tail_consumers": [{ "service": "filigree-staging-tail" }]
+      ]
+      // No tail_consumers: Tail Workers need the Workers Paid plan (Cloudflare refused the deploy with
+      // code 100150 on 2026-12-13). The CPU budget check moves to Workers Logs (observability, above).
     },
     // Never deployed: `wrangler dev --env local` (`pnpm dev`, and Playwright's web server) runs the top-level
     // config with R2 on, on Miniflare's local R2, so local work and the e2e tests have attachments. A plain
