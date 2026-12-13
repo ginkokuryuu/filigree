@@ -3,10 +3,14 @@
 // is a link to the issue, named by its key and title (the link's box covers the row); the checkbox and the
 // pickers sit above it and change the issue in place. A row reads its own issue from the store by id, so
 // an edit re-renders that row only.
-import { Link } from "@tanstack/react-router";
+//
+// Task 2.8 (one frame per page change): a row mounts only light parts. Its pickers are plain buttons until used
+// (pickers.tsx), its checkbox and avatar are plain elements, its link is a plain anchor that navigates through
+// the router (`IssueLink`), and the column grid comes from the list, not from each row's own style.
+import { useRouter } from "@tanstack/react-router";
 import { Tag } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import type { CSSProperties, FocusEvent, MouseEvent } from "react";
+import type { AnchorHTMLAttributes, CSSProperties, FocusEvent, MouseEvent } from "react";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { PRIORITY_LABELS, type DisplayProperty } from "@/lib/display";
@@ -27,9 +31,38 @@ export function issueKeyLabel(issue: IssueView, projectKey: string | undefined):
 export const issueParam = (issue: IssueView) => issue.key ?? issue.id;
 
 /**
+ * A link to an issue's page: a plain anchor whose plain left click navigates in the app (a modified or middle
+ * click, or one already handled, keeps the browser's own behaviour, as a router `Link` does). Rows and cards
+ * use it: the router's `Link` builds and matches its location on every render, which a few dozen rows a page
+ * could not afford.
+ */
+export function IssueLink({
+  slug,
+  issue,
+  onClick,
+  ...props
+}: { slug: string; issue: IssueView } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href">) {
+  const router = useRouter();
+  const key = issueParam(issue);
+  return (
+    <a
+      {...props}
+      href={`/w/${encodeURIComponent(slug)}/issue/${encodeURIComponent(key)}`}
+      onClick={(e) => {
+        onClick?.(e);
+        if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        void router.navigate({ to: "/w/$slug/issue/$key", params: { slug, key } });
+      }}
+    />
+  );
+}
+
+/**
  * The list's column grid, shared by the rows, the column header and the group bands. Its columns follow
  * the shown properties, per breakpoint: the key from 640px, the dates from 768px (`rowGrid`). Its status and
  * title lines are named, so a group band puts its symbol over the status column and its name over the titles.
+ * The list sets `rowGrid`'s variables once, on itself; its rows and bands inherit them.
  */
 export const ROW_GRID = "grid grid-cols-(--cols) gap-x-3 px-4 sm:grid-cols-(--cols-sm) md:grid-cols-(--cols-md)";
 
@@ -71,13 +104,10 @@ export const IssueRow = observer(function IssueRow({
   issueId,
   properties,
   selection,
-  grid,
 }: {
   issueId: string;
   properties: readonly DisplayProperty[];
   selection: Selection;
-  /** `rowGrid(properties)`, computed once by the list. */
-  grid: CSSProperties;
 }) {
   const { workspace, store } = useWorkspace();
   const canEdit = useCanEdit();
@@ -110,10 +140,10 @@ export const IssueRow = observer(function IssueRow({
       data-issue-id={issue.id}
       data-selected={selected || undefined}
       data-focused={focused || undefined}
-      style={grid}
       className={cn(
         ROW_GRID,
-        "group/row relative h-row items-center border-b text-sm pointer-coarse:h-touch not-data-selected:not-data-focused:hover:bg-hover",
+        // Contained: a row's own changes (hover, focus, a picker waking) never restyle or lay out the rest.
+        "group/row relative h-row [contain:content] items-center border-b text-sm pointer-coarse:h-touch not-data-selected:not-data-focused:hover:bg-hover",
         "has-[a:focus-visible]:bg-selected data-selected:bg-selected data-focused:bg-selected",
         // Keyboard focus on the row's link: the 2px water ring inside the row (DESIGN.md), distinct from the selection tint.
         "has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-ring",
@@ -141,14 +171,14 @@ export const IssueRow = observer(function IssueRow({
         <StatusIcon category={state?.category} />
       </StatusPicker>
       <div className="flex min-w-0 items-center gap-2">
-        <Link
-          to="/w/$slug/issue/$key"
-          params={{ slug: workspace.slug, key: issueParam(issue) }}
+        <IssueLink
+          slug={workspace.slug}
+          issue={issue}
           aria-label={`${key} ${issue.title}`}
           className="min-w-0 truncate outline-none after:absolute after:inset-0 after:content-['']"
         >
           {issue.title}
-        </Link>
+        </IssueLink>
         {has("labels") && (
           <LabelPicker
             issues={[issue]}

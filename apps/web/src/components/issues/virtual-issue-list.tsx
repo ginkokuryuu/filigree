@@ -1,12 +1,12 @@
 // The issue list (UI layout spec §3), virtualized with TanStack Virtual: 40px rows (44px on coarse
-// pointers), 34px group bands that stick while their rows scroll, overscan 10. Only the rows in view are
-// in the DOM, so a 10,000-issue project renders a few dozen. Groups come from `groupIssues` as ids; each
-// row reads its own issue from the store.
-import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
+// pointers), 34px group bands that stick while their rows scroll, overscan 10 (from the frame after the
+// list first draws). Only the rows in view are in the DOM, so a 10,000-issue project renders a few dozen.
+// Groups come from `groupIssues` as ids; each row reads its own issue from the store.
+import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range, type Rect } from "@tanstack/react-virtual";
 import { ChevronDown, Plus } from "lucide-react";
 import { reaction } from "mobx";
 import { observer } from "mobx-react-lite";
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { MemberAvatar } from "@/components/member-avatar";
 import { overlayOpen } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,62 @@ const TOUCH_PX = 44;
 export const OVERSCAN = 10;
 
 type Item = { kind: "group"; group: IssueGroup } | { kind: "row"; id: string; groupId: string };
+
+/** The scroll area's size the last time a list measured it. */
+let lastRect: Rect | null = null;
+
+/** The groups as the list's flat items, and what the list derives from them, in one pass. */
+interface Flat {
+  items: Item[];
+  /** Each item's virtualizer key. */
+  keys: string[];
+  /** The bands' indexes, in order. */
+  headerIndexes: number[];
+  /** Each row's position among the rows (bands left out), for `aria-posinset`, by item index. */
+  positions: Map<number, number>;
+  /** The issues as shown (J/K's order), and every issue the filter holds (a collapsed group's too); each once. */
+  shown: string[];
+  present: string[];
+}
+
+function flatten(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, headers: boolean): Flat {
+  const items: Item[] = [];
+  const keys: string[] = [];
+  const headerIndexes: number[] = [];
+  const positions = new Map<number, number>();
+  for (const group of groups) {
+    if (headers) {
+      headerIndexes.push(items.length);
+      keys.push(`g:${group.groupId}`);
+      items.push({ kind: "group", group });
+    }
+    if (collapsed.has(group.groupId)) continue;
+    for (const id of group.issueIds) {
+      positions.set(items.length, positions.size + 1);
+      keys.push(`r:${group.groupId}:${id}`);
+      items.push({ kind: "row", id, groupId: group.groupId });
+    }
+  }
+  // An issue in two label groups counts once.
+  const shown = [...new Set(items.flatMap((item) => (item.kind === "row" ? [item.id] : [])))];
+  const present = [...new Set(groups.flatMap((g) => g.issueIds))];
+  return { items, keys, headerIndexes, positions, shown, present };
+}
+
+/**
+ * `flatten` with nothing collapsed, kept per groups array: the page's list view (list-view.ts) hands the same
+ * groups back until the store or the page's settings change, so opening a list again rebuilds nothing (Task 2.8).
+ */
+const flatCache = new WeakMap<readonly IssueGroup[], { headers: boolean; flat: Flat }>();
+
+function flatOf(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, headers: boolean): Flat {
+  if (collapsed.size > 0) return flatten(groups, collapsed, headers);
+  const hit = flatCache.get(groups);
+  if (hit !== undefined && hit.headers === headers) return hit.flat;
+  const flat = flatten(groups, collapsed, headers);
+  flatCache.set(groups, { headers, flat });
+  return flat;
+}
 
 /** What the page can ask of the list: the legend strip's jump. */
 export interface VirtualIssueListHandle {
@@ -62,19 +118,17 @@ const GroupSymbol = observer(function GroupSymbol({ group }: { group: IssueGroup
  */
 function GroupBand({
   group,
-  grid,
   collapsed,
   onToggle,
   onNewIssue,
 }: {
   group: IssueGroup;
-  grid: CSSProperties;
   collapsed: boolean;
   onToggle: () => void;
   onNewIssue: ((group: IssueGroup) => void) | undefined;
 }) {
   return (
-    <div data-group-id={group.groupId} style={grid} className={cn(ROW_GRID, "h-group items-center border-b bg-group pr-2 pointer-coarse:h-touch")}>
+    <div data-group-id={group.groupId} className={cn(ROW_GRID, "h-group items-center border-b bg-group pr-2 pointer-coarse:h-touch")}>
       <button
         type="button"
         aria-expanded={!collapsed}
@@ -124,30 +178,12 @@ export const VirtualIssueList = observer(function VirtualIssueList({
   const coarse = useMediaQuery("(pointer: coarse)");
   const headers = display.groupBy !== "none";
 
-  const items = useMemo(() => {
-    const out: Item[] = [];
-    for (const group of groups) {
-      if (headers) out.push({ kind: "group", group });
-      if (!collapsed.has(group.groupId)) for (const id of group.issueIds) out.push({ kind: "row", id, groupId: group.groupId });
-    }
-    return out;
-  }, [groups, collapsed, headers]);
-  const headerIndexes = useMemo(() => items.flatMap((item, i) => (item.kind === "group" ? [i] : [])), [items]);
-  /** Each row's position among the rows (bands left out), for `aria-posinset`; the rows' count. */
-  const { positions, rowCount } = useMemo(() => {
-    const at = new Map<number, number>();
-    items.forEach((item, i) => item.kind === "row" && at.set(i, at.size + 1));
-    return { positions: at, rowCount: at.size };
-  }, [items]);
+  const flat = useMemo(() => flatOf(groups, collapsed, headers), [groups, collapsed, headers]);
+  const { items, keys, headerIndexes, positions } = flat;
+  const rowCount = positions.size;
 
-  // The issues as shown, for J/K and range selection, and every issue the filter holds (a collapsed group's
-  // too), which a selection keeps; an issue in two label groups counts once.
-  useEffect(() => {
-    const unique = (ids: Iterable<string>) => [...new Set(ids)];
-    const shown = unique(items.flatMap((item) => (item.kind === "row" ? [item.id] : [])));
-    const present = unique(groups.flatMap((g) => g.issueIds));
-    selection.setOrder(shown, present);
-  }, [items, groups, selection]);
+  // The issues as shown, for J/K and range selection, and every issue the filter holds, which a selection keeps.
+  useEffect(() => selection.setOrder(flat.shown, flat.present), [flat, selection]);
 
   const activeHeader = useRef(0);
   const rangeExtractor = useCallback(
@@ -163,15 +199,31 @@ export const VirtualIssueList = observer(function VirtualIssueList({
 
   // Read here, so the list re-renders when the bulk bar comes, goes or wraps, not on every selection change.
   const barSpace = bulkBarSpace.get();
+  // The first frame draws the rows in view only; the overscan follows right after it (Task 2.8: a page change
+  // fits in one frame, and the rows out of view are not part of what the user sees change).
+  const [overscan, setOverscan] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => (timer = setTimeout(() => setOverscan(OVERSCAN))));
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, []);
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scroller.current,
     estimateSize: (i) => (coarse ? TOUCH_PX : items[i]?.kind === "group" ? GROUP_PX : ROW_PX),
-    getItemKey: (i) => {
-      const item = items[i]!;
-      return item.kind === "group" ? `g:${item.group.groupId}` : `r:${item.groupId}:${item.id}`;
-    },
-    overscan: OVERSCAN,
+    getItemKey: (i) => keys[i]!,
+    // The list's size when it was last shown, so a list opened again renders its rows in its first pass
+    // instead of rendering none, measuring and rendering again (Task 2.8: one frame).
+    initialRect: lastRect ?? { width: window.innerWidth, height: window.innerHeight },
+    observeElementRect: (instance, cb) =>
+      observeElementRect(instance, (rect) => {
+        lastRect = rect;
+        cb(rect);
+      }),
+    overscan,
     rangeExtractor,
     // A row scrolled to the top stops under the sticky group band, not behind it; one scrolled to the bottom
     // stops above the bulk bar, and the list's end gets the bar's room so its last row can clear it too.
@@ -267,7 +319,8 @@ export const VirtualIssueList = observer(function VirtualIssueList({
       style={{ scrollPaddingTop: headers ? (coarse ? TOUCH_PX : GROUP_PX) : 0, scrollPaddingBottom: barSpace }}
       className="relative min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
     >
-      <div role="list" className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+      {/* The column grid's variables, set once here: every row and band inherits them. */}
+      <div role="list" className="relative w-full" style={{ ...grid, height: virtualizer.getTotalSize() }}>
         {virtualItems.map((v) => {
           const item = items[v.index];
           if (item === undefined) return null;
@@ -281,9 +334,9 @@ export const VirtualIssueList = observer(function VirtualIssueList({
               style={sticky ? { height: v.size } : { height: v.size, transform: `translateY(${v.start}px)` }}
             >
               {item.kind === "group" ? (
-                <GroupBand group={item.group} grid={grid} collapsed={collapsed.has(item.group.groupId)} onToggle={() => toggle(item.group.groupId)} onNewIssue={onNewIssue} />
+                <GroupBand group={item.group} collapsed={collapsed.has(item.group.groupId)} onToggle={() => toggle(item.group.groupId)} onNewIssue={onNewIssue} />
               ) : (
-                <IssueRow issueId={item.id} properties={display.properties} selection={selection} grid={grid} />
+                <IssueRow issueId={item.id} properties={display.properties} selection={selection} />
               )}
             </div>
           );

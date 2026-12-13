@@ -5,7 +5,6 @@
 // the card has a Move menu (to top, up, down, to bottom), and Alt+↑/↓ (Alt+Home, Alt+End) move it while its
 // link has focus (the keymap's, shortcuts.ts): the keyboard and single-pointer alternative to dragging
 // (WCAG 2.1.1, 2.5.7).
-import { Link } from "@tanstack/react-router";
 import type { CardMove } from "@filigree/domain";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Ellipsis } from "lucide-react";
 import { observer } from "mobx-react-lite";
@@ -23,7 +22,7 @@ import { PRIORITY_LABELS, type DisplayProperty } from "@/lib/display";
 import type { Selection } from "@/lib/selection";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
-import { issueKeyLabel, issueParam } from "./issue-row";
+import { IssueLink, issueKeyLabel } from "./issue-row";
 import { AssigneePicker, IssueLabels, LabelPicker, PICKER_TRIGGER, PriorityPicker, StatusPicker, useCanEdit } from "./pickers";
 import { PriorityIcon } from "./priority-icon";
 import { StatusIcon } from "./status-icon";
@@ -136,15 +135,15 @@ export const BoardCard = observer(function BoardCard({
       {overlay ? (
         <span className="line-clamp-2 leading-5">{issue.title}</span>
       ) : (
-        <Link
-          to="/w/$slug/issue/$key"
-          params={{ slug: workspace.slug, key: issueParam(issue) }}
+        <IssueLink
+          slug={workspace.slug}
+          issue={issue}
           aria-label={`${key} ${issue.title}`}
           draggable={false}
           className="line-clamp-2 leading-5 outline-none after:absolute after:inset-0 after:content-['']"
         >
           {issue.title}
-        </Link>
+        </IssueLink>
       )}
       {(has("priority") || hasLabels) && (
         <div className="flex min-h-5 items-center gap-1.5">

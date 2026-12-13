@@ -257,6 +257,9 @@ importers:
       react-markdown:
         specifier: 10.1.0
         version: 10.1.0(@types/react@19.3.3)(react@19.3.1)(supports-color@10.2.2)
+      react-remove-scroll-bar:
+        specifier: 2.3.9
+        version: 2.3.9(@types/react@19.3.3)(react@19.3.1)
       remark-gfm:
         specifier: 4.0.1
         version: 4.0.1(supports-color@10.2.2)

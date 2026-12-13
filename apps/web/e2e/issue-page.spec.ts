@@ -27,6 +27,9 @@ async function openNewIssue(team: Team, title: string, people: Person[]): Promis
   await createIssue(team.a.page, title);
   const id = await issueIdOf(issueRow(team.a.page, title));
   for (const p of people) {
+    // Opened once the server has assigned the key (the row's name starts with it, not `WEB-?`): a click
+    // before the ack opens the page under the issue's id, and the page keeps the URL it was opened with.
+    await expect(issueRow(p.page, title)).toHaveAccessibleName(/^WEB-\d+ /);
     await issueRow(p.page, title).click();
     await expect(issueTitle(p.page)).toHaveText(title);
     // The key is assigned, so the page's URL is the key's.

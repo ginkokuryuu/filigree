@@ -2,6 +2,11 @@
 // list row, a board card, the issue page and the bulk bar. Each takes the issues it changes (one, or the
 // selection) and renders its own trigger. Changes are optimistic; `applyToIssues` sends one transaction per
 // project (decision 0004: one scope per transaction) of at most `BULK_TX_MAX_ISSUES` issues each.
+//
+// Each picker mounts its menu on demand (Task 2.8): until the pointer enters its trigger, the trigger takes the
+// focus, or a press, a key or the keymap (S, P, A, L) opens it, it is one plain button with the same look, name
+// and popup semantics. A list page shows a few dozen rows of four pickers each, and mounting every Radix menu
+// up front cost more than the 16 ms a page change has.
 import {
   can,
   canSeeProject,
@@ -16,7 +21,7 @@ import {
 import { BULK_TX_MAX_ISSUES, type Op } from "@filigree/sync";
 import { Check, Plus } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import { toast } from "sonner";
 import { MemberAvatar } from "@/components/member-avatar";
 import {
@@ -178,12 +183,105 @@ interface PickerProps {
   disabled?: boolean;
 }
 
+// --- mounting a picker on demand ---
+
+/**
+ * What woke a picker's menu: the pointer entering its trigger or the trigger taking the focus (mounted closed,
+ * ready for the press or key that follows), or a press, a key or the keymap (mounted open).
+ */
+type Wake = "hover" | "focus" | "open";
+
+interface MenuProps extends PickerProps {
+  wake: Wake;
+}
+
+/** A menu woken by the focus: its trigger replaced the one that had it, so it takes the focus back. */
+function useWakeFocus(trigger: RefObject<HTMLButtonElement | null>, wake: Wake) {
+  useLayoutEffect(() => {
+    if (wake === "focus" && document.activeElement !== trigger.current) trigger.current?.focus({ preventScroll: true });
+    // Once, on mount: later focus moves are the user's.
+  }, []);
+}
+
+/**
+ * The picker before its menu mounts: a plain button with the menu trigger's look, name and popup semantics
+ * (closed). Entering it, focusing it, pressing it, a key that opens the menu, or the keymap wake the menu.
+ */
+function SleepingTrigger({
+  field,
+  popup,
+  label,
+  className,
+  disabled,
+  children,
+  onWake,
+}: {
+  field: PickerField;
+  /** A menu (Radix opens it on press and on Enter, Space, ↓), or the labels' dialog (on click, Enter, Space). */
+  popup: "menu" | "dialog";
+  label: string;
+  className?: string | undefined;
+  disabled?: boolean | undefined;
+  children: ReactNode;
+  onWake: (wake: Wake) => void;
+}) {
+  const trigger = usePickerOpener(() => onWake("open"));
+  const menu = popup === "menu";
+  return (
+    <button
+      ref={trigger}
+      type="button"
+      data-picker={field}
+      aria-label={label}
+      aria-haspopup={popup}
+      aria-expanded={false}
+      data-state="closed"
+      data-disabled={menu && disabled ? "" : undefined}
+      disabled={disabled}
+      className={cn(PICKER_TRIGGER, className)}
+      onPointerEnter={() => onWake("hover")}
+      onFocus={() => onWake("focus")}
+      // A press that lands before the hover's render (on touch, enter and press come together) opens it at once,
+      // menu or dialog: the press's own click would reach no trigger, since this button is gone by then.
+      onPointerDown={(e) => {
+        if (e.button !== 0 || e.ctrlKey) return;
+        e.preventDefault();
+        onWake("open");
+      }}
+      onKeyDown={(e) => {
+        if ((menu ? ["Enter", " ", "ArrowDown"] : ["Enter", " "]).includes(e.key)) {
+          e.preventDefault();
+          onWake("open");
+        }
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** A picker that renders `SleepingTrigger` until something wakes it, then `Menu` in its place, for good. */
+function onDemand(field: PickerField, popup: "menu" | "dialog", Menu: ComponentType<MenuProps>) {
+  function Picker(props: PickerProps) {
+    const [wake, setWake] = useState<Wake | null>(null);
+    if (wake !== null) return <Menu {...props} wake={wake} />;
+    return (
+      <SleepingTrigger field={field} popup={popup} label={props.label} className={props.className} disabled={props.disabled} onWake={setWake}>
+        {props.children}
+      </SleepingTrigger>
+    );
+  }
+  Picker.displayName = `OnDemand(${field})`;
+  return Picker;
+}
+
 // --- status ---
 
-export const StatusPicker = observer(function StatusPicker({ issues, children, label, className, align = "start", disabled }: PickerProps) {
+const StatusMenu = observer(function StatusMenu({ issues, children, label, className, align = "start", disabled, wake }: MenuProps) {
   const { store, client } = useWorkspace();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(wake === "open");
   const trigger = usePickerOpener(() => setOpen(true));
+  useWakeFocus(trigger, wake);
   const entries = open ? stateEntries(store, issues) : [];
   const entryOf = (issue: IssueView) => entries.find((e) => e.states.some((s) => s.id === issue.stateId))?.id;
   const value = open ? (shared(issues, entryOf) ?? MIXED) : MIXED;
@@ -217,11 +315,12 @@ export const StatusPicker = observer(function StatusPicker({ issues, children, l
 
 // --- priority ---
 
-export const PriorityPicker = observer(function PriorityPicker({ issues, children, label, className, align = "start", disabled }: PickerProps) {
+const PriorityMenu = observer(function PriorityMenu({ issues, children, label, className, align = "start", disabled, wake }: MenuProps) {
   const { client } = useWorkspace();
   const current = shared(issues, (i) => i.priority);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(wake === "open");
   const trigger = usePickerOpener(() => setOpen(true));
+  useWakeFocus(trigger, wake);
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger ref={trigger} data-picker="priority" aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
@@ -247,10 +346,11 @@ export const PriorityPicker = observer(function PriorityPicker({ issues, childre
 
 // --- assignee ---
 
-export const AssigneePicker = observer(function AssigneePicker({ issues, children, label, className, align = "end", disabled }: PickerProps) {
+const AssigneeMenu = observer(function AssigneeMenu({ issues, children, label, className, align = "end", disabled, wake }: MenuProps) {
   const { store, client } = useWorkspace();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(wake === "open");
   const trigger = usePickerOpener(() => setOpen(true));
+  useWakeFocus(trigger, wake);
   const members = open ? assignableMembers(store, issues) : [];
   const current = shared(issues, (i) => i.assigneeId);
   return (
@@ -312,9 +412,9 @@ export function LabelChip({ label, className, pending = false }: { label: Pick<L
  * toggles), each checked when every issue has it. When no label has the typed name, it offers
  * **Create label "…"**, which creates the label (`label.create`) and applies it.
  */
-export const LabelPicker = observer(function LabelPicker({ issues, children, label, className, align = "start", disabled }: PickerProps) {
+const LabelMenu = observer(function LabelMenu({ issues, children, label, className, align = "start", disabled, wake }: MenuProps) {
   const { store, client } = useWorkspace();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(wake === "open");
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
@@ -324,6 +424,7 @@ export const LabelPicker = observer(function LabelPicker({ issues, children, lab
     setActive(0);
   };
   const trigger = usePickerOpener(() => onOpenChange(true));
+  useWakeFocus(trigger, wake);
   const labels = open ? activeLabels(store) : [];
   const key = labelNameKey(query);
   const matches = key === "" ? labels : labels.filter((l) => labelNameKey(l.name).includes(key));
@@ -471,3 +572,8 @@ export const IssueLabels = observer(function IssueLabels({
     </span>
   );
 });
+
+export const StatusPicker = onDemand("status", "menu", StatusMenu);
+export const PriorityPicker = onDemand("priority", "menu", PriorityMenu);
+export const AssigneePicker = onDemand("assignee", "menu", AssigneeMenu);
+export const LabelPicker = onDemand("labels", "dialog", LabelMenu);

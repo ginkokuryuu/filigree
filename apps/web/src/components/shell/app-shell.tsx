@@ -6,6 +6,7 @@ import { Menu } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useEffect, useState, type ReactNode } from "react";
+import { RemoveScrollBar } from "react-remove-scroll-bar";
 import { toast } from "sonner";
 import { CommandPaletteProvider, useCommandPalette } from "@/components/command-palette";
 import { CreateIssueProvider, useCreateIssue } from "@/components/issues/create-issue-dialog";
@@ -70,6 +71,11 @@ function Shell({ workspaceName, children }: { workspaceName: string; children: R
   // Exactly one Sidebar is mounted, so its landmarks, ids and sync status are never duplicated.
   return (
     <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
+      {/* The page never scrolls (the shell is the viewport's height; its panes scroll), so the body's scroll lock
+          that each dialog takes (Radix, through react-remove-scroll) is held for as long as the shell is shown.
+          Taken and dropped per dialog, it added and removed a stylesheet and changed an inherited property on
+          <body>, which restyled the whole page: closing the palette onto a list cost about 18 ms (Task 2.8). */}
+      <RemoveScrollBar />
       {wide ? (
         <aside className="w-sidebar shrink-0 border-r border-sidebar-border">
           <Sidebar />

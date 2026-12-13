@@ -25,18 +25,16 @@ import { Button } from "@/components/ui/button";
 import {
   displayKey,
   EMPTY_FILTER,
-  filterIssues,
-  groupIssues,
   hasFilterValue,
   parseFilter,
   toggleFilterValue,
-  type DisplayContext,
   type FilterClause,
   type IssueDisplay,
   type IssueFilter,
   type IssueGroup,
 } from "@/lib/display";
-import { byOrder, legendOf, newIssueTarget, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
+import { newIssueTarget, type StateEntry } from "@/lib/issue-groups";
+import { listView } from "@/lib/list-view";
 import { registerSelection, Selection } from "@/lib/selection";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
@@ -242,17 +240,9 @@ const IssueListPage = observer(function IssueListPage({
     if (JSON.stringify(next.clauses) !== clausesKey) setClauses(next.clauses);
   };
 
-  // The page's issues before any filter: one project's, every visible one's, or the user's own.
-  const base = [...store.issues.values()].filter((i) =>
-    mine ? i.assigneeId === user.id : project === undefined || i.projectId === project.id,
-  );
-  const states = [...store.workflowStates.values()].filter((s) => project === undefined || s.projectId === project.id);
-  const ctx: DisplayContext = { states, members: store.members, labels: store.labels, labelIds: store.labelIds, filter };
-  // The legend counts every state under the other clauses, so a state filtered out still shows its count.
-  const withoutStates: IssueFilter = { text: filter.text, clauses: filter.clauses.filter((c) => c.field !== "state") };
-  const entries = legendOf(states, filterIssues(base, withoutStates, ctx)).sort(byOrder(WORKFLOW));
-  const shown = filterIssues(base, filter, ctx);
-  const groups = groupIssues(shown, display, ctx);
+  // The page's issues (one project's, every visible one's, or the user's own), the legend and the groups:
+  // derived once per inputs and store change (list-view.ts), so a return to this page recomputes nothing.
+  const { states, hasIssues: anyIssues, entries, shown, groups } = listView(store, { mine, userId: user.id, projectId: project?.id, display, filter });
   const board = display.layout === "board";
 
   const onLegend = (entry: StateEntry) => {
@@ -282,7 +272,7 @@ const IssueListPage = observer(function IssueListPage({
     createIssue.open(state?.projectId ?? project?.id, state?.id);
   };
 
-  const hasIssues = !unknownProject && base.length > 0;
+  const hasIssues = !unknownProject && anyIssues;
   const title = mine ? "My issues" : (project?.name ?? (unknownProject ? projectKey! : "All issues"));
   const listLabel = mine ? "My issues" : project ? `Issues in ${project.name}` : "All issues";
   const filterMenu = (
