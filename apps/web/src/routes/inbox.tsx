@@ -158,7 +158,8 @@ function SkeletonRows() {
 const IssuePane = observer(function IssuePane({ selected }: { selected: Notification | undefined }) {
   const { store } = useWorkspace();
   const issue = selected === undefined ? undefined : store.issues.get(selected.issueId);
-  if (issue !== undefined) return <IssueDetail issue={issue} pane />;
+  // Keyed by issue: another notification's issue never inherits this one's drafts or uploads.
+  if (issue !== undefined) return <IssueDetail key={issue.id} issue={issue} pane />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="h-header shrink-0 border-b" />

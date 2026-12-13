@@ -944,6 +944,37 @@ describe("workspace store", () => {
     expect(store.pendingFieldsOf("i1").size).toBe(0);
   });
 
+  it("a pending comment and pending label adds are named until acknowledged", async () => {
+    const { store } = await newStore();
+    const snap = fullSnapshot();
+    snap.entities.push({ entity: "label", rows: [{ ...bug }, { ...docs }] });
+    store.loadSnapshotPage(snap);
+    store.applyLocal({ id: "tx-c", projectId: "p1", ops: [{ kind: "comment.create", commentId: "c1", issueId: "i1", body: "Mine" }] });
+    store.applyLocal({ id: "tx-l", projectId: "p1", ops: [{ kind: "issue.addLabel", issueId: "i1", labelId: "l1" }] });
+    expect(store.commentPending("c1")).toBe(true);
+    expect([...store.pendingLabelIdsOf("i1")]).toEqual(["l1"]);
+    store.confirm(ack("tx-c", 11));
+    store.confirm(ack("tx-l", 12));
+    expect(store.commentPending("c1")).toBe(false);
+    expect(store.pendingLabelIdsOf("i1").size).toBe(0);
+  });
+
+  it("attachmentKnown says whether the store holds the row, shown or removed", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    const row: Attachment = { id: "f1", issueId: "i1", projectId: "p1", name: "f.png", contentType: "image/png", size: 1, uploaderId: ME, createdAt: 2, removedAt: null };
+    expect(store.attachmentKnown("f1")).toBe(false);
+    store.applyChanges(W, [change({ syncId: 11, entity: "attachment", entityId: "f1", action: "insert", data: { ...row } })]);
+    expect(store.attachmentKnown("f1")).toBe(true);
+    // Removed (here optimistically): hidden from the list, still known.
+    store.applyLocal({ id: "tx-rm", projectId: "p1", ops: [{ kind: "attachment.remove", attachmentId: "f1" }] });
+    expect(store.attachmentsOf("i1")).toEqual([]);
+    expect(store.attachmentKnown("f1")).toBe(true);
+    // An upload removed elsewhere before this client saw it arrives already removed: known too.
+    store.applyChanges(W, [change({ syncId: 12, entity: "attachment", entityId: "f2", action: "insert", data: { ...row, id: "f2", removedAt: 9 } })]);
+    expect(store.attachmentKnown("f2")).toBe(true);
+  });
+
   it("member and project ops show at once, as the server would apply them", async () => {
     const { store } = await newStore();
     const snap = fullSnapshot();

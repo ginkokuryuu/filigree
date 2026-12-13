@@ -244,12 +244,15 @@ export function nextLabelColor(labels: readonly Label[]): LabelColor {
   return keys.find((k) => !used.has(k)) ?? keys[labels.length % keys.length]!;
 }
 
-/** A label's chip: an 8px swatch before ink text on the field ground (the chip contrast rule). */
-export function LabelChip({ label, className }: { label: Pick<Label, "name" | "color">; className?: string }) {
+/**
+ * A label's chip: an 8px swatch before ink text on the field ground (the chip contrast rule). `pending`: added
+ * by a change the server has not confirmed yet (the `unconfirmed` underline on the name).
+ */
+export function LabelChip({ label, className, pending = false }: { label: Pick<Label, "name" | "color">; className?: string; pending?: boolean }) {
   return (
     <span className={cn("label-chip min-w-0", className)}>
       <span aria-hidden className="size-2 shrink-0 rounded-[1px]" style={{ background: swatchColor(label.color) }} />
-      <span className="truncate">{label.name}</span>
+      <span className={cn("truncate", pending && "unconfirmed")}>{label.name}</span>
     </span>
   );
 }
@@ -391,7 +394,16 @@ export const LabelPicker = observer(function LabelPicker({ issues, children, lab
 });
 
 /** The labels of one issue, as chips: at most `max`, then `+n` in the same chip (§3). */
-export const IssueLabels = observer(function IssueLabels({ issueId, max = 2 }: { issueId: string; max?: number }) {
+export const IssueLabels = observer(function IssueLabels({
+  issueId,
+  max = 2,
+  pendingIds,
+}: {
+  issueId: string;
+  max?: number;
+  /** Labels a change the server has not confirmed adds: their chips carry the `unconfirmed` underline. */
+  pendingIds?: ReadonlySet<string>;
+}) {
   const { store } = useWorkspace();
   const ids = store.labelIds.get(issueId);
   const labels = [...(ids ?? [])]
@@ -404,7 +416,7 @@ export const IssueLabels = observer(function IssueLabels({ issueId, max = 2 }: {
   return (
     <span className="flex min-w-0 items-center gap-1">
       {shown.map((l) => (
-        <LabelChip key={l.id} label={l} className="max-w-32" />
+        <LabelChip key={l.id} label={l} className="max-w-32" pending={pendingIds?.has(l.id) ?? false} />
       ))}
       {more > 0 && <span className="label-chip tabular-nums">+{more}</span>}
     </span>

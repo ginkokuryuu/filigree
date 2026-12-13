@@ -78,7 +78,7 @@ export const PropertiesPanel = observer(function PropertiesPanel({ issue, grid =
           disabled={!canEdit}
           className={cn(PICKER, "h-auto min-h-8 flex-wrap py-1")}
         >
-          {hasLabels ? <IssueLabels issueId={issue.id} max={6} /> : <span className="text-ink-2">Add labels</span>}
+          {hasLabels ? <IssueLabels issueId={issue.id} max={6} pendingIds={store.pendingLabelIdsOf(issue.id)} /> : <span className="text-ink-2">Add labels</span>}
         </LabelPicker>
       </Property>
       <dl className={cn("flex flex-col gap-2 border-t pt-4 text-xs", grid ? "mt-4 sm:col-span-2" : "mt-5")}>

@@ -1,10 +1,10 @@
 // The issue's description (layout spec §5): markdown, edited in place. Read, it is the rendered markdown;
 // a click on it (not on a link, and not the end of a text selection) or the Edit button opens the source in
-// a field. Ctrl/⌘ Enter saves, Escape cancels. A description the server has not confirmed yet carries the
-// `unconfirmed` underline.
+// a field. Ctrl/⌘ Enter saves, Escape cancels. A viewer gets the text alone. A description the server has
+// not confirmed yet carries the `unconfirmed` underline.
 import { Pencil } from "lucide-react";
 import type { MouseEvent } from "react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -21,9 +21,21 @@ export function clickMeansEdit(e: MouseEvent): boolean {
   return selection === null || selection.isCollapsed;
 }
 
-export function IssueDescription({ description, pending, onSave }: { description: string; pending: boolean; onSave: (d: string) => void }) {
+export function IssueDescription({
+  description,
+  pending,
+  editable,
+  onSave,
+}: {
+  description: string;
+  pending: boolean;
+  /** False for a viewer: the text only, with no way in to edit and no hover cue. */
+  editable: boolean;
+  onSave: (d: string) => void;
+}) {
   const { store } = useWorkspace();
   const [draft, setDraft] = useState<string | null>(null);
+  const hintId = useId();
   const save = () => {
     if (draft !== null && draft !== description) onSave(draft);
     setDraft(null);
@@ -34,7 +46,7 @@ export function IssueDescription({ description, pending, onSave }: { description
       <div className="flex flex-col gap-2">
         <Textarea
           aria-label="Description"
-          aria-describedby="description-hint"
+          aria-describedby={hintId}
           autoFocus
           value={draft}
           maxLength={DESCRIPTION_MAX}
@@ -51,7 +63,7 @@ export function IssueDescription({ description, pending, onSave }: { description
           className="min-h-40 leading-relaxed md:text-base"
         />
         <div className="flex items-center justify-between gap-2">
-          <span id="description-hint" className="text-xs text-ink-2">
+          <span id={hintId} className="text-xs text-ink-2">
             Markdown. Ctrl+Enter saves, Esc cancels.
           </span>
           <div className="flex items-center gap-2">
@@ -65,6 +77,10 @@ export function IssueDescription({ description, pending, onSave }: { description
         </div>
       </div>
     );
+  }
+
+  if (!editable) {
+    return description.trim() === "" ? null : <Markdown source={description} members={store.members} className={cn(pending && "unconfirmed")} />;
   }
 
   if (description.trim() === "") {

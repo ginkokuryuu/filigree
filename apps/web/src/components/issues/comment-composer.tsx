@@ -6,6 +6,7 @@
 import { mentionPattern, mentionToken, type Member } from "@filigree/domain";
 import { observer } from "mobx-react-lite";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { toast } from "sonner";
 import { assignableMembers } from "@/components/issues/pickers";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Button } from "@/components/ui/button";
@@ -25,11 +26,19 @@ export interface Draft {
   mentions: ReadonlyMap<string, string>;
 }
 
-/** A stored body as the field shows it: each token as `@Name` (the member's current name when known). */
+/** The name a mention shows: a token's name holds no `]` or line break. */
+const shownName = (name: string) => name.replace(/\]/g, "").replace(/\s*\n\s*/g, " ");
+
+/**
+ * A stored body as the field shows it: each token as `@Name` (the member's current name when known), except
+ * a token whose name the field already shows for another member, which stays as written.
+ */
 export function draftOf(body: string, members: ReadonlyMap<string, Member>): Draft {
   const mentions = new Map<string, string>();
-  const text = body.replace(mentionPattern(), (_raw, name: string, userId: string) => {
-    const shown = members.get(userId)?.name ?? name;
+  const text = body.replace(mentionPattern(), (raw, name: string, userId: string) => {
+    const shown = shownName(members.get(userId)?.name ?? name);
+    const taken = mentions.get(shown);
+    if (taken !== undefined && taken !== userId) return raw;
     mentions.set(shown, userId);
     return `@${shown}`;
   });
@@ -38,16 +47,27 @@ export function draftOf(body: string, members: ReadonlyMap<string, Member>): Dra
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The body to send: each `@Name` the picker inserted (as a whole word) becomes its token. */
+/** Code in markdown: a fenced block (to its end, or the text's) or an inline span. */
+const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
+
+/** The body to send: each `@Name` the picker inserted (as a whole word, outside code) becomes its token. */
 export function bodyOf({ text, mentions }: Draft): string {
   if (mentions.size === 0) return text;
   // Longest first, so "@Ana Ruiz" wins over "@Ana".
   const names = [...mentions.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@])@(${names.join("|")})(?![\\p{L}\\p{N}_])`, "gu");
-  return text.replace(pattern, (whole, name: string) => {
-    const userId = mentions.get(name);
-    return userId === undefined ? whole : mentionToken(name, userId);
-  });
+  // `split` with a capturing group puts the code parts at the odd indexes.
+  return text
+    .split(CODE)
+    .map((part, i) =>
+      i % 2 === 1
+        ? part
+        : part.replace(pattern, (whole, name: string) => {
+            const userId = mentions.get(name);
+            return userId === undefined ? whole : mentionToken(name, userId);
+          }),
+    )
+    .join("");
 }
 
 /** The mention being typed before `caret`: the text after its `@` (one space allowed, for a surname), or null. */
@@ -108,11 +128,14 @@ export const CommentComposer = observer(function CommentComposer({
 
   const choose = (member: Member) => {
     if (query === null) return;
-    const name = member.name.replace(/\]/g, "").replace(/\s*\n\s*/g, " ");
+    const name = shownName(member.name);
     const before = draft.text.slice(0, query.start);
     const after = draft.text.slice(query.start + 1 + query.query.length);
-    const inserted = `@${name} `;
-    const mentions = new Map(draft.mentions).set(name, member.userId);
+    // The field already shows this name for someone else: insert the token itself, so neither is lost.
+    const taken = draft.mentions.get(name);
+    const clash = taken !== undefined && taken !== member.userId;
+    const inserted = `${clash ? mentionToken(name, member.userId) : `@${name}`} `;
+    const mentions = clash ? draft.mentions : new Map(draft.mentions).set(name, member.userId);
     setDraft({ text: before + inserted + after.replace(/^ /, ""), mentions });
     const at = before.length + inserted.length;
     setCaret(at);
@@ -125,7 +148,13 @@ export const CommentComposer = observer(function CommentComposer({
 
   const submit = () => {
     if (empty) return;
-    if (onSubmit(bodyOf(draft))) {
+    const body = bodyOf(draft);
+    // The field counts what it shows; each mention's token adds the member's id.
+    if (body.length > COMMENT_MAX) {
+      toast.error(`That comment is too long to send: ${body.length.toLocaleString()} characters, of at most ${COMMENT_MAX.toLocaleString()}.`);
+      return;
+    }
+    if (onSubmit(body)) {
       setDraft({ text: "", mentions: new Map() });
       setCaret(null);
     }
@@ -198,6 +227,11 @@ export const CommentComposer = observer(function CommentComposer({
           ref={field}
           aria-label={label}
           aria-describedby={hintId}
+          // A combobox, so the picker's open state is announced; still a multi-line field.
+          role="combobox"
+          aria-multiline
+          aria-haspopup="listbox"
+          aria-expanded={open}
           aria-autocomplete="list"
           aria-controls={open ? listId : undefined}
           aria-activedescendant={open ? `${listId}-${current}` : undefined}

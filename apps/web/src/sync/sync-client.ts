@@ -637,16 +637,17 @@ export class SyncClient {
    * Runs `expire` after `ms`, unless the socket is still uploading and making progress: an answer can only
    * come once the whole frame is out, and a long description makes frames of several hundred KB, which
    * take more than the deadline on a slow uplink (offline-fix m3). So when the deadline comes and the
-   * socket's `bufferedAmount` is above zero and below what it was when the deadline was armed (or last
-   * re-armed), the deadline is re-armed for another `ms` instead. A buffer that stopped draining, or an
-   * empty one with still no answer, is a dead link. `set` receives each timer handle, and null when the
+   * socket's `bufferedAmount` is below what it was when the deadline was armed (or last re-armed), the
+   * deadline is re-armed for another `ms` instead: a buffer that drained, even to empty just before the
+   * check, gets one more period for the answer. A buffer that stopped draining, or one that was already
+   * empty at the last check with still no answer, is a dead link. `set` receives each timer handle, and null when the
    * deadline expires.
    */
   private armDeadline(ms: number, set: (timer: ReturnType<typeof setTimeout> | null) => void, expire: () => void): void {
     let mark = this.ws?.bufferedAmount ?? 0;
     const check = () => {
       const now = this.ws?.bufferedAmount ?? 0;
-      if (now > 0 && now < mark) {
+      if (now < mark) {
         mark = now;
         set(setTimeout(check, ms));
         return;

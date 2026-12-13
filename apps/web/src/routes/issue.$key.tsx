@@ -11,6 +11,7 @@ import { AttachmentDropZone, IssueAttachments } from "@/components/issues/attach
 import { IssueActivity } from "@/components/issues/issue-activity";
 import { IssueDescription } from "@/components/issues/issue-description";
 import { IssueHeader, IssueTitle } from "@/components/issues/issue-header";
+import { useCanEdit } from "@/components/issues/pickers";
 import { PropertiesPanel } from "@/components/issues/properties-panel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -60,7 +61,8 @@ export const IssuePage = observer(function IssuePage() {
     );
   }
 
-  return <IssueDetail issue={issue} />;
+  // Keyed by issue: moving to another issue under the same route starts its drafts and uploads afresh.
+  return <IssueDetail key={issue.id} issue={issue} />;
 });
 
 /**
@@ -69,9 +71,13 @@ export const IssuePage = observer(function IssuePage() {
  * the pane, from 45rem of pane (a container query: 288px of panel and at least 432px of text), so a wide
  * pane is laid out as the page is. Narrower, the properties move above the activity as a two-column grid:
  * the panel is rendered in both places and CSS shows one, so each layout keeps its own reading order.
+ *
+ * Its callers key it by issue id: its state (a title or description draft, a comment draft, uploads in
+ * flight) belongs to one issue and must never carry over to the next one shown.
  */
 export const IssueDetail = observer(function IssueDetail({ issue, pane = false }: { issue: IssueView; pane?: boolean }) {
   const { store, client } = useWorkspace();
+  const canEdit = useCanEdit();
   const pending = store.pendingFieldsOf(issue.id);
   const save = (patch: Partial<Pick<Issue, "title" | "description">>) => update(client, issue, patch);
 
@@ -90,8 +96,13 @@ export const IssueDetail = observer(function IssueDetail({ issue, pane = false }
                 show when the space is narrower than the column and add no inset when it is wider. */}
             <div className="mx-auto flex max-w-[calc(var(--spacing-text)+2rem)] flex-col gap-6 px-4 pt-8 pb-16">
               <div className="flex flex-col gap-4">
-                <IssueTitle title={issue.title} pending={pending.has("title")} onSave={(title) => save({ title })} />
-                <IssueDescription description={issue.description} pending={pending.has("description")} onSave={(description) => save({ description })} />
+                <IssueTitle title={issue.title} pending={pending.has("title")} editable={canEdit} onSave={(title) => save({ title })} />
+                <IssueDescription
+                  description={issue.description}
+                  pending={pending.has("description")}
+                  editable={canEdit}
+                  onSave={(description) => save({ description })}
+                />
                 <IssueAttachments issue={issue} />
               </div>
               <aside aria-label="Properties" className={cn("border-y py-5", pane ? "@[45rem]:hidden" : "lg:hidden")}>

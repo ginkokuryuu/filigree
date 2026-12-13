@@ -1,4 +1,5 @@
 import type { Attachment, Member } from "@filigree/domain";
+import { observable, runInAction, type IObservableArray, type ObservableSet } from "mobx";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { toast } from "sonner";
@@ -34,9 +35,19 @@ function session(attachments: boolean): void {
   });
 }
 
-function render(rows: Attachment[] = []): void {
+/** The store's attachments of the issue, and the ids it holds (shown or removed); observable, as the store's are. */
+let shown: IObservableArray<Attachment>;
+let known: ObservableSet<string>;
+
+function render(rows: Attachment[] = [], role: Member["role"] = "member"): void {
   mutate = vi.fn(() => "tx-1");
-  const store = { attachmentsOf: () => rows, members: new Map([[me.userId, me]]), attachments: new Map() };
+  shown = observable.array(rows, { deep: false });
+  known = observable.set(rows.map((a) => a.id));
+  const store = {
+    attachmentsOf: () => shown.slice(),
+    attachmentKnown: (id: string) => known.has(id),
+    members: new Map([[me.userId, { ...me, role }]]),
+  };
   const runtime = {
     workspace: { id: "w1", name: "Team", slug: "team" },
     user: { id: me.userId, name: me.name, email: "ana@example.com", image: null },
@@ -55,11 +66,12 @@ function render(rows: Attachment[] = []): void {
   );
 }
 
-/** Dispatches a paste of `files` on the drop zone's content. */
-function paste(files: File[]): void {
+/** Dispatches a paste of `files` (and `types`) on `target`, the drop zone's content by default. Returns whether it was taken. */
+function paste(files: File[], types = ["Files"], target: Element = host.querySelector("p")!): boolean {
   const event = new Event("paste", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "clipboardData", { value: { files, types: ["Files"] } });
-  act(() => void host.querySelector("p")!.dispatchEvent(event));
+  Object.defineProperty(event, "clipboardData", { value: { files, types } });
+  act(() => void target.dispatchEvent(event));
+  return event.defaultPrevented;
 }
 
 beforeEach(() => {
@@ -120,6 +132,52 @@ describe("attachments", () => {
     const remove = host.querySelector<HTMLButtonElement>('button[aria-label="Remove spec.pdf"]')!;
     act(() => remove.click());
     expect(mutate).toHaveBeenCalledWith([{ kind: "attachment.remove", attachmentId: "a3" }]);
+  });
+
+  it("a finished upload's row goes once its attachment arrives, and a removal never brings it back", async () => {
+    session(true);
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    render();
+    paste([new File(["x"], "notes.png", { type: "image/png" })]);
+    const row = file({ id: "a9", name: "notes.png", contentType: "image/png" });
+    await act(async () => answer(new Response(JSON.stringify(row), { status: 201 })));
+    // Done, but its row has not arrived: still in its upload row.
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(1);
+    act(() => runInAction(() => (shown.push(row), known.add("a9"))));
+    expect(host.querySelectorAll('[role="status"]')).toHaveLength(0);
+    expect(host.querySelectorAll("li")).toHaveLength(1);
+    // Removed: hidden by the store, still known. Nothing comes back.
+    act(() => runInAction(() => shown.clear()));
+    expect(host.querySelectorAll("li")).toHaveLength(0);
+  });
+
+  it("a viewer sees the files, with no Attach, drop or paste", () => {
+    session(true);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render([file({ id: "a1", name: "spec.pdf", contentType: "application/pdf", uploaderId: "u2" })], "viewer");
+    expect(host.textContent).toContain("spec.pdf");
+    expect(host.querySelector("input[type=file]")).toBeNull();
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent?.includes("Attach"))).toBe(false);
+    expect(host.querySelector('button[aria-label="Remove spec.pdf"]')).toBeNull();
+    expect(paste([new File(["x"], "shot.png", { type: "image/png" })])).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("a paste of text and an image into a field stays a paste of text", () => {
+    session(true);
+    const fetch = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetch);
+    render();
+    const field = document.createElement("textarea");
+    host.querySelector("p")!.append(field);
+    const image = new File(["x"], "cell.png", { type: "image/png" });
+    expect(paste([image], ["text/plain", "Files"], field)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    // An image alone is still attached from a field.
+    expect(paste([image], ["Files"], field)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("a paste with files uploads each one, showing it in its own row while it runs", async () => {

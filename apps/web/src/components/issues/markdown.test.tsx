@@ -44,6 +44,38 @@ describe("Markdown", () => {
     expect(root.textContent).toContain("click");
   });
 
+  it("reference links, entity-encoded schemes and SVG data images are inert too", () => {
+    const root = render(
+      [
+        "[ref][r] and ![svg](data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+) and [enc](&#106;avascript:alert(1))",
+        "",
+        "[r]: javascript:alert(2)",
+      ].join("\n"),
+    );
+    expect(root.querySelector("a, img")).toBeNull();
+    for (const attr of attributes(root)) expect(attr).not.toMatch(/javascript:|data:/);
+    expect(root.textContent).toContain("ref");
+    expect(root.textContent).toContain("enc");
+  });
+
+  it("shows an attachment image inline, and another host's image only as a link to it", () => {
+    const root = render("![shot](/api/w/w1/files/a1) ![pixel](https://tracker.example/p.gif)");
+    const images = [...root.querySelectorAll("img")];
+    expect(images.map((i) => i.getAttribute("src"))).toEqual(["/api/w/w1/files/a1"]);
+    // Not loaded until the reader follows it: no request reports who read the issue, or when.
+    const link = root.querySelector("a")!;
+    expect(link.getAttribute("href")).toBe("https://tracker.example/p.gif");
+    expect(link.textContent).toBe("Image: pixel");
+  });
+
+  it("links footnotes within the document", () => {
+    const root = render("Safari only.[^1]\n\n[^1]: Seen on 18.2.");
+    const ref = root.querySelector("sup a")!;
+    expect(ref.getAttribute("href")).toMatch(/^#user-content-fn-1$/);
+    expect(ref.hasAttribute("target")).toBe(false);
+    expect(root.querySelector("#user-content-fn-1")).not.toBeNull();
+  });
+
   it("links http, https and mailto targets, opening the web ones in a new tab", () => {
     const root = render("[docs](https://example.com/a) [plain](http://example.com) [mail](mailto:ana@example.com) [rel](/w/x)");
     const links = [...root.querySelectorAll("a")];

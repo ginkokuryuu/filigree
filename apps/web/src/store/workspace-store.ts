@@ -31,7 +31,7 @@ import type {
   Transaction,
   TxId,
 } from "@filigree/sync";
-import { action, computed, makeObservable, observable, observableRef, runInAction, type ObservableMap } from "mobx";
+import { action, computed, makeObservable, observable, observableRef, runInAction, type ObservableMap, type ObservableSet } from "mobx";
 import type { PendingSnapshot, Persistence, StoreDelta, StoredEntity } from "./persist";
 
 /** An issue as the UI sees it. `number` and `key` are null until the server assigns them (`<KEY>-?`). */
@@ -54,6 +54,7 @@ type Row = Record<string, unknown>;
 
 /** The entities the issue page lists per issue (`commentsOf`, `activityOf`, `attachmentsOf`). */
 type IssueListEntity = "comment" | "activity" | "attachment";
+const ISSUE_LISTS: readonly IssueListEntity[] = ["comment", "activity", "attachment"];
 const isIssueList = (entity: EntityName): entity is IssueListEntity => entity === "comment" || entity === "activity" || entity === "attachment";
 
 /** A confirmed row and the sync object it came from (what `clearObject` and `dropProject` select by). */
@@ -258,6 +259,8 @@ export class WorkspaceStore {
   private readonly issueRevision: ObservableMap<string, number> = observable.map(undefined, { deep: false });
   /** The issues whose `byIssue` sets changed in the current rebuild. */
   private readonly revised = new Set<string>();
+  /** Attachments the store holds but hides (removed, or with a pending removal): `attachmentKnown`. */
+  private readonly hiddenAttachments: ObservableSet<string> = observable.set(undefined, { deep: false });
   /** The user's notifications by id as the server last said (memory only), and as shown (pending reads applied). */
   private readonly confirmedNotifications = new Map<string, Notification>();
   private readonly visibleNotifications: ObservableMap<string, Notification> = observable.map(undefined, { deep: false });
@@ -384,6 +387,37 @@ export class WorkspaceStore {
       if (row !== undefined) rows.push(row);
     }
     return rows;
+  }
+
+  /**
+   * Whether the store holds the attachment's row, shown or removed: an upload's row has arrived (the
+   * issue page then drops the upload's own row). Observable.
+   */
+  attachmentKnown(id: string): boolean {
+    return this.visible.attachment.has(id) || this.hiddenAttachments.has(id);
+  }
+
+  /** Whether an unacknowledged transaction creates or edits the comment. Observable through its row. */
+  commentPending(commentId: string): boolean {
+    this.visible.comment.get(commentId);
+    return this.pending.some(
+      (p) => p.ack === null && p.tx.ops.some((op) => (op.kind === "comment.create" || op.kind === "comment.update") && op.commentId === commentId),
+    );
+  }
+
+  /** The labels an unacknowledged transaction adds to or removes from the issue. Observable through the links. */
+  pendingLabelIdsOf(issueId: string): ReadonlySet<string> {
+    this.labelIndex.get(issueId);
+    const ids = new Set<string>();
+    for (const p of this.pending) {
+      if (p.ack !== null) continue;
+      for (const op of p.tx.ops) {
+        if ((op.kind === "issue.addLabel" || op.kind === "issue.removeLabel") && op.issueId === issueId) ids.add(op.labelId);
+      }
+    }
+    // Each link's row is rebuilt when its transaction is acknowledged.
+    for (const labelId of ids) this.visible.issue_label.get(linkId(issueId, labelId));
+    return ids;
   }
 
   /**
@@ -886,7 +920,11 @@ export class WorkspaceStore {
       if (row === undefined) this.visibleNotifications.delete(id);
       else this.visibleNotifications.set(id, row as unknown as Notification);
     }
-    for (const issueId of this.revised) this.issueRevision.set(issueId, (this.issueRevision.get(issueId) ?? 0) + 1);
+    for (const issueId of this.revised) {
+      // An issue with no rows left drops its entry (observers of it see the change all the same).
+      if (ISSUE_LISTS.some((e) => this.byIssue[e].has(issueId))) this.issueRevision.set(issueId, (this.issueRevision.get(issueId) ?? 0) + 1);
+      else this.issueRevision.delete(issueId);
+    }
     this.revised.clear();
   }
 
@@ -899,6 +937,10 @@ export class WorkspaceStore {
     // A removed attachment is kept as a confirmed row (its `removedAt` update) but never shown.
     const shown = row !== undefined && !(entity === "attachment" && row.removedAt != null);
     if (isIssueList(entity)) this.indexByIssue(entity, id, before, shown ? row : undefined);
+    if (entity === "attachment") {
+      if (row !== undefined && !shown) this.hiddenAttachments.add(id);
+      else this.hiddenAttachments.delete(id);
+    }
     if (shown) map.set(id, row);
     else map.delete(id);
   }

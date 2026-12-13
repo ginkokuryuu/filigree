@@ -1046,6 +1046,22 @@ describe("sync client", () => {
       expect(sockets).toHaveLength(1);
     });
 
+    it("a buffer that empties just before the deadline gets one more period for the answer", async () => {
+      const { store } = await loadedStore();
+      const { client, sockets, socket } = newClient(store);
+      await client.start();
+      await goLive(socket(), 10);
+      socket().bufferedAmount = 300_000;
+      const txId = client.mutate([updateOp("i-p1", "Just made it")]);
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1);
+      socket().bufferedAmount = 0; // the last bytes left just before the deadline
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1);
+      expect(client.status).toBe("live");
+      socket().receive({ t: "ack", txId, syncId: 11 });
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS * 2);
+      expect(sockets).toHaveLength(1);
+    });
+
     it("a send whose buffer stops draining is restarted at the deadline", async () => {
       const { store } = await loadedStore();
       const { client, sockets, socket } = newClient(store);

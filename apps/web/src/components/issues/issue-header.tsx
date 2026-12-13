@@ -73,9 +73,10 @@ export const IssueHeader = observer(function IssueHeader({ issue }: { issue: Iss
 
 /**
  * The title: a button that becomes a field. Enter saves, Escape cancels, leaving the field saves. A title
- * the server has not confirmed yet carries the `unconfirmed` underline.
+ * the server has not confirmed yet carries the `unconfirmed` underline. For a viewer (`editable` false) it
+ * is the heading alone.
  */
-export function IssueTitle({ title, pending, onSave }: { title: string; pending: boolean; onSave: (title: string) => void }) {
+export function IssueTitle({ title, pending, editable, onSave }: { title: string; pending: boolean; editable: boolean; onSave: (title: string) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
   const finish = (save: boolean) => {
     if (draft === null) return;
@@ -83,6 +84,13 @@ export function IssueTitle({ title, pending, onSave }: { title: string; pending:
     setDraft(null);
     if (save && next !== "" && next !== title) onSave(next);
   };
+  if (!editable) {
+    return (
+      <h1 className="text-xl font-bold text-balance">
+        <span className={cn(pending && "unconfirmed")}>{title}</span>
+      </h1>
+    );
+  }
   return (
     <h1 className="text-xl font-bold text-balance">
       {draft === null ? (

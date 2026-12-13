@@ -7,7 +7,7 @@ import { canEditComment, type Activity, type Comment, type Label, type Priority 
 import type { Actor } from "@filigree/sync";
 import { AlignLeft, CirclePlus, Ellipsis, Link as LinkIcon, Pencil, Tag, Type, UserMinus } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { copyText } from "@/components/issues/issue-header";
 import { issueParam } from "@/components/issues/issue-row";
@@ -19,6 +19,7 @@ import { MemberAvatar } from "@/components/member-avatar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatActor, parseActor } from "@/lib/actor";
+import { cn } from "@/lib/utils";
 import { PRIORITY_LABELS } from "@/lib/display";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import { uuidv7 } from "@/sync/sync-client";
@@ -230,7 +231,8 @@ const CommentCard = observer(function CommentCard({ comment, issue }: { comment:
         <p className="min-w-0 leading-5">
           <ActorName actor={{ userId: comment.authorId, via: comment.via }} />{" "}
           <span className="text-ink-2">
-            <span aria-hidden>·</span> <TimeAgo ms={comment.createdAt} />
+            {/* Sent, and not yet confirmed: the `unconfirmed` underline on its time. */}
+            <span aria-hidden>·</span> <TimeAgo ms={comment.createdAt} className={cn(store.commentPending(comment.id) && "unconfirmed")} />
             {edited && " · edited"}
           </span>
         </p>
@@ -280,6 +282,7 @@ const CommentCard = observer(function CommentCard({ comment, issue }: { comment:
 export const IssueActivity = observer(function IssueActivity({ issue }: { issue: IssueView }) {
   const { store, client } = useWorkspace();
   const canEdit = useCanEdit();
+  const headingId = useId();
   const entries = entriesOf(store, issue);
 
   // A copied comment link: once the comments are on the page, bring the comment into view.
@@ -289,8 +292,8 @@ export const IssueActivity = observer(function IssueActivity({ issue }: { issue:
   }, []);
 
   return (
-    <section aria-labelledby="activity-heading" className="flex flex-col gap-3">
-      <h2 id="activity-heading" className="caps">
+    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+      <h2 id={headingId} className="caps">
         Activity
       </h2>
       <ol className="flex flex-col">

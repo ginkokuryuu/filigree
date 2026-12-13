@@ -36,7 +36,8 @@ async function openNewIssue(team: Team, title: string, people: Person[]): Promis
 }
 
 const activity = (page: Page) => page.getByRole("region", { name: "Activity" });
-const composer = (page: Page) => page.getByRole("textbox", { name: "Comment", exact: true });
+// A combobox: `@` opens the member picker.
+const composer = (page: Page) => page.getByRole("combobox", { name: "Comment", exact: true });
 const attachments = (page: Page) => page.getByRole("region", { name: "Attachments" });
 
 test("editing the title in place syncs to a second browser", async ({ team }) => {
@@ -106,24 +107,48 @@ test("field change appears in activity", async ({ team }) => {
   await expect(activity(a.page).getByRole("listitem").first()).toContainText(`${a.userId} created the issue`);
 });
 
-test("rejected change reverts with a toast", async ({ team }) => {
-  const { viewer } = team;
-  await routeSockets(viewer);
-  await openNewIssue(team, "Viewers only read this", [team.a, viewer]);
-  await dropSocket(viewer);
-  await viewer.page.getByRole("button", { name: "Add a description…" }).click();
-  const field = viewer.page.getByRole("textbox", { name: "Description" });
-  await field.fill("A viewer's description");
+test("rejected change reverts with a toast", async ({ team, request }) => {
+  const { b } = team;
+  await routeSockets(b);
+  await openNewIssue(team, "Describe me", [team.a, b]);
+  // B, a member, edits while offline; meanwhile the owner makes B a viewer.
+  await dropSocket(b);
+  await b.page.getByRole("button", { name: "Add a description…" }).click();
+  const field = b.page.getByRole("textbox", { name: "Description" });
+  await field.fill("Written before the downgrade");
   await field.press("Control+Enter");
   // Optimistic: shown at once, with the unconfirmed underline.
-  const shown = viewer.page.getByRole("article").locator(".markdown");
-  await expect(shown).toHaveText("A viewer's description");
+  const shown = b.page.getByRole("article").locator(".markdown");
+  await expect(shown).toHaveText("Written before the downgrade");
   await expect(shown).toHaveClass(/unconfirmed/);
+  await devCall(request, "POST", "member", { workspaceId: team.workspaceId, userId: b.userId, role: "viewer" });
 
-  restoreSocket(viewer);
-  await expect(viewer.page.getByText("You don't have permission to change this issue")).toBeVisible({ timeout: 15_000 });
-  await expect(viewer.page.getByRole("button", { name: "Add a description…" })).toBeVisible();
-  await expect(viewer.page.getByText("A viewer's description")).toHaveCount(0);
+  restoreSocket(b);
+  await expect(b.page.getByText("You don't have permission to change this issue")).toBeVisible({ timeout: 15_000 });
+  await expect(b.page.getByText("Written before the downgrade")).toHaveCount(0);
+});
+
+test("a viewer gets no edit affordances", async ({ team }) => {
+  const { a, viewer } = team;
+  await openNewIssue(team, "Read, but do not touch", [a, viewer]);
+  await a.page.getByRole("button", { name: "Add a description…" }).click();
+  await a.page.getByRole("textbox", { name: "Description" }).fill("Only **members** edit this.");
+  await a.page.getByRole("textbox", { name: "Description" }).press("Control+Enter");
+  await a.page.locator('input[type="file"]').setInputFiles({ name: "readme.png", mimeType: "image/png", buffer: PNG });
+
+  const page = viewer.page;
+  await expect(page.getByRole("article").locator(".markdown")).toHaveText("Only members edit this.");
+  await expect(attachments(page).getByRole("img", { name: "readme.png" })).toBeVisible({ timeout: 10_000 });
+  // The title is a heading only and the description text only; no Attach, file input, remove or comment box.
+  await expect(issueTitle(page).getByRole("button")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit description" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Attach" })).toHaveCount(0);
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Remove readme.png" })).toHaveCount(0);
+  await expect(composer(page)).toHaveCount(0);
+  // Clicking the text opens nothing.
+  await page.getByRole("article").locator(".markdown").click();
+  await expect(page.getByRole("textbox", { name: "Description" })).toHaveCount(0);
 });
 
 test("properties panel moves above activity at 800px wide", async ({ team }) => {
@@ -217,11 +242,49 @@ test("removing an attachment hides it in both browsers", async ({ team }) => {
   await openNewIssue(team, "Attach, then remove", [a, b]);
   await a.page.locator('input[type="file"]').setInputFiles({ name: "notes.png", mimeType: "image/png", buffer: PNG });
   await expect(attachments(b.page).getByRole("img", { name: "notes.png" })).toBeVisible({ timeout: 10_000 });
+  await expect(attachments(a.page).getByRole("listitem")).toHaveCount(1);
   await attachments(a.page).getByRole("button", { name: "Remove notes.png" }).click();
-  await expect(attachments(a.page).getByRole("img", { name: "notes.png" })).toHaveCount(0);
-  await expect(attachments(b.page).getByRole("img", { name: "notes.png" })).toHaveCount(0);
+  // Gone from both, rows and all: the uploader's finished upload does not come back as "Uploading".
+  for (const page of [a.page, b.page]) {
+    await expect(attachments(page).getByRole("listitem")).toHaveCount(0);
+    await expect(attachments(page).getByRole("status")).toHaveCount(0);
+  }
+  await expect(a.page.getByText("notes.png")).toHaveCount(0);
   // It stays gone after a reload.
   await b.page.reload();
   await expect(issueTitle(b.page)).toHaveText("Attach, then remove");
   await expect(attachments(b.page).getByRole("img")).toHaveCount(0);
+});
+
+test("a comment draft stays with its issue when the Inbox pane switches", async ({ team }) => {
+  const { a, b } = team;
+  await Promise.all([openLive(a.page, team.issuesUrl), openLive(b.page, `/w/${team.slug}/inbox`)]);
+  // Two notifications for B: A assigns B two issues.
+  for (const title of ["First for B", "Second for B"]) {
+    await createIssue(a.page, title);
+    await issueRow(a.page, title).click();
+    await expect(issueTitle(a.page)).toHaveText(title);
+    await a.page.getByRole("button", { name: "Assignee: unassigned" }).click();
+    await a.page.getByRole("menuitemradio", { name: b.userId }).click();
+    await expect(a.page.getByRole("button", { name: `Assignee: ${b.userId}` })).toBeVisible();
+    await a.page.goBack();
+  }
+  // The Inbox has its own h1: the pane's title is the article's.
+  const paneTitle = b.page.getByRole("article").getByRole("heading", { level: 1 });
+  const row = (title: string) => b.page.locator("a[data-notification-id]").filter({ hasText: title });
+  await expect(row("Second for B")).toBeVisible({ timeout: 10_000 });
+
+  await row("First for B").click();
+  await expect(paneTitle).toHaveText("First for B");
+  await composer(b.page).fill("A draft for the first issue");
+  // Another notification: its issue starts with an empty box, and Ctrl+Enter there posts nothing.
+  await row("Second for B").click();
+  await expect(paneTitle).toHaveText("Second for B");
+  await expect(composer(b.page)).toHaveValue("");
+  await composer(b.page).press("Control+Enter");
+  await expect(activity(b.page).getByRole("listitem", { name: /^Comment by/ })).toHaveCount(0);
+  // Nor did it reach the first issue.
+  await row("First for B").click();
+  await expect(paneTitle).toHaveText("First for B");
+  await expect(activity(b.page).getByRole("listitem", { name: /^Comment by/ })).toHaveCount(0);
 });

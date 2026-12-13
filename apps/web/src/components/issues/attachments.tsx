@@ -11,14 +11,17 @@ import { FileText, Paperclip, X } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { createContext, useContext, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { useCanEdit } from "@/components/issues/pickers";
 import { Button } from "@/components/ui/button";
 import { attachmentsOn } from "@/lib/session";
 import { uploadAttachment } from "@/lib/upload";
-import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
 
-/** An upload in flight, or done and waiting for its row to arrive by fan-out (`attachmentId`). */
+/**
+ * An upload in flight, or done and waiting for the store to hold its attachment (`attachmentId`), which the
+ * fan-out brings. Once the store holds it, shown or already removed, the upload's row goes for good.
+ */
 interface Upload {
   key: number;
   name: string;
@@ -28,14 +31,21 @@ interface Upload {
 interface Uploads {
   list: readonly Upload[];
   add: (files: readonly File[]) => void;
+  /** Drops finished uploads whose attachment the store now holds. */
+  settle: (keys: readonly number[]) => void;
+  /** Whether this user may add files here (`issue.write`): a viewer sees the list only. */
+  canAdd: boolean;
 }
 
 const UploadsContext = createContext<Uploads | null>(null);
 
 let nextKey = 0;
 
-/** The issue's uploads: started here, cancelled when the issue page goes away. */
-function useUploads(workspaceId: string, issueId: string): Uploads {
+/**
+ * The issue's uploads: started here, cancelled when the issue page goes away or shows another issue (the
+ * page is keyed by issue).
+ */
+function useUploads(workspaceId: string, issueId: string, canAdd: boolean): Uploads {
   const [list, setList] = useState<Upload[]>([]);
   const controllers = useRef(new Set<AbortController>());
   useEffect(() => {
@@ -44,6 +54,7 @@ function useUploads(workspaceId: string, issueId: string): Uploads {
       for (const c of open) c.abort();
     };
   }, []);
+  const settle = (keys: readonly number[]) => setList((l) => l.filter((u) => !keys.includes(u.key)));
   const add = (files: readonly File[]) => {
     for (const file of files) {
       const key = nextKey++;
@@ -62,7 +73,7 @@ function useUploads(workspaceId: string, issueId: string): Uploads {
       });
     }
   };
-  return { list, add };
+  return { list, add, settle, canAdd };
 }
 
 /** `2.4 MB`, `830 KB`, `12 bytes`. */
@@ -74,9 +85,22 @@ export function formatBytes(bytes: number): string {
 
 const hasFiles = (types: readonly string[] | DOMStringList | undefined) => types !== undefined && Array.from(types).includes("Files");
 
+/** A text field, where a paste of text must stay a paste of text. */
+const isTextField = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.isContentEditable || target.closest("textarea, input") !== null);
+
+/** The visible part of an element's box, inset 8px: where the drop ring is drawn. */
+type Ring = { top: number; left: number; width: number; height: number };
+function ringOf(el: Element): Ring {
+  const r = el.getBoundingClientRect();
+  const top = Math.max(r.top, 0);
+  const bottom = Math.min(r.bottom, window.innerHeight);
+  return { top: top + 8, left: r.left + 8, width: Math.max(0, r.width - 16), height: Math.max(0, bottom - top - 16) };
+}
+
 /**
- * The issue's content, as the place files can be dropped or pasted onto. With file storage off it is a plain
- * wrapper with no handlers.
+ * The issue's content, as the place files can be dropped or pasted onto. With file storage off, or for a
+ * viewer, it is a plain wrapper with no handlers.
  */
 export const AttachmentDropZone = observer(function AttachmentDropZone({
   issue,
@@ -88,20 +112,29 @@ export const AttachmentDropZone = observer(function AttachmentDropZone({
   children: ReactNode;
 }) {
   const { workspace } = useWorkspace();
-  const uploads = useUploads(workspace.id, issue.id);
-  const [over, setOver] = useState(false);
+  const canAdd = useCanEdit();
+  const uploads = useUploads(workspace.id, issue.id, canAdd);
+  const [ring, setRing] = useState<Ring | null>(null);
   const depth = useRef(0);
   if (!attachmentsOn()) return <div className={className}>{children}</div>;
+  if (!canAdd) {
+    return (
+      <UploadsContext.Provider value={uploads}>
+        <div className={className}>{children}</div>
+      </UploadsContext.Provider>
+    );
+  }
 
-  const onDragEnter = (e: DragEvent) => {
+  const onDragEnter = (e: DragEvent<HTMLDivElement>) => {
     if (!hasFiles(e.dataTransfer.types)) return;
     depth.current++;
-    setOver(true);
+    // Drawn over the zone's visible part (it may be scrolled, or taller than the window), not its whole box.
+    setRing(ringOf(e.currentTarget));
   };
   const onDragLeave = (e: DragEvent) => {
     if (!hasFiles(e.dataTransfer.types)) return;
     depth.current = Math.max(0, depth.current - 1);
-    if (depth.current === 0) setOver(false);
+    if (depth.current === 0) setRing(null);
   };
   const onDragOver = (e: DragEvent) => {
     if (!hasFiles(e.dataTransfer.types)) return;
@@ -112,24 +145,27 @@ export const AttachmentDropZone = observer(function AttachmentDropZone({
     if (!hasFiles(e.dataTransfer.types)) return;
     e.preventDefault();
     depth.current = 0;
-    setOver(false);
+    setRing(null);
     uploads.add([...e.dataTransfer.files]);
   };
   const onPaste = (e: ClipboardEvent) => {
     const files = [...(e.clipboardData?.files ?? [])];
     if (files.length === 0) return;
+    // Into a field, a clipboard that also holds text (an office app copies both) pastes the text.
+    if (isTextField(e.target) && Array.from(e.clipboardData?.types ?? []).includes("text/plain")) return;
     e.preventDefault();
     uploads.add(files);
   };
 
   return (
     <UploadsContext.Provider value={uploads}>
-      <div className={cn("relative", className)} onDragEnter={onDragEnter} onDragLeave={onDragLeave} onDragOver={onDragOver} onDrop={onDrop} onPaste={onPaste}>
+      <div className={className} onDragEnter={onDragEnter} onDragLeave={onDragLeave} onDragOver={onDragOver} onDrop={onDrop} onPaste={onPaste}>
         {children}
-        {over && (
+        {ring !== null && (
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-md border-2 border-dashed border-water bg-selected text-sm font-semibold text-ink"
+            style={ring}
+            className="pointer-events-none fixed z-20 flex items-center justify-center rounded-md border-2 border-dashed border-water bg-selected text-sm font-semibold text-ink"
           >
             Drop to attach
           </div>
@@ -139,17 +175,24 @@ export const AttachmentDropZone = observer(function AttachmentDropZone({
   );
 });
 
-/** The list under the description and the Attach button. Nothing without file storage. */
+/** The list under the description and the Attach button (not for a viewer). Nothing without file storage. */
 export const IssueAttachments = observer(function IssueAttachments({ issue }: { issue: IssueView }) {
   const { store } = useWorkspace();
   const uploads = useContext(UploadsContext);
   const input = useRef<HTMLInputElement>(null);
+  // A finished upload's attachment the store now holds (shown, or already removed): its row goes for good,
+  // so a later removal never brings it back as "Uploading".
+  const settled = (uploads?.list ?? []).filter((u) => u.attachmentId !== null && store.attachmentKnown(u.attachmentId)).map((u) => u.key);
+  const settledKey = settled.join(",");
+  useEffect(() => {
+    if (settled.length > 0) uploads?.settle(settled);
+    // `settledKey` names `settled`.
+  }, [settledKey]);
   if (!attachmentsOn() || uploads === null) return null;
 
   const rows = store.attachmentsOf(issue.id).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-  const shown = new Set(rows.map((a) => a.id));
-  // An upload stays in its row until its attachment arrives by fan-out.
-  const inFlight = uploads.list.filter((u) => u.attachmentId === null || !shown.has(u.attachmentId));
+  const inFlight = uploads.list.filter((u) => !settled.includes(u.key));
+  if (!uploads.canAdd && rows.length === 0) return null;
 
   return (
     <section aria-label="Attachments" className="flex flex-col gap-2">
@@ -170,26 +213,28 @@ export const IssueAttachments = observer(function IssueAttachments({ issue }: { 
           ))}
         </ul>
       )}
-      <div>
-        <Button variant="ghost" size="sm" className="-ml-2.5 text-ink-2 hover:text-ink" onClick={() => input.current?.click()}>
-          <Paperclip />
-          Attach
-        </Button>
-        <input
-          ref={input}
-          type="file"
-          multiple
-          accept={ATTACHMENT_TYPES.join(",")}
-          className="sr-only"
-          tabIndex={-1}
-          aria-hidden
-          onChange={(e) => {
-            const files = [...(e.target.files ?? [])];
-            e.target.value = "";
-            uploads.add(files);
-          }}
-        />
-      </div>
+      {uploads.canAdd && (
+        <div>
+          <Button variant="ghost" size="sm" className="-ml-2.5 text-ink-2 hover:text-ink" onClick={() => input.current?.click()}>
+            <Paperclip />
+            Attach
+          </Button>
+          <input
+            ref={input}
+            type="file"
+            multiple
+            accept={ATTACHMENT_TYPES.join(",")}
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])];
+              e.target.value = "";
+              uploads.add(files);
+            }}
+          />
+        </div>
+      )}
     </section>
   );
 });

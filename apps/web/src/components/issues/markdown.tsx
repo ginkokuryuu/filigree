@@ -1,7 +1,9 @@
 // Markdown in descriptions and comments (layout spec §5). Other members write it and, from Phase 3, coding
 // agents, so it is rendered as untrusted text: react-markdown builds React elements from the syntax tree and
-// never injects HTML, raw HTML in the source shows as the text it is (no `rehype-raw`), and a link or an
-// image keeps its target only when that is an absolute http, https or mailto URL.
+// never injects HTML, raw HTML in the source shows as the text it is (no `rehype-raw`), and a link keeps its
+// target only when that is an absolute http, https or mailto URL, or a place in the same document (a
+// footnote). An image shows inline only from this deployment's attachment route; another host's image is a
+// link to it, so no image request tells a third party who read the issue, or when.
 //
 // A mention is the token `@[Name](userId)` (@filigree/domain), which markdown would read as a link. The
 // tokens are taken out before markdown parses the text, each replaced by a placeholder of private-use
@@ -14,10 +16,16 @@ import ReactMarkdown, { type Components, type UrlTransform } from "react-markdow
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
 
-/** The only link and image targets kept: absolute http, https and mailto URLs. */
-const ALLOWED_URL = /^(?:https?|mailto):/i;
+/** The link targets kept: absolute http, https and mailto URLs, and a fragment of this document (footnotes). */
+const ALLOWED_HREF = /^(?:(?:https?|mailto):|#[\w-]+$)/i;
+/** The image sources kept: an attachment of this deployment, shown inline, or an absolute http(s) URL, shown as a link. */
+const ATTACHMENT_SRC = /^\/api\/w\/[^/?#]+\/files\/[^/?#]+$/;
+const WEB_URL = /^https?:/i;
 
-export const allowedUrl: UrlTransform = (url) => (ALLOWED_URL.test(url) ? url : null);
+export const allowedUrl: UrlTransform = (url, key) => {
+  if (key === "src") return ATTACHMENT_SRC.test(url) || WEB_URL.test(url) ? url : null;
+  return ALLOWED_HREF.test(url) ? url : null;
+};
 
 // A mention's placeholder: OPEN, its index in the body's token list, CLOSE.
 const OPEN = "";
@@ -103,15 +111,24 @@ const components: Components = {
   // A link whose target the allowlist dropped is its text alone. Web links open in a new tab.
   a: ({ href, title, children }) => {
     if (typeof href !== "string" || href === "") return <span>{children}</span>;
-    const web = /^https?:/i.test(href);
+    const web = WEB_URL.test(href);
     return (
       <a href={href} title={title} {...(web ? { target: "_blank", rel: "noopener noreferrer nofollow" } : {})}>
         {children}
       </a>
     );
   },
-  img: ({ src, alt, title }) =>
-    typeof src === "string" && src !== "" ? <img src={src} title={title} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" /> : <span>{alt}</span>,
+  img: ({ src, alt, title }) => {
+    if (typeof src !== "string" || src === "") return <span>{alt}</span>;
+    if (WEB_URL.test(src)) {
+      return (
+        <a href={src} title={title} target="_blank" rel="noopener noreferrer nofollow">
+          Image: {alt || src}
+        </a>
+      );
+    }
+    return <img src={src} title={title} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" />;
+  },
 };
 
 /**
