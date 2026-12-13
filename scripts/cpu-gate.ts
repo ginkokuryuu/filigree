@@ -116,41 +116,49 @@ export function parseRouteCounts(text: string): Map<string, number> {
   return counts;
 }
 
-/** Share of the expected invocations accepted at the wait deadline, and only when sampling is observed. */
-export const SAMPLED_SHORTFALL_OK = 0.9;
-
-/** What the points written so far show: `represented` = sum of `_sample_interval`, `points` = count of rows. */
+/** What the points written so far show at one poll: `represented` = sum of `_sample_interval`, `points` = count of rows. */
 export type Progress = { represented: number; points: number };
 
-export type WaitDecision =
-  | { action: "done" }
-  | { action: "wait" }
-  | { action: "proceed"; warning: string }
-  | { action: "fail"; reason: string };
+/** Polls in a row, the last one included, whose row count must be equal for a sampled run to count as settled. */
+export const PLATEAU_POLLS = 3;
+
+export type WaitDecision = { action: "done"; reason: string } | { action: "wait" } | { action: "fail"; reason: string };
 
 /**
- * Whether to stop waiting. Done once the points represent `expected` invocations. At the deadline a
- * shortfall is accepted (with a warning) only when Analytics Engine is observed sampling (`points` differs
- * from `represented`, so the represented count is an estimate) and the estimate reaches
- * `SAMPLED_SHORTFALL_OK` of `expected`. Without sampling every point is its own invocation, so a shortfall
- * is ingestion lag and fails: points still missing could be the over-budget ones.
+ * Whether to stop waiting, from every poll so far (`history`, oldest first, the last one now).
+ *
+ * Without sampling (the latest poll's row count equals its represented count) every point is one invocation:
+ * done once they reach `expected`; at the deadline a shortfall fails, because it is ingestion lag and the
+ * missing points could be the over-budget ones. Zero points are never sampled, so they fail here too.
+ *
+ * Under sampling the represented count is a noisy estimate (about ±9 % on a staging run) that may never reach
+ * `expected`, or may overshoot it while points are still arriving, so it decides nothing. The raw row count is
+ * not distorted by sampling: once it has not grown over two consecutive polls (`PLATEAU_POLLS` equal counts,
+ * 30 s at a 15 s poll), ingestion has settled and the wait is done. A row count still growing at the deadline
+ * fails: points are still arriving, and the missing ones could be the over-budget ones (final review C, I1).
  */
-export function waitDecision(progress: Progress, expected: number, atDeadline: boolean): WaitDecision {
-  const { represented, points } = progress;
-  if (represented >= expected) return { action: "done" };
-  if (!atDeadline) return { action: "wait" };
-  const sampled = points !== represented;
-  if (sampled && represented >= SAMPLED_SHORTFALL_OK * expected) {
+export function waitDecision(history: readonly Progress[], expected: number, atDeadline: boolean): WaitDecision {
+  const now = history[history.length - 1] ?? { represented: 0, points: 0 };
+  const { represented, points } = now;
+  if (points === represented) {
+    if (represented >= expected) return { action: "done", reason: `${points} points, as expected` };
+    if (!atDeadline) return { action: "wait" };
     return {
-      action: "proceed",
-      warning: `points represent ${represented} of ${expected} invocations (${points} points, sampled estimate); going on`,
+      action: "fail",
+      reason: `gave up waiting: ${points} points, expected ${expected}; no sampling observed, so the rest is ingestion lag`,
     };
   }
+  const recent = history.slice(-PLATEAU_POLLS);
+  if (recent.length === PLATEAU_POLLS && recent.every((p) => p.points === points)) {
+    return {
+      action: "done",
+      reason: `sampled: ${points} points (an estimated ${represented} of ${expected} invocations) and no new points over two polls`,
+    };
+  }
+  if (!atDeadline) return { action: "wait" };
   return {
     action: "fail",
-    reason:
-      `gave up waiting: points represent ${represented} invocations (${points} points), expected ${expected}` +
-      (sampled ? "" : "; no sampling observed, so the rest is ingestion lag"),
+    reason: `gave up waiting: sampled, and the row count was still growing at the deadline (${points} points, an estimated ${represented} of ${expected} invocations)`,
   };
 }
 

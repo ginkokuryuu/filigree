@@ -18,9 +18,11 @@
 // `--since` is compared with each invocation's own time (double3), not the point's write time, so warm-ups
 // sent before it stay out even when their points are written after it. Points take a while to become
 // queryable: with `--min-invocations` (load-staging.ts's count of the Worker and object invocations it
-// caused) the check first waits, up to 5 minutes, until the points represent that many invocations, then
-// 30 s more for stragglers. At the deadline a shortfall fails, unless Analytics Engine is observed sampling
-// (row count ≠ sum of `_sample_interval`), when 90 % is accepted with a warning (cpu-gate.ts `waitDecision`).
+// caused) the check first waits, up to 5 minutes, then 30 s more for stragglers (cpu-gate.ts `waitDecision`).
+// Without sampling (row count = sum of `_sample_interval`) it waits until the points reach that count, and a
+// shortfall at the deadline fails. When Analytics Engine is observed sampling, the sampled estimate decides
+// nothing: the wait ends once the raw row count has not grown over two consecutive polls, and fails if it is
+// still growing at the deadline.
 // The token needs Account Analytics Read. CLOUDFLARE_API_BASE_URL overrides the API base (as for wrangler).
 import { parseArgs } from "node:util";
 import { COLD_CAP_MS, CPU_LIMIT_MS, evaluateGate, P99_LINE_MS, parseRouteCounts, pointFromRow, waitDecision, type Point, type Progress } from "./cpu-gate.ts";
@@ -108,14 +110,15 @@ async function progress(): Promise<Progress> {
 
 if (minInvocations > 0) {
   const deadline = Date.now() + WAIT_MAX_MS;
+  const history: Progress[] = [];
   for (;;) {
     const now = await progress();
+    history.push(now);
     console.error(`points represent ${now.represented} of ${minInvocations} expected invocations (${now.points} points)`);
-    const decision = waitDecision(now, minInvocations, Date.now() + POLL_MS > deadline);
-    if (decision.action === "done") break;
+    const decision = waitDecision(history, minInvocations, Date.now() + POLL_MS > deadline);
     if (decision.action === "fail") fail(decision.reason);
-    if (decision.action === "proceed") {
-      console.error(`warning: ${decision.warning}`);
+    if (decision.action === "done") {
+      console.error(`done waiting: ${decision.reason}`);
       break;
     }
     await sleep(POLL_MS);

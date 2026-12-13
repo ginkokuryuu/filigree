@@ -176,25 +176,49 @@ describe("route counts", () => {
 });
 
 describe("cpu gate wait", () => {
-  it("reaching the expected count is done, before or at the deadline", () => {
-    expect(waitDecision({ represented: 464, points: 464 }, 464, false)).toEqual({ action: "done" });
-    expect(waitDecision({ represented: 500, points: 200 }, 464, true)).toEqual({ action: "done" });
+  /** Polls in order, the last one now. */
+  const polls = (...ps: [represented: number, points: number][]) => ps.map(([represented, points]) => ({ represented, points }));
+
+  it("without sampling, reaching the expected count is done, before or at the deadline", () => {
+    expect(waitDecision(polls([464, 464]), 464, false)).toMatchObject({ action: "done" });
+    expect(waitDecision(polls([470, 470]), 464, true)).toMatchObject({ action: "done" });
   });
 
-  it("a shortfall before the deadline keeps waiting", () => {
-    expect(waitDecision({ represented: 100, points: 100 }, 464, false)).toEqual({ action: "wait" });
-  });
-
-  it("a shortfall at the deadline without sampling fails (ingestion lag)", () => {
-    const d = waitDecision({ represented: 460, points: 460 }, 464, true);
+  it("without sampling, a shortfall keeps waiting, then fails at the deadline (ingestion lag)", () => {
+    expect(waitDecision(polls([100, 100]), 464, false)).toEqual({ action: "wait" });
+    // A plateau proves nothing here: every point is one invocation, and the rest are still missing.
+    const short = polls([460, 460], [460, 460], [460, 460]);
+    expect(waitDecision(short, 464, false)).toEqual({ action: "wait" });
+    const d = waitDecision(short, 464, true);
     expect(d.action).toBe("fail");
     expect(d).toMatchObject({ reason: expect.stringContaining("no sampling observed") });
   });
 
-  it("a shortfall at the deadline under sampling proceeds within the tolerance only", () => {
-    // 200 points standing for 440 invocations: sampled, 440 >= 0.9 x 464.
-    expect(waitDecision({ represented: 440, points: 200 }, 464, true)).toMatchObject({ action: "proceed" });
-    // Sampled but under 90 %: fails.
-    expect(waitDecision({ represented: 400, points: 150 }, 464, true)).toMatchObject({ action: "fail" });
+  it("zero points fails at the deadline", () => {
+    const none = polls([0, 0], [0, 0], [0, 0]);
+    expect(waitDecision(none, 464, false)).toEqual({ action: "wait" });
+    expect(waitDecision(none, 464, true)).toMatchObject({ action: "fail" });
+  });
+
+  it("under sampling, a row count that stopped growing over two polls is done, whatever the estimate", () => {
+    // 95 points standing for 420 invocations (87.5 % of 480): the old 90 % floor failed this clean run.
+    expect(waitDecision(polls([400, 90], [420, 95], [420, 95], [420, 95]), 480, false)).toMatchObject({ action: "done" });
+    // And at the deadline.
+    expect(waitDecision(polls([420, 95], [420, 95], [420, 95]), 480, true)).toMatchObject({ action: "done" });
+  });
+
+  it("under sampling, one poll without growth is not yet a plateau", () => {
+    expect(waitDecision(polls([400, 90], [420, 95], [420, 95]).slice(1), 480, false)).toEqual({ action: "wait" });
+    expect(waitDecision(polls([400, 90], [420, 95], [420, 95]), 480, false)).toEqual({ action: "wait" });
+  });
+
+  it("under sampling, an estimate past the expected count does not end the wait while rows still arrive", () => {
+    expect(waitDecision(polls([300, 70], [520, 110]), 480, false)).toEqual({ action: "wait" });
+  });
+
+  it("under sampling, a row count still growing at the deadline fails", () => {
+    const d = waitDecision(polls([300, 70], [380, 85], [420, 95]), 480, true);
+    expect(d.action).toBe("fail");
+    expect(d).toMatchObject({ reason: expect.stringContaining("still growing") });
   });
 });
