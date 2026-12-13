@@ -195,7 +195,10 @@ export class SyncClient {
 
   /**
    * Loads the snapshot when the store has no cursor for this object, then opens the socket. Resolves
-   * once the socket is created, or once a failed attempt has scheduled its retry.
+   * once the socket is created, or once the session ended (401/403) or a later step scheduled a
+   * reconnect. It does not resolve while a first-load page is being retried, which can last as long as
+   * the snapshot route fails: callers must not await it before rendering (watch `status` and
+   * `loadProgress` instead).
    */
   async start(): Promise<void> {
     if (this.running) return;
@@ -483,7 +486,10 @@ export class SyncClient {
     try {
       // A transaction another tab settled (acked or rejected) is gone from the shared outbox: drop it
       // here instead of resending it. The object does not record rejects, so a resend could apply a
-      // transaction its own tab rolled back. The cursor covers an acked one's change by now.
+      // transaction its own tab rolled back. An acked one's change is usually covered by the cursor
+      // already; when the other tab's ack came after this `caught-up`, the entity shows its
+      // confirmed value until the live fan-out of that change arrives, then converges.
+      // A transaction whose own outbox write failed is kept and resent (see `reconcileOutbox`).
       // Accepted race (Phase 1): a transaction settled between this read and the send is resent.
       await this.store.reconcileOutbox();
     } catch (e) {

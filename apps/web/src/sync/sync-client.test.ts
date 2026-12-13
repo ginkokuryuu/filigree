@@ -157,16 +157,23 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
 // --- store and client ---
 
 /** Wraps a real persistence so a test can wait for the outbox writes the store started. */
-type Tracked = Persistence & { writes: Promise<void>[] };
+type Tracked = Persistence & { writes: Promise<void>[]; failPuts: { count: number } };
 function track(inner: Persistence): Tracked {
   const writes: Promise<void>[] = [];
+  const failPuts = { count: 0 };
   const record = (p: Promise<void>): Promise<void> => (writes.push(p), p);
   return {
     writes,
+    failPuts,
     load: () => inner.load(),
     loadOutbox: () => inner.loadOutbox(),
     save: (delta) => record(inner.save(delta)),
-    putOutbox: (tx) => record(inner.putOutbox(tx)),
+    // The next `failPuts.count` outbox writes fail, as on a full disk.
+    putOutbox: (tx) => {
+      if (failPuts.count === 0) return record(inner.putOutbox(tx));
+      failPuts.count--;
+      return record(Promise.reject(new Error("QuotaExceededError")));
+    },
     deleteOutbox: (ids) => record(inner.deleteOutbox(ids)),
     close: () => inner.close(),
   };
@@ -978,5 +985,41 @@ describe("sync client", () => {
     expect(tabA.store.issues.get("i-p1")).toMatchObject({ title: "Old title", pending: false });
     expect(tabA.store.issues.get("i-p2")).toMatchObject({ title: "Still open", pending: true });
     expect(client.status).toBe("live");
+  });
+
+  it("a tx whose own outbox write failed is resent at caught-up, not dropped", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { store, persistence } = await loadedStore();
+    const { client, sockets, socket, onReject } = newClient(store);
+    await client.start();
+    socket().open();
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2"] });
+
+    // The write fails, and so does its retry at the first caught-up.
+    persistence.failPuts.count = 2;
+    const txId = client.mutate([updateOp("i-p1", "Not saved")]);
+    await flush();
+    expect(errors).toHaveBeenCalledWith("filigree: local store write failed", expect.any(Error));
+    expect(await outboxInDb()).toEqual([]);
+
+    socket().receive({ t: "changes", changes: [], more: false, upTo: 10 });
+    socket().receive({ t: "caught-up", syncId: 10 });
+    await flush();
+
+    // Missing from IndexedDB, but no other tab can have settled it: kept and resent, no toast.
+    expect(socket().txIds()).toEqual([txId]);
+    expect(store.pendingTransactions().map((t) => t.id)).toEqual([txId]);
+    expect(store.issues.get("i-p1")).toMatchObject({ title: "Not saved", pending: true });
+    expect(onReject).not.toHaveBeenCalled();
+    expect(await outboxInDb()).toEqual([]);
+    expect(errors).toHaveBeenCalledTimes(2);
+
+    // The next caught-up retries the write again, which now succeeds; the tx is resent once more.
+    socket().serverClose(1006);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+    await goLive(socket(), 10);
+    expect(socket().txIds()).toEqual([txId]);
+    expect((await outboxInDb()).map((t) => t.id)).toEqual([txId]);
   });
 });

@@ -142,6 +142,13 @@ export class WorkspaceStore {
   private loaded: Record<ObjectName, string[]> = {};
   private pendingSnapshot: PendingSnapshot | null = null;
   private pending: PendingTx[] = [];
+  /**
+   * Unacknowledged transactions this tab knows are in the IndexedDB outbox: adopted from it at load,
+   * or written by this tab and confirmed. Only these can be missing because another tab settled them.
+   */
+  private readonly persisted = new Set<TxId>();
+  /** Outbox writes in flight. */
+  private readonly writing = new Set<TxId>();
   private readonly confirmed: Record<EntityName, Map<string, ConfirmedRow>> = {
     member: new Map(),
     project: new Map(),
@@ -221,10 +228,12 @@ export class WorkspaceStore {
       this.loaded = state.loadedProjects;
       // At most one is stored: page 1 of a snapshot deletes the previous one.
       this.pendingSnapshot = Object.values(state.pendingSnapshots)[0] ?? null;
-      // Every tab's unacknowledged transactions: this tab adopts and resends them all, which is safe
-      // because the object replays a known transaction ID idempotently (its original ack).
+      // Every tab's unacknowledged transactions: this tab adopts them all. What makes resending them
+      // safe is `reconcileOutbox` at `caught-up`, which drops those another tab settled meanwhile
+      // (the object replays an applied ID with its original ack, but evaluates a rejected one again).
       const at = Date.now();
       this.pending = state.outbox.map((tx) => ({ tx, at, ack: null }));
+      for (const tx of state.outbox) this.persisted.add(tx.id);
       for (const p of this.pending) pass.touchTx(p);
       this.rebuild(pass.touched);
     });
@@ -416,14 +425,17 @@ export class WorkspaceStore {
 
   /**
    * Drops the unacknowledged transactions that another tab settled: every tab adopts the shared
-   * outbox, and the tab that gets a transaction's ack or reject deletes it there. A transaction
-   * pending when the read starts and missing from the persisted outbox is dropped and its entities
-   * rebuilt from the confirmed rows, with no reject reported. Safe for an acked one only once the
-   * cursor covers its change (the sync client calls this at `caught-up`). Transactions applied while
-   * the read runs are kept.
+   * outbox, and the tab that gets a transaction's ack or reject deletes it there. A transaction this
+   * tab knew was in the outbox when the read starts, and that is missing from it, is dropped and its
+   * entities rebuilt from the confirmed rows, with no reject reported (the sync client calls this at
+   * `caught-up`). A transaction whose own outbox write failed is never dropped: no other tab can
+   * have it, so it stays pending (and is resent), and its write is retried here. Transactions
+   * applied while the read runs are kept.
    */
   async reconcileOutbox(): Promise<void> {
-    const candidates = new Set(this.pendingTransactions().map((tx) => tx.id));
+    const unacked = this.pendingTransactions();
+    for (const tx of unacked) if (!this.persisted.has(tx.id) && !this.writing.has(tx.id)) this.writeOutbox(tx);
+    const candidates = new Set(unacked.filter((tx) => this.persisted.has(tx.id)).map((tx) => tx.id));
     if (candidates.size === 0) return;
     const persisted = new Set((await this.persistence.loadOutbox()).map((tx) => tx.id));
     runInAction(() => {
@@ -431,6 +443,7 @@ export class WorkspaceStore {
       this.pending = this.pending.filter((p) => {
         if (p.ack !== null || !candidates.has(p.tx.id) || persisted.has(p.tx.id)) return true;
         pass.touchTx(p);
+        this.persisted.delete(p.tx.id);
         return false;
       });
       this.finish(pass);
@@ -627,7 +640,21 @@ export class WorkspaceStore {
     if (Object.keys(pass.pendingSnapshots).length > 0) delta.pendingSnapshots = pass.pendingSnapshots;
     if (Object.keys(delta).length > 0) this.persistence.save(delta).catch(reportWriteError);
 
-    for (const tx of pass.outboxPut) this.persistence.putOutbox(tx).catch(reportWriteError);
-    if (pass.outboxDelete.length > 0) this.persistence.deleteOutbox(pass.outboxDelete).catch(reportWriteError);
+    for (const tx of pass.outboxPut) this.writeOutbox(tx);
+    if (pass.outboxDelete.length > 0) {
+      for (const id of pass.outboxDelete) this.persisted.delete(id);
+      this.persistence.deleteOutbox(pass.outboxDelete).catch(reportWriteError);
+    }
+  }
+
+  /** Adds `tx` to the IndexedDB outbox and, once that commits, records it as persisted (if still unacked). */
+  private writeOutbox(tx: Transaction): void {
+    this.writing.add(tx.id);
+    this.persistence
+      .putOutbox(tx)
+      .then(() => {
+        if (this.pending.some((p) => p.tx.id === tx.id && p.ack === null)) this.persisted.add(tx.id);
+      }, reportWriteError)
+      .finally(() => this.writing.delete(tx.id));
   }
 }
