@@ -521,17 +521,14 @@ These plan edits were approved by the user and applied to the plan text on 2026-
 ## Not settled
 
 - **Whether the Free plan's 100,000 daily object requests count incoming WebSocket messages at 20:1**, as billing does, or at 1:1. Task 4.10's day simulation reads the real count.
-- **Whether messages answered by `setWebSocketAutoResponse` count as requests at all.** The pricing page says only that they cost no duration. This decides the request comparison between S1 and S2, and Phase 1's own keep-alive budget, as follows:
-
-  | If auto-responded messages count… | S1 requests a day | S2 requests a day |
-  |---|---|---|
-  | not at all | about 1,090 | about 6,060 |
-  | at 20:1 | about 12,610 | about 8,940 |
-  | at 1:1 | about 237,000 (over the limit) | about 68,600 |
-
-  The plan now measures it on staging in Phase 1 (Task 1.9 Step 4): hold sockets open with pings for an hour, then read the object request count from GraphQL. The idle limit at the edge, which sets the longest usable ping interval, is measured the same way. Task 4.10 reads the real count again.
 - **The split's rows cost of about 10,000 rows per MB** is an estimate from assumed row sizes. Task 4.3 should measure it on a seeded project locally before fixing the offer threshold.
 - **New-member gap.** No task sends a project's existing rows to a user who newly gains visibility of that project (added as a member, or granted access to a private project): `refreshVisibility` only widens what later fan-out reaches. The plan records it as an open question attached to Task 1.7, to be settled before 1.7 is dispatched. This record does not design it.
+
+## Measured on staging (2026-12-13, Task 1.9 Step 4)
+
+- **Messages answered by `setWebSocketAutoResponse` do not count as object requests.** Eight sockets were held on the staging workspace object for 62 minutes (08:09–09:11 UTC): three sent nothing, five sent `ping` every 30 s from minute 10, 515 pings in all, every one answered with `pong`. GraphQL `durableObjectsInvocationsAdaptiveGroups` counted requests only around the socket opens (08:09) and closes (09:11), none in the 52 minutes of pings, and `durableObjectsPeriodicGroups` showed no active time and no incoming messages for them. So keep-alives cost nothing against the 100,000 daily object requests, and the request comparison is the "not at all" row: S1 about 1,090 a day, S2 about 6,060. S1 stands on requests too.
+- **The edge did not close an idle socket within 62 minutes.** The three silent sockets stayed open until the script closed them, so the edge's idle limit does not constrain the keep-alive interval. Networks between the browser and the edge (NAT, proxies) may still drop idle connections sooner.
+- **`KEEPALIVE_MS` stays 60 s.** Keep-alives are free, so the interval is set by dead-link detection, not cost: the client restarts a connection when a ping gets no answer within `LIVENESS_TIMEOUT_MS` (10 s), so an idle tab notices a dead link within about 70 s, and 60 s stays under common NAT idle timeouts. (Task 1.9 Step 4 said to set it to the edge's idle limit; that rule assumed keep-alives cost requests.)
 
 ## Settled by the user (2026-12-12)
 

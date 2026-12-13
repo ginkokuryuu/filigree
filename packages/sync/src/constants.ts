@@ -16,7 +16,11 @@ export const TX_MAX_BYTES = 800_000;
 /** Keep-alive strings. Task 1.7 (server) and Task 1.11 (client) must match these byte for byte. */
 export const KEEPALIVE_PING = "ping";
 export const KEEPALIVE_PONG = "pong";
-/** Provisional interval. Task 1.9 Step 4 measures the real one. */
+/**
+ * Measured on staging (Task 1.9 Step 4, decision 0004): auto-responded pings cost no object requests and the
+ * edge keeps idle sockets open past an hour, so this is set by dead-link detection (with
+ * `LIVENESS_TIMEOUT_MS`, an idle tab notices within about 70 s), not by cost.
+ */
 export const KEEPALIVE_MS = 60_000;
 /**
  * How long the client waits for an answer to a keep-alive ping or a `tx` before it treats the link as
