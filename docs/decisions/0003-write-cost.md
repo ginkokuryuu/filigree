@@ -169,25 +169,25 @@ These figures count only `rowsWritten`, and they are before notifications. The s
   - **1.92 per edit** in the mix.
 - **FTS5 shadow rows.** **2.53 per edit** in the mix: the long-run mean, merges included.
 
-**Notifications (Task 2.4)** add counted rows on top. They were not measured; the estimate is 2–3 per edit (see Consequences).
+**Notifications (Task 2.4)** add counted rows on top. *Measured in Task 2.4 (2026-12-13):* 4 counted rows per notification: the row 1 (clustered `WITHOUT ROWID`, no other index), its `notification.markRead` 2 (`read_at` and `applied_tx`) and Task 4.2's prune of that `applied_tx` row 1; none of them removes an index entry or touches FTS5. How many notifications an edit makes is a usage assumption, not measured: low, one recipient per state, assignee and comment edit and none per create (0.62 per edit in the mix, **+2.48 rows per edit**); high, two per state change and comment and one per create (1.12 per edit, **+4.48 rows per edit**). Other kinds notify nobody. The earlier estimate was +2 to +3.
 
 Proposed schema with FTS, in the mix:
 
-| What production bills | Rows per edit | Edits a day | With notifications (+2 to +3 rows per edit) |
+| What production bills | Rows per edit | Edits a day | With notifications (+2.48 to +4.48 rows per edit) |
 |---|---|---|---|
-| `rowsWritten` only | 9.31 | **9,667** | 7,311–7,957 |
+| `rowsWritten` only | 9.31 | **9,667** | 6,526–7,633 |
 | + removed index entries | 11.23 | 8,014 | |
 | + FTS5 shadow rows | 11.84 | 7,599 | |
-| + both | 13.76 | 6,539 | **5,369**–5,709 |
+| + both | 13.76 | 6,539 | **4,933**–5,541 |
 
-The spec as written gives 6,181 on `rowsWritten` alone and 3,540 with both, or 3,167–3,282 once notifications are added.
+The spec as written gives 6,181 on `rowsWritten` alone and 3,540 with both, or 3,010–3,226 once notifications are added.
 
-**Range and planning value.** For the proposed schema, edits a day lie between **5,369** and **9,667**:
+**Range and planning value.** For the proposed schema, edits a day lie between **4,933** and **9,667** (before Task 2.4's measurement: 5,369 and 9,667):
 
-- **5,369** is the low end: every unsettled item goes the wrong way, and notifications cost +3 rows per edit.
+- **4,933** is the low end: every unsettled item goes the wrong way, and notifications cost +4.48 rows per edit (the high recipient count).
 - **9,667** is the high end: production bills only `rowsWritten`, and there are no notifications yet.
 
-Every open item pushes the figure down. The shadow mean was also measured on an index of only about 2,000 documents, and FTS5's merges grow with the index. So the plan uses the low end, rounded down: a **planning value of 5,000 edits a day**, until Task 4.10 has measured what production bills. 9,667 is not a planning value.
+Every open item pushes the figure down. The shadow mean was also measured on an index of only about 2,000 documents, and FTS5's merges grow with the index. So the plan uses the low end, rounded down: a **planning value of 4,900 edits a day** (5,000 until Task 2.4 measured notifications), until Task 4.10 has measured what production bills. 9,667 is not a planning value.
 
 - **An all-fields update is the single heaviest transaction**, at 13 rows plus 2 for the prune. It carries five edits' worth of activity, so it is not used as the worst case.
 - **The limit is per account, not per workspace.** These figures are for a whole deployment.
@@ -222,11 +222,11 @@ Every open item pushes the figure down. The shadow mean was also measured on an 
    | `label.update` | – | 3 | 3 |
    | `issue.delete` (Task 3.8) | – | – | 5 |
 
-4. **Edits per day, with the proposed schema: a range of 5,369–9,667 in the mix, and a planning value of 5,000.**
+4. **Edits per day, with the proposed schema: a range of 4,933–9,667 in the mix, and a planning value of 4,900** (Task 2.4, 2026-12-13; before it 5,369–9,667 and 5,000).
    - **9,667** assumes production bills only `rowsWritten` and that notifications don't exist yet. It is the figure before Task 2.4. On the same basis, the worst case (every edit an `issue.create`) is 7,500.
-   - **5,369** assumes production also bills removed index entries and FTS5 shadow rows, and that notifications cost +3 rows per edit.
-   - **The plan uses 5,000** until Task 4.10 has measured billing. After that, 0003 is updated with the figure billing supports (see Task 4.10 below).
-   - The schema as written would give 6,181 at the high end and 3,167 at the low end.
+   - **4,933** assumes production also bills removed index entries and FTS5 shadow rows, and that notifications cost +4.48 rows per edit (measured per notification, high recipient count).
+   - **The plan uses 4,900** until Task 4.10 has measured billing. After that, 0003 is updated with the figure billing supports (see Task 4.10 below).
+   - The schema as written would give 6,181 at the high end and 3,010 at the low end.
 
 ## Not settled locally
 
@@ -234,7 +234,7 @@ Every open item pushes the figure down. The shadow mean was also measured on an 
 - **Whether removed index entries and FTS5 shadow writes are billed.** Locally no cursor sees either of them. If production counted them through some other path, the mix would drop as follows (the sensitivity table above):
   - removed index entries alone: **8,014** edits a day;
   - shadow rows alone: **7,599**;
-  - both: **6,539**, or 5,369–5,709 with notifications.
+  - both: **6,539**, or 4,933–5,541 with notifications.
 
   4.10 settles this too, by comparing its GraphQL `rowsWritten` with the sum of `ApplyResult.rowsWritten`.
 - **Merges at scale.** The shadow mean (2.53 per edit) comes from an index of about 2,000 documents. FTS5 merges larger segments as the index grows, so the amortized shadow cost per edit rises slowly with workspace size. It was not measured at 40,000 documents. This only matters if shadow rows are billed.
@@ -266,6 +266,8 @@ The user approved these as recommended on 2026-12-12 (the shape changes, the per
 
   At one recipient per edit, the clustered table and one `markRead` per notification add about 2–3 rows per edit. That brings the mix to **7,311–7,957** edits a day if only `rowsWritten` is billed, or **5,369–5,709** if removed index entries and shadow rows are billed too.
 
+  *Done in Task 2.4 (2026-12-13):* the clustered table costs 1 row per recipient and `notification.markRead` 2 (budget 2, `NOTIFICATION_ROW_BUDGET` 1), so a notification costs 4 with its prune. `NOTIFY_ROWS` in `spikes/write-cost/scripts/run.ts` is now 4 per notification times the recipients per edit (+2.48 to +4.48), and the rerun gives **6,526–7,633** edits a day if only `rowsWritten` is billed, **4,933–5,541** with removed entries and shadow rows. The range and the planning value above are updated (4,900).
+
   Proposal:
   - 2.4 uses the clustered table, measures its rows per notifying edit, and adds them to the budgets;
   - 2.4 sets `NOTIFY_ROWS` in `spikes/write-cost/scripts/run.ts` to the measured value and reruns `pnpm measure`;
@@ -282,9 +284,9 @@ The user approved these as recommended on 2026-12-12 (the shape changes, the per
   - **Prune `applied_tx` in `tx_id` order.** `tx_id` is a UUIDv7, so the oldest rows come first and each batch can stop early.
   - **Account for the prune load:** at steady state it deletes about as many rows as the edits of 30 days earlier wrote to `sync_log` and `applied_tx`, about 2.2 rows per edit.
 - **Task 4.10.** Changes:
-  - **Simulate the planning value that is current in this record after 2.4's rerun**, not a hard-coded figure. Today that is 5,000 edits. Run them in the mix above, spread over the 10 users and 2 agents, with notifications on.
+  - **Simulate the planning value that is current in this record after 2.4's rerun**, not a hard-coded figure. Today that is 4,900 edits (Task 2.4). Run them in the mix above, spread over the 10 users and 2 agents, with notifications on.
   - **Add the prune load.** A single day does not include it, because it comes from edits made 30 days earlier. Either run `housekeep` on the same day over an aged `sync_log` of the same size, or assert that daily usage ≤ 100,000 − 2.2 × edits.
   - **Measure what production bills.** Compare the account's GraphQL `rowsWritten` with the sum of `ApplyResult.rowsWritten` and of the notification writes. That comparison settles the questions under "Not settled locally".
-  - **Then raise the planning value**, to the bound that the measured billing supports. If billing equals the cursor sum, that is the `rowsWritten`-plus-notifications figure (7,311 at the low end of today's estimate).
+  - **Then raise the planning value**, to the bound that the measured billing supports. If billing equals the cursor sum, that is the `rowsWritten`-plus-notifications figure (6,526 at the high recipient count measured in Task 2.4).
 - **Task 1.9.** `load-staging.ts` makes 50 edits per push, which costs about 360 rows in the mix, or 465 once their prune is counted. That fits in the reserve.
 - **Spec "Indexes for the common filters"**: no index changes. Note the `WITHOUT ROWID` shapes, and the restricted FTS update trigger, next to the index list.

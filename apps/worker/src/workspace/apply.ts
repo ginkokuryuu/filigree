@@ -27,11 +27,13 @@ import {
   type Actor,
   type Change,
   type EntityName,
+  type NotificationKey,
   type Op,
   type RejectCode,
   type SyncId,
   type Transaction,
 } from "@filigree/sync";
+import type { NotifyEvent } from "./notify";
 import { ENTITY_TABLE, changeProjectId, entityId, entityToRow, type EntityRows } from "./rows";
 
 export type MirrorRow = {
@@ -54,6 +56,10 @@ export type ApplyResult =
        * they made are revoked in D1 after the commit (`WorkspaceObject`). Empty on a replay.
        */
       invitersDemoted: string[];
+      /** What may notify someone: `notify.ts` turns it into rows after the commit. Empty on a replay. */
+      notify: NotifyEvent[];
+      /** The caller's notifications this transaction marked read (pushed to their sockets). Empty on a replay. */
+      read: NotificationKey[];
     }
   | { ok: false; code: RejectCode; message: string };
 
@@ -168,7 +174,17 @@ export function applyTransaction(
       );
       if (applied) {
         const stored = JSON.parse(applied.result) as StoredResult;
-        return { ok: true, syncId: applied.sync_id, changes: [], created: stored.created, rowsWritten: 0, replay: true, invitersDemoted: [] };
+        return {
+          ok: true,
+          syncId: applied.sync_id,
+          changes: [],
+          created: stored.created,
+          rowsWritten: 0,
+          replay: true,
+          invitersDemoted: [],
+          notify: [],
+          read: [],
+        };
       }
 
       // (2) The actor must be a member now (a removed member's queued transactions are refused).
@@ -178,13 +194,13 @@ export function applyTransaction(
 
       // (3) Scope: one transaction, one scope (rule 5).
       const role = member.role as Role;
-      const { changes, created, invitersDemoted } =
+      const { changes, created, invitersDemoted, notify, read } =
         tx.projectId === null
           ? applyWorkspaceOps(db, actor, role, tx, now, onMirrorChanged)
           : applyProjectOps(db, actor, role, tx.projectId, tx, now);
 
       // (7) Record the transaction for replay. A transaction that changed nothing (removing a label the
-      // issue does not have) is acked at the log's current end.
+      // issue does not have; `notification.markRead`, which logs no change) is acked at the log's current end.
       const syncId =
         changes.length > 0
           ? changes[changes.length - 1]!.syncId
@@ -198,7 +214,7 @@ export function applyTransaction(
         JSON.stringify(result),
         now,
       );
-      return { ok: true, syncId, changes, created, rowsWritten: db.rowsWritten, replay: false, invitersDemoted };
+      return { ok: true, syncId, changes, created, rowsWritten: db.rowsWritten, replay: false, invitersDemoted, notify, read };
     });
   } catch (e) {
     if (e instanceof Reject) return { ok: false, code: e.code, message: e.message };
@@ -206,8 +222,11 @@ export function applyTransaction(
   }
 }
 
-/** The permission each op kind needs. */
-const OP_ACTION: Record<Op["kind"], Action> = {
+/** What one apply function returns, before the transaction is recorded. */
+type Applied = { changes: Change[]; created: Created[]; invitersDemoted: string[]; notify: NotifyEvent[]; read: NotificationKey[] };
+
+/** The permission each op kind needs; null: any member (the op touches only the caller's own rows). */
+const OP_ACTION: Record<Op["kind"], Action | null> = {
   // Plus the owner rules (only an owner grants or takes `owner`; the last owner stays), checked in apply.
   "member.setRole": "member.manage",
   "member.remove": "member.manage",
@@ -224,7 +243,15 @@ const OP_ACTION: Record<Op["kind"], Action> = {
   // A member creates a label inline from the label picker.
   "label.create": "issue.write",
   "label.update": "project.manage",
+  // Only the caller's own notification, so a viewer too.
+  "notification.markRead": null,
 };
+
+/** Whether `role` may apply an op of this kind. */
+function allowed(role: Role, kind: Op["kind"]): boolean {
+  const action = OP_ACTION[kind];
+  return action === null || can(role, action);
+}
 
 const PATCH_FIELDS = [
   "title",
@@ -262,15 +289,16 @@ function applyWorkspaceOps(
   tx: Transaction,
   now: number,
   onMirrorChanged: (rows: MirrorRow[]) => void,
-): { changes: Change[]; created: Created[]; invitersDemoted: string[] } {
+): Applied {
   const changes: Change[] = [];
   const mirrored: MirrorRow[] = [];
   const invitersDemoted: string[] = [];
+  const read: NotificationKey[] = [];
 
   tx.ops.forEach((op, i) => {
     const at = `ops[${i}] ${op.kind}`;
     if (OP_SCOPE[op.kind] !== "workspace") throw new Reject("invalid", `${at}: not a workspace-scope op`);
-    if (!can(role, OP_ACTION[op.kind])) throw new Reject("forbidden", `${at}: not allowed`);
+    if (!allowed(role, op.kind)) throw new Reject("forbidden", `${at}: not allowed`);
 
     switch (op.kind) {
       case "label.create": {
@@ -404,12 +432,27 @@ function applyWorkspaceOps(
         }
         break;
       }
+      case "notification.markRead": {
+        // A per-user row: no `sync_log` change, which would fan out to every socket (projectId null) and
+        // tell everyone who read what. Only the caller's own row; anyone else's reads as not found.
+        const key = [actor.userId, op.createdAt, op.id] as const;
+        const marked = db.all(
+          "UPDATE notifications SET read_at = ? WHERE user_id = ? AND created_at = ? AND id = ? AND read_at IS NULL RETURNING 1 AS x",
+          now,
+          ...key,
+        );
+        if (marked.length > 0) read.push({ createdAt: op.createdAt, id: op.id });
+        else if (!db.first("SELECT 1 AS x FROM notifications WHERE user_id = ? AND created_at = ? AND id = ?", ...key)) {
+          throw new Reject("not_found", `${at}: notification ${op.id} not found`);
+        }
+        break; // already read: a no-op
+      }
       default:
         throw new Reject("invalid", `${at}: not a workspace-scope op`);
     }
   });
   if (mirrored.length > 0) onMirrorChanged(mirrored);
-  return { changes, created: [], invitersDemoted };
+  return { changes, created: [], invitersDemoted, notify: [], read };
 }
 
 /**
@@ -441,7 +484,7 @@ export function checkRemoval(sql: SqlStorage, actorUserId: string, targetUserId:
   try {
     const actor = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", actorUserId);
     if (!actor) throw new Reject("forbidden", "not a member of this workspace");
-    if (!can(actor.role, OP_ACTION["member.remove"])) throw new Reject("forbidden", `${at}: not allowed`);
+    if (!allowed(actor.role, "member.remove")) throw new Reject("forbidden", `${at}: not allowed`);
     checkRemovalOf(db, at, actor.role, targetUserId);
     return { ok: true };
   } catch (e) {
@@ -490,7 +533,7 @@ function applyProjectOps(
   projectId: string,
   tx: Transaction,
   now: number,
-): { changes: Change[]; created: Created[]; invitersDemoted: string[] } {
+): Applied {
   const project = db.first<{ key: string; visibility: "workspace" | "private" }>(
     "SELECT key, visibility FROM projects WHERE id = ?",
     projectId,
@@ -508,6 +551,7 @@ function applyProjectOps(
 
   const changes: Change[] = [];
   const created: Created[] = [];
+  const notify: NotifyEvent[] = [];
   /** One `activity` row (not logged: rule 9's exception). */
   const record = (issueId: string, field: ActivityField, fromValue: string | null, toValue: string | null): void => {
     const row: Activity = {
@@ -537,7 +581,7 @@ function applyProjectOps(
   tx.ops.forEach((op, i) => {
     const at = `ops[${i}] ${op.kind}`;
     if (OP_SCOPE[op.kind] !== "project") throw new Reject("invalid", `${at}: not a project-scope op`);
-    if (!can(role, OP_ACTION[op.kind]) || !canSee) throw new Reject("forbidden", `${at}: not allowed`);
+    if (!allowed(role, op.kind) || !canSee) throw new Reject("forbidden", `${at}: not allowed`);
 
     switch (op.kind) {
       case "issue.create": {
@@ -575,6 +619,7 @@ function applyProjectOps(
         insertEntity(db, "issue", issue);
         changes.push(logInsert(db, tx.id, actor, "issue", issue, now));
         created.push({ issueId: issue.id, key: formatIssueKey(project.key, issue.number) });
+        if (issue.assigneeId !== null) notify.push({ kind: "assigned", issueId: issue.id, projectId, assigneeId: issue.assigneeId });
         break;
       }
       case "issue.update": {
@@ -611,6 +656,11 @@ function applyProjectOps(
           if (f === "description") record(op.issueId, f, null, null);
           else record(op.issueId, f, JSON.stringify(old), JSON.stringify(next));
         }
+        // Only a value that changed notifies (a bulk assign skips the issues already assigned).
+        if (patch.assigneeId != null && patch.assigneeId !== issue.assignee_id) {
+          notify.push({ kind: "assigned", issueId: op.issueId, projectId, assigneeId: patch.assigneeId });
+        }
+        if (patch.stateId !== undefined && patch.stateId !== issue.state_id) notify.push({ kind: "state_changed", issueId: op.issueId, projectId });
         break;
       }
       case "issue.addLabel": {
@@ -662,6 +712,7 @@ function applyProjectOps(
         };
         insertEntity(db, "comment", comment);
         changes.push(logInsert(db, tx.id, actor, "comment", comment, now));
+        notify.push({ kind: "commented", issueId: op.issueId, projectId, commentId: op.commentId, body: op.body });
         break;
       }
       case "comment.update": {
@@ -685,7 +736,7 @@ function applyProjectOps(
         throw new Reject("invalid", `${at}: not a project-scope op`);
     }
   });
-  return { changes, created, invitersDemoted: [] };
+  return { changes, created, invitersDemoted: [], notify, read: [] };
 }
 
 /** `UPDATE <table> SET <fields> WHERE id = ?` for an entity keyed by `id`. */

@@ -81,8 +81,8 @@ describe("workspace migrations", () => {
   it("an object at version 1 migrates to version 2 and keeps its issues", async () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
-      // Back to the version 1 shape: no v2 tables, no priority column, no project colour (v3).
-      for (const t of ["labels", "issue_labels", "comments", "activity"]) sql.exec(`DROP TABLE ${t}`);
+      // Back to the version 1 shape: no v2 tables, no priority column, no project colour (v3), no notifications (v4).
+      for (const t of ["labels", "issue_labels", "comments", "activity", "notifications"]) sql.exec(`DROP TABLE ${t}`);
       sql.exec("ALTER TABLE issues DROP COLUMN priority");
       sql.exec("ALTER TABLE projects DROP COLUMN color");
       sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
@@ -94,15 +94,37 @@ describe("workspace migrations", () => {
     });
   });
 
-  it("an object at version 2 migrates to version 3: its projects keep a null colour", async () => {
+  it("an object at version 2 migrates to the latest: its projects keep a null colour", async () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
       sql.exec("ALTER TABLE projects DROP COLUMN color");
+      sql.exec("DROP TABLE notifications");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
       sql.exec("INSERT INTO projects (id, key, name, visibility, created_at, archived_at) VALUES ('p1', 'WEB', 'Web', 'workspace', 0, NULL)");
 
-      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 2, to: 3 });
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 2, to: latest });
       expect(sql.exec("SELECT id, color FROM projects").toArray()).toEqual([{ id: "p1", color: null }]);
+    });
+  });
+
+  it("an object at version 3 migrates to version 4: an empty clustered notifications table", async () => {
+    await runInDurableObject(fresh(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TABLE notifications");
+      sql.exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'");
+
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 3, to: 4 });
+      expect(sql.exec("SELECT count(*) AS n FROM notifications").one()).toEqual({ n: 0 });
+      const pk = sql
+        .exec<{ name: string; pk: number }>("PRAGMA table_info(notifications)")
+        .toArray()
+        .filter((c) => c.pk > 0)
+        .sort((a, b) => a.pk - b.pk)
+        .map((c) => c.name);
+      expect(pk).toEqual(["user_id", "created_at", "id"]);
+      // WITHOUT ROWID and no index besides the key: one row written per notification.
+      expect(sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name = 'notifications'").one().sql).toMatch(/WITHOUT ROWID/);
+      expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'notifications'").toArray()).toEqual([]);
     });
   });
 

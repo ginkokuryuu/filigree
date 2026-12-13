@@ -6,6 +6,7 @@ import { WorkspaceLayout } from "@/components/shell/app-shell";
 import { Toaster } from "@/components/ui/sonner";
 import { useMediaQuery, WIDE } from "@/lib/use-media-query";
 import { announceDiscarded, installSessionListener, startSession } from "@/lib/workspace-runtime";
+import { InboxPage, validateInboxSearch } from "@/routes/inbox";
 import { InvitePage } from "@/routes/invite.$token";
 import { IssuePage } from "@/routes/issue.$key";
 import { IssuesPage, validateIssuesSearch } from "@/routes/issues";
@@ -49,6 +50,13 @@ const issuesRoute = createRoute({
   component: IssuesPage,
 });
 
+const inboxRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/inbox",
+  validateSearch: validateInboxSearch,
+  component: InboxPage,
+});
+
 const issueRoute = createRoute({ getParentRoute: () => workspaceRoute, path: "/issue/$key", component: IssuePage });
 
 const settingsRoute = createRoute({ getParentRoute: () => workspaceRoute, path: "/settings", component: SettingsLayout });
@@ -62,6 +70,7 @@ const routeTree = rootRoute.addChildren([
   inviteRoute,
   workspaceRoute.addChildren([
     issuesRoute,
+    inboxRoute,
     issueRoute,
     settingsRoute.addChildren([settingsIndexRoute, settingsMembersRoute, settingsProjectsRoute]),
   ]),

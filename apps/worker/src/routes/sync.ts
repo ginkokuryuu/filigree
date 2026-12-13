@@ -1,7 +1,7 @@
 // GET /api/w/:workspaceId/sync: the sync WebSocket upgrade, forwarded to the workspace object.
 // Also the authorization shared with the snapshot route: the expected user, D1 membership, then forwarding
 // with the actor header.
-import { EXPECTED_USER_HEADER, EXPECTED_USER_PARAM } from "@filigree/sync";
+import { EXPECTED_USER_HEADER, EXPECTED_USER_PARAM, PROTOCOL_HEADER, PROTOCOL_VERSION } from "@filigree/sync";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { requireSession, type SessionVariables } from "../auth/session";
 import type { Env } from "../env";
@@ -19,6 +19,16 @@ export const syncRoutes = new Hono<WorkspaceRoute>();
 const requireOwnOrigin: MiddlewareHandler = async (c, next) => {
   const origin = c.req.header("origin");
   if (!origin || origin !== new URL(c.req.url).origin) return c.json({ error: "forbidden_origin" }, 403);
+  await next();
+};
+
+/**
+ * 426 unless the request carries the current `PROTOCOL_VERSION` in `PROTOCOL_HEADER` (the snapshot and
+ * the notification list): a client still running an older bundle after a deploy would fail to parse the
+ * answer, so it is told to reload. First, so a stale client costs no D1 read.
+ */
+export const requireProtocol: MiddlewareHandler = async (c, next) => {
+  if (c.req.header(PROTOCOL_HEADER) !== String(PROTOCOL_VERSION)) return c.json({ error: "update_required" }, 426);
   await next();
 };
 

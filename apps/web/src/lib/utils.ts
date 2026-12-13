@@ -35,3 +35,13 @@ export function formatRelative(ms: number, now = Date.now()): string {
 export function initialOf(name: string): string {
   return (name.trim()[0] ?? "?").toUpperCase()
 }
+
+/** A list row's compact age: `now`, `5m`, `3h`, `4d`, then `Dec 2`. */
+export function formatAge(ms: number, now = Date.now()): string {
+  const minutes = Math.floor((now - ms) / 60_000)
+  if (minutes < 1) return "now"
+  if (minutes < 60) return `${minutes}m`
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`
+  if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`
+  return shortDate.format(ms)
+}

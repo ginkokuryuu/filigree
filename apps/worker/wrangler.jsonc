@@ -17,10 +17,6 @@
     }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "filigree-files" }],
-  "queues": {
-    "producers": [{ "binding": "NOTIFY", "queue": "filigree-notify" }],
-    "consumers": [{ "queue": "filigree-notify" }]
-  },
   "kv_namespaces": [
     { "binding": "CONFIG", "id": "00000000000000000000000000000001" },
     { "binding": "OAUTH_KV", "id": "00000000000000000000000000000002" }
@@ -60,10 +56,6 @@
           "migrations_dir": "migrations"
         }
       ],
-      "queues": {
-        "producers": [{ "binding": "NOTIFY", "queue": "filigree-staging-notify" }],
-        "consumers": [{ "queue": "filigree-staging-notify" }]
-      },
       "kv_namespaces": [
         { "binding": "CONFIG", "id": "8edbd6479da640aa902a2d801197e129" },
         { "binding": "OAUTH_KV", "id": "e8c59847855f44f1a85d89366dd8428f" }

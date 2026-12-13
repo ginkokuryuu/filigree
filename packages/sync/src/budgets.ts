@@ -28,6 +28,10 @@ import type { Op } from "./protocol";
  *   entry), `sync_log` 1, `applied_tx` 1. Name, visibility and colour cost 3.
  * - `project.setMembers` 1 for a set that changes nothing (`applied_tx` only); plus
  *   `PROJECT_MEMBER_INSERT_BUDGET` per user added and `PROJECT_MEMBER_DELETE_BUDGET` per user removed.
+ *
+ * Task 2.4 (measured):
+ * - `notification.markRead` 2: the notification's `read_at` 1 (no index holds it), `applied_tx` 1. No
+ *   `sync_log` change. Already read: `applied_tx` 1.
  */
 export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "issue.create": 9,
@@ -43,7 +47,19 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "project.create": 21,
   "project.update": 4,
   "project.setMembers": 1,
+  "notification.markRead": 2,
 };
+
+/**
+ * Rows written per notification row, on top of the notifying edit's own transaction (written after its
+ * commit, outside `applyTransaction`; decision 0003): `notifications` is clustered `WITHOUT ROWID` on
+ * `(user_id, created_at, id)` with no other index, so 1 per recipient. With its later
+ * `notification.markRead` (2) a notification costs 3 rows, and 4 once Task 4.2 prunes that markRead's
+ * `applied_tx` row.
+ */
+export const NOTIFICATION_ROW_BUDGET = 1;
+/** Notifications per page of `GET /api/w/:id/notifications` (Global Constraints: server lists are paged). */
+export const NOTIFICATION_PAGE_SIZE = 50;
 
 /** Rows written per `project_members` row a `project.setMembers` adds: the row and its autoindex 2, its change 1. */
 export const PROJECT_MEMBER_INSERT_BUDGET = 3;

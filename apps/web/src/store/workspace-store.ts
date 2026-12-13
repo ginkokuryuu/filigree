@@ -20,6 +20,9 @@ import type {
   AckMessage,
   Change,
   EntityName,
+  Notification,
+  NotificationKey,
+  NotificationPage,
   ObjectName,
   Op,
   SnapshotPage,
@@ -27,7 +30,7 @@ import type {
   Transaction,
   TxId,
 } from "@filigree/sync";
-import { action, makeObservable, observable, observableRef, runInAction, type ObservableMap } from "mobx";
+import { action, computed, makeObservable, observable, observableRef, runInAction, type ObservableMap } from "mobx";
 import type { PendingSnapshot, Persistence, StoreDelta, StoredEntity } from "./persist";
 
 /** An issue as the UI sees it. `number` and `key` are null until the server assigns them (`<KEY>-?`). */
@@ -76,8 +79,14 @@ const ENTITIES = [
 /** Every entity but the workspace-wide `member` and `label`. */
 const PROJECT_ENTITIES: readonly EntityName[] = ["project", "project_member", "workflow_state", "issue", "issue_label", "comment", "activity"];
 
-type EntitySets = Record<EntityName, Set<string>>;
-const entitySets = (): EntitySets => Object.fromEntries(ENTITIES.map((e) => [e, new Set<string>()])) as EntitySets;
+/**
+ * What a pending op can write: a synced entity, or one of the signed-in user's notifications (Task 2.4),
+ * which live only in memory (the list route and the socket's push fill them) and are never persisted.
+ */
+type StoreEntity = EntityName | "notification";
+type EntitySets = Record<StoreEntity, Set<string>>;
+const entitySets = (): EntitySets =>
+  Object.fromEntries([...ENTITIES, "notification"].map((e) => [e, new Set<string>()])) as EntitySets;
 
 /** The issue fields `activity` records from an issue `update` change; `labels` comes from label links. */
 const FIELD_LINES: readonly ActivityField[] = ["stateId", "assigneeId", "priority", "title", "description"];
@@ -115,7 +124,7 @@ const projectOf = projectOfRow;
  * for the server. `project.setMembers` names only the users it keeps: the rows it removes depend on the
  * store (`WorkspaceStore.targetsOf`), and `targets` tells whether it touches a row.
  */
-function targetsOf(op: Op): [EntityName, string][] {
+function targetsOf(op: Op): [StoreEntity, string][] {
   switch (op.kind) {
     case "issue.create":
     case "issue.update":
@@ -137,13 +146,15 @@ function targetsOf(op: Op): [EntityName, string][] {
       return [["project", op.projectId]];
     case "project.setMembers":
       return op.userIds.map((userId) => ["project_member", projectMemberId(op.projectId, userId)]);
+    case "notification.markRead":
+      return [["notification", op.id]];
   }
 }
 
 const projectMemberId = (projectId: string, userId: string): string => `${projectId}\u0000${userId}`;
 
 /** Whether `op` writes the row `entity`/`id`: a `project.setMembers` writes every membership row of its project. */
-function targets(op: Op, entity: EntityName, id: string): boolean {
+function targets(op: Op, entity: StoreEntity, id: string): boolean {
   if (op.kind === "project.setMembers") return entity === "project_member" && id.startsWith(`${op.projectId}\u0000`);
   return targetsOf(op).some(([e, i]) => e === entity && i === id);
 }
@@ -167,7 +178,7 @@ function reportWriteError(e: unknown): void {
 /** What one store call changed: confirmed rows to persist, visible rows to rebuild, cursors, outbox. */
 class Pass {
   /** `targetsOf`: the rows an op writes, as the store reads them (`WorkspaceStore.targetsOf`). */
-  constructor(private readonly targetsOf: (op: Op) => [EntityName, string][]) {}
+  constructor(private readonly targetsOf: (op: Op) => [StoreEntity, string][]) {}
 
   readonly dirty = entitySets();
   readonly touched = entitySets();
@@ -178,7 +189,7 @@ class Pass {
   readonly outboxPut: Transaction[] = [];
   readonly outboxDelete: TxId[] = [];
 
-  touch(entity: EntityName, id: string): void {
+  touch(entity: StoreEntity, id: string): void {
     this.touched[entity].add(id);
   }
 
@@ -214,6 +225,13 @@ export class WorkspaceStore {
   ) as unknown as { [E in EntityName]: ObservableMap<string, VisibleRows[E]> };
   /** Per issue, the IDs of its visible labels; each set is replaced whole on a change. */
   private readonly labelIndex: ObservableMap<string, ReadonlySet<string>> = observable.map(undefined, { deep: false });
+  /** The user's notifications by id as the server last said (memory only), and as shown (pending reads applied). */
+  private readonly confirmedNotifications = new Map<string, Notification>();
+  private readonly visibleNotifications: ObservableMap<string, Notification> = observable.map(undefined, { deep: false });
+  /** The server's last unread count (a push, or the first page). */
+  private serverUnread = 0;
+  /** undefined until the first page arrives; then the next older page's cursor, null at the end. */
+  private olderNotifications: string | null | undefined = undefined;
   private readonly userId: string;
 
   constructor(
@@ -221,9 +239,14 @@ export class WorkspaceStore {
     options: WorkspaceStoreOptions = {},
   ) {
     this.userId = options.userId ?? "";
-    makeObservable<WorkspaceStore, "cursors" | "loaded">(this, {
+    makeObservable<WorkspaceStore, "cursors" | "loaded" | "serverUnread" | "olderNotifications">(this, {
       cursors: observableRef,
       loaded: observableRef,
+      serverUnread: observableRef,
+      olderNotifications: observableRef,
+      unreadCount: computed,
+      mergeNotifications: action,
+      loadNotificationPage: action,
       loadSnapshotPage: action,
       loadBackfillPage: action,
       markProjectsLoaded: action,
@@ -246,7 +269,7 @@ export class WorkspaceStore {
    * `targetsOf`, plus, for a `project.setMembers`, every membership row of its project the store holds,
    * confirmed or visible: the ones it removes are rebuilt too.
    */
-  private readonly targetsOf = (op: Op): [EntityName, string][] => {
+  private readonly targetsOf = (op: Op): [StoreEntity, string][] => {
     if (op.kind !== "project.setMembers") return targetsOf(op);
     const ids = new Set(op.userIds.map((userId) => projectMemberId(op.projectId, userId)));
     for (const [id, c] of this.confirmed.project_member) if (c.row.projectId === op.projectId) ids.add(id);
@@ -302,6 +325,72 @@ export class WorkspaceStore {
    */
   get labelIds(): ReadonlyMap<string, ReadonlySet<string>> {
     return this.labelIndex;
+  }
+
+  /**
+   * The signed-in user's notifications by id, pending `notification.markRead`s applied (Task 2.4). In
+   * memory only: the first page of `GET /notifications` each time sync goes live, older pages on scroll,
+   * new rows and read keys from the socket's `notifications` push. It may hold rows of a project the
+   * user no longer sees; the Inbox shows only those whose project is in `projects`.
+   */
+  get notifications(): ReadonlyMap<string, Notification> {
+    return this.visibleNotifications;
+  }
+
+  /** Observable: the unread count as the server last said, less the pending reads of rows it counted unread. */
+  get unreadCount(): number {
+    let pendingReads = 0;
+    for (const [id, n] of this.visibleNotifications) {
+      if (n.readAt !== null && this.confirmedNotifications.get(id)?.readAt === null) pendingReads++;
+    }
+    return Math.max(0, this.serverUnread - pendingReads);
+  }
+
+  /** Observable: whether the first page of notifications has arrived. */
+  get notificationsLoaded(): boolean {
+    return this.olderNotifications !== undefined;
+  }
+
+  /** Observable: the cursor of the next older page of notifications; null when there is none, or before the first page. */
+  get olderNotificationsCursor(): string | null {
+    return this.olderNotifications ?? null;
+  }
+
+  /**
+   * A `notifications` push: new rows (`items`), rows marked read in this tab or another (`read`) and the
+   * unread count. `unread` undefined keeps the count.
+   */
+  mergeNotifications(update: {
+    unread?: number | undefined;
+    items?: readonly Notification[] | undefined;
+    read?: readonly NotificationKey[] | undefined;
+  }): void {
+    const pass = this.newPass();
+    for (const n of update.items ?? []) {
+      // A row once read stays read: a page read before the markRead can arrive after its push.
+      const readAt = this.confirmedNotifications.get(n.id)?.readAt ?? null;
+      this.confirmedNotifications.set(n.id, readAt !== null && n.readAt === null ? { ...n, readAt } : n);
+      pass.touch("notification", n.id);
+    }
+    const at = Date.now();
+    for (const key of update.read ?? []) {
+      const had = this.confirmedNotifications.get(key.id);
+      if (had === undefined || had.readAt !== null) continue;
+      this.confirmedNotifications.set(key.id, { ...had, readAt: at });
+      pass.touch("notification", key.id);
+    }
+    if (update.unread !== undefined) this.serverUnread = update.unread;
+    this.finish(pass);
+  }
+
+  /**
+   * One page of `GET /notifications`. A first page sets where older pages start only once (a later first
+   * page, after a reconnect, leaves a list scrolled further alone); an older page moves it on.
+   * `keepUnread`: a push arrived while the page was in flight, so the push's count is the newer one.
+   */
+  loadNotificationPage(page: NotificationPage, opts: { older: boolean; keepUnread: boolean }): void {
+    this.mergeNotifications({ items: page.items, unread: opts.keepUnread ? undefined : page.unread });
+    if (opts.older || this.olderNotifications === undefined) this.olderNotifications = page.nextCursor;
   }
 
   /** Restores the persisted state. Call once, before anything else. */
@@ -509,8 +598,25 @@ export class WorkspaceStore {
     p.ack = ack;
     pass.touchTx(p);
     pass.outboxDelete.push(p.tx.id);
+    this.confirmReads(p.tx);
     this.retireApplied(pass);
     this.finish(pass);
+  }
+
+  /**
+   * The server applied these `notification.markRead`s, so their rows are read even if the push saying
+   * so never came (it is sent before the ack, but a failure to send it is only logged): the row must not
+   * show unread again once the transaction retires.
+   */
+  private confirmReads(tx: Transaction): void {
+    const at = Date.now();
+    for (const op of tx.ops) {
+      if (op.kind !== "notification.markRead") continue;
+      const had = this.confirmedNotifications.get(op.id);
+      if (had === undefined || had.readAt !== null) continue;
+      this.confirmedNotifications.set(op.id, { ...had, readAt: at });
+      this.serverUnread = Math.max(0, this.serverUnread - 1);
+    }
   }
 
   /** The server rejected the transaction: drop it and show the confirmed rows it covered. */
@@ -690,6 +796,11 @@ export class WorkspaceStore {
         for (const id of touched[entity]) this.rebuildRow(entity, id, rekeyed);
       }
     }
+    for (const id of touched.notification) {
+      const { row } = this.replay("notification", id);
+      if (row === undefined) this.visibleNotifications.delete(id);
+      else this.visibleNotifications.set(id, row as unknown as Notification);
+    }
   }
 
   private rebuildRow(entity: Exclude<EntityName, "issue">, id: string, rekeyed: Set<string>): void {
@@ -727,8 +838,8 @@ export class WorkspaceStore {
   }
 
   /** `pending`: an unacknowledged transaction changed the row. */
-  private replay(entity: EntityName, id: string): { row: Row | undefined; pending: boolean } {
-    let row = this.confirmed[entity].get(id)?.row;
+  private replay(entity: StoreEntity, id: string): { row: Row | undefined; pending: boolean } {
+    let row = entity === "notification" ? (this.confirmedNotifications.get(id) as Row | undefined) : this.confirmed[entity].get(id)?.row;
     let pending = false;
     for (const p of this.pending) {
       for (const op of p.tx.ops) {
@@ -833,6 +944,9 @@ export class WorkspaceStore {
         const link: ProjectMember = { projectId: op.projectId, userId };
         return row ?? { ...link };
       }
+      case "notification.markRead":
+        // Already read, or not loaded yet: a no-op, as on the server.
+        return row === undefined || row.readAt !== null ? row : { ...row, readAt: p.at };
     }
   }
 

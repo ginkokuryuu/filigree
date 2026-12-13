@@ -23,7 +23,10 @@ import {
 } from "@filigree/sync";
 import { markRoute, type Start, type TraceEnv } from "../tail/trace";
 import { applyTransaction, type ApplyResult, type MirrorRow } from "./apply";
+import { unreadCount, writeNotifications } from "./notify";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
+
+type NotificationsMessage = Extract<ServerMessage, { t: "notifications" }>;
 
 /** Everything the hub knows about one socket. Survives hibernation. */
 export type SocketAttachment = {
@@ -194,9 +197,10 @@ export class Hub {
   commit(actor: Actor, tx: Transaction): ApplyResult {
     // Deferred to after the commit, so a rejected (rolled back) transaction never changes visibility.
     const mirrored: MirrorRow[] = [];
+    const now = Date.now();
     let result: ApplyResult;
     try {
-      result = applyTransaction(this.ctx.storage, actor, tx, Date.now(), (rows) => mirrored.push(...rows));
+      result = applyTransaction(this.ctx.storage, actor, tx, now, (rows) => mirrored.push(...rows));
     } catch (e) {
       // Not a reject (a bug, a constraint failure): the transaction rolled back. Answer it anyway, as a
       // permanent reject, or the client would wait out its answer deadline and resend it forever.
@@ -206,8 +210,48 @@ export class Hub {
     if (result.ok) {
       this.publish(result.changes, mirrored);
       if (result.invitersDemoted.length > 0) this.onInvitersDemoted(result.invitersDemoted);
+      this.notify(actor, result, now);
     }
     return result;
+  }
+
+  /**
+   * After a commit and its broadcast (Task 2.4, no Queue): writes the notifications the transaction
+   * caused, in their own `transactionSync`, and pushes each recipient's new rows to their sockets; after
+   * a `notification.markRead`, pushes the keys it set to the caller's sockets, so their other tabs update.
+   * The transaction is committed whatever happens here: an error is logged, never thrown, so the
+   * caller's `ack` still goes out. A replay has no events and writes nothing.
+   */
+  private notify(actor: Actor, result: Extract<ApplyResult, { ok: true }>, now: number): void {
+    if (result.notify.length > 0) {
+      try {
+        const { byUser } = writeNotifications(this.ctx.storage, actor, result.notify, now);
+        for (const [userId, items] of byUser) this.pushNotifications(userId, { items });
+      } catch (e) {
+        console.error("filigree: writing notifications after a commit failed", e);
+      }
+    }
+    if (result.read.length > 0) {
+      try {
+        this.pushNotifications(actor.userId, { read: result.read });
+      } catch (e) {
+        console.error("filigree: pushing read notifications failed", e);
+      }
+    }
+  }
+
+  /** Sends `notifications` with the user's unread count and `extra` to each of their open sockets. */
+  private pushNotifications(userId: string, extra: Pick<NotificationsMessage, "items" | "read">): void {
+    const now = Date.now();
+    const sockets = this.ctx
+      .getWebSockets(userId)
+      .filter((ws) => ws.readyState === WebSocket.OPEN && now < attachmentOf(ws).sessionExpiresAt);
+    if (sockets.length === 0) return;
+    const role = this.roleOf(userId);
+    if (role === null) return;
+    const message: NotificationsMessage = { t: "notifications", unread: unreadCount(this.sql, userId, role), ...extra };
+    const frame = JSON.stringify(message);
+    for (const ws of sockets) sendRaw(ws, frame);
   }
 
   /**

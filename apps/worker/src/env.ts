@@ -7,7 +7,6 @@ export interface Env {
   DB: D1Database;
   // Absent on staging (no R2 subscription); present locally and wherever R2 is enabled.
   FILES?: R2Bucket;
-  NOTIFY: Queue;
   CONFIG: KVNamespace;
   OAUTH_KV: KVNamespace;
   METRICS: AnalyticsEngineDataset;

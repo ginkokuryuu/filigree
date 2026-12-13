@@ -266,8 +266,19 @@ export const IssuePage = observer(function IssuePage() {
     );
   }
 
+  return <IssueDetail issue={issue} />;
+});
+
+/**
+ * An issue's breadcrumb header, text column and properties: the issue page, and the Inbox's right pane
+ * (`pane`, layout spec §7), where the properties always stack under the text because the pane is
+ * narrower than the page.
+ */
+export const IssueDetail = observer(function IssueDetail({ issue, pane = false }: { issue: IssueView; pane?: boolean }) {
+  const { workspace, store, client } = useWorkspace();
   const project = store.projects.get(issue.projectId);
   const save = (patch: Partial<Pick<Issue, "title" | "description">>) => update(client, issue, patch);
+  const wide = !pane;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -294,8 +305,8 @@ export const IssuePage = observer(function IssuePage() {
           </span>
         </nav>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
-        <article className="min-w-0 lg:flex-1 lg:overflow-y-auto">
+      <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto", wide && "lg:flex-row lg:overflow-hidden")}>
+        <article className={cn("min-w-0", wide && "lg:flex-1 lg:overflow-y-auto")}>
           {/* Centred in the space left of the panel (§5): 768px of text plus the 16px gutters, so the gutters only
               show when the space is narrower than the column and add no inset when it is wider. */}
           <div className="mx-auto flex max-w-[calc(var(--spacing-text)+2rem)] flex-col gap-4 px-4 py-8">
@@ -305,7 +316,7 @@ export const IssuePage = observer(function IssuePage() {
         </article>
         <aside
           aria-label="Properties"
-          className="shrink-0 border-t px-4 py-6 lg:w-panel lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5"
+          className={cn("shrink-0 border-t px-4 py-6", wide && "lg:w-panel lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5")}
         >
           <Properties issue={issue} />
         </aside>

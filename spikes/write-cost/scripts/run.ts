@@ -14,8 +14,26 @@ const MIX_RUN = 400;
 const DAILY_LIMIT = 100_000;
 /** Rows a day kept back for writes that are not edits (see the decision record). */
 const RESERVE = 10_000;
-/** Estimated (not measured) counted rows per edit that Task 2.4's notifications would add: low and high. */
-const NOTIFY_ROWS = [2, 3] as const;
+/**
+ * Counted rows per notification, measured in Task 2.4 (apps/worker/test/notifications.test.ts, "rows
+ * written stay in budget"): the row 1 (WITHOUT ROWID, clustered, no other index), its notification.markRead
+ * 2 (read_at 1, applied_tx 1), and Task 4.2 pruning that markRead's applied_tx row 1. None removes an
+ * index entry. Written after the edit commits, outside applyTransaction.
+ */
+const NOTIFY_ROWS_PER_RECIPIENT = 4;
+/**
+ * Recipients per edit of each kind in MIX, low and high (an assumption, not measured; Task 4.10 measures
+ * it): a state change notifies the assignee and the creator, an assignee change the new assignee, a
+ * comment the assignee, the creator and earlier commenters, a create the assignee it names; never the
+ * actor. Low: one recipient per state, assignee and comment edit, and creates unassigned. High: two per
+ * state change and comment, one per assigned create. Other kinds notify nobody.
+ */
+const RECIPIENTS: Record<string, readonly [number, number]> = {
+  "issue.update:state": [1, 2],
+  "issue.update:assignee": [1, 1],
+  "comment.create": [1, 2],
+  "issue.create": [0, 1],
+};
 /** Assumed working-day mix, in % of edits (one edit = one single-op transaction). */
 const MIX: Record<string, number> = {
   "issue.update:state": 30,
@@ -28,6 +46,10 @@ const MIX: Record<string, number> = {
   "issue.addLabel": 4,
   "issue.removeLabel": 1,
 };
+/** Counted rows per edit in the mix that notifications add, low and high. */
+const NOTIFY_ROWS = ([0, 1] as const).map((i) =>
+  Object.entries(MIX).reduce((a, [k, w]) => a + (w / 100) * (RECIPIENTS[k]?.[i] ?? 0) * NOTIFY_ROWS_PER_RECIPIENT, 0),
+) as [number, number];
 
 type Step = { label: string; rows: number; removed: number };
 type TxResult = { kind: string; total: number; removed: number; steps: Step[]; textChars: number };
@@ -395,7 +417,7 @@ try {
   p();
   p("Per edit in the mix. Counted = rowsWritten of the transaction plus its later prune (the table above). " +
     "Removed = index entries removed by the transaction and its prune (derived, section 5). Shadow = FTS5 shadow rows, long-run mean of the mixed run (section 6). " +
-    `Notifications (Task 2.4) are an estimate, not measured: +${NOTIFY_ROWS[0]} to +${NOTIFY_ROWS[1]} counted rows per edit (one recipient, a WITHOUT ROWID clustered table, one markRead).`);
+    `Notifications (Task 2.4): ${NOTIFY_ROWS_PER_RECIPIENT} counted rows per notification, measured (the row, its markRead and that markRead's prune), times the assumed recipients per edit in the mix: +${f1(NOTIFY_ROWS[0])} to +${f1(NOTIFY_ROWS[1])} counted rows per edit.`);
   p();
   p("| Configuration | Counted | Removed | Shadow | Edits/day: counted | + removed | + shadow | + both | Counted + notifications | Both + notifications |");
   p("|---|---|---|---|---|---|---|---|---|---|");

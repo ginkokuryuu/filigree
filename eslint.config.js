@@ -1,6 +1,9 @@
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
+/** The `DurableObjectNamespace` methods that lead to a stub (decision 0004 rule 3), as an esquery regex. */
+const STUB_METHODS = "/^(getByName|idFromName|idFromString|newUniqueId)$/";
+
 export default tseslint.config(
   { ignores: ["**/dist", "**/node_modules", ".superpowers", "spikes", "**/.wrangler", "apps/worker/worker-configuration.d.ts"] },
   js.configs.recommended,
@@ -20,19 +23,21 @@ export default tseslint.config(
     },
   },
   {
-    // Decision 0004 rule 3: only cross-project.ts (and worker tests) get Durable Object stubs.
+    // Decision 0004 rule 3: only cross-project.ts (and worker tests) get Durable Object stubs. Every
+    // namespace method that names or makes an id, whether reached as `ns.x`, `ns["x"]` or `const { x } = ns`.
     ignores: ["apps/worker/src/workspace/cross-project.ts", "apps/worker/test/**"],
     rules: {
       "no-restricted-syntax": [
         "error",
-        {
-          selector: "MemberExpression[property.name='getByName']",
+        ...[
+          `MemberExpression[computed=false][property.name=${STUB_METHODS}]`,
+          `MemberExpression[computed=true][property.value=${STUB_METHODS}]`,
+          `ObjectPattern > Property[key.name=${STUB_METHODS}]`,
+          `ObjectPattern > Property[key.value=${STUB_METHODS}]`,
+        ].map((selector) => ({
+          selector,
           message: "Durable Object stubs come only from apps/worker/src/workspace/cross-project.ts (decision 0004 rule 3).",
-        },
-        {
-          selector: "MemberExpression[property.name='idFromName']",
-          message: "Durable Object stubs come only from apps/worker/src/workspace/cross-project.ts (decision 0004 rule 3).",
-        },
+        })),
       ],
     },
   },

@@ -1,9 +1,10 @@
 // The sidebar (UI layout spec §1): workspace switcher, primary nav, the project rows (colour swatch,
-// key, name) with "+" for admins and owners, and the footer with the user and the sync status. Rows
-// for screens that arrive later (Search, Inbox, My issues, Views) are left out until their phases.
+// key, name) with "+" for admins and owners, and the footer with the user and the sync status. Inbox
+// shows the unread count (Task 2.4). Rows for screens that arrive later (Search, My issues, Views) are
+// left out until their phases.
 import { Link, useNavigate } from "@tanstack/react-router";
 import { can } from "@filigree/domain";
-import { Check, ChevronsUpDown, LayoutList, LogOut, Plus, Settings, SquarePen } from "lucide-react";
+import { Check, ChevronsUpDown, Inbox, LayoutList, LogOut, Plus, Settings, SquarePen } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useId, type ReactNode } from "react";
 import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
@@ -44,6 +45,7 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
   const workspaces = typeof state === "object" && state !== null ? state.workspaces : [workspace];
   const projects = activeProjects(store);
   const projectsHeading = useId();
+  const unread = store.unreadCount;
   // Rendered in the drawer (phones and narrow windows): every row is a 44px target.
   const row = cn(ROW, onNavigate !== undefined ? "h-touch" : "h-nav pointer-coarse:h-touch");
 
@@ -105,6 +107,23 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
             New issue
             <Kbd>C</Kbd>
           </button>
+          <Link
+            to="/w/$slug/inbox"
+            params={{ slug: workspace.slug }}
+            search={{}}
+            className={row}
+            activeProps={{ className: ACTIVE, "aria-current": "page" }}
+            aria-label={unread > 0 ? `Inbox, ${unread} unread` : "Inbox"}
+            onClick={onNavigate}
+          >
+            <Inbox aria-hidden className="size-4 text-ink-2" />
+            Inbox
+            {unread > 0 && (
+              <span data-testid="inbox-unread" className="ml-auto text-xs font-bold text-ink tabular-nums">
+                {unread}
+              </span>
+            )}
+          </Link>
           <Link
             to="/w/$slug/issues"
             params={{ slug: workspace.slug }}

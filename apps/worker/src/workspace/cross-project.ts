@@ -1,5 +1,6 @@
 // The only module that holds Durable Object stubs (decision 0004 §Decision 6, rule 3; enforced by
-// ESLint `no-restricted-syntax` on `getByName` and `idFromName`). Anything a user sees as one list
+// ESLint `no-restricted-syntax` on `getByName`, `idFromName`, `idFromString` and `newUniqueId`, dotted,
+// computed or destructured). Anything a user sees as one list
 // across projects is merged here. It runs no SQL. In Phase 1 a workspace is one object, so every
 // function is a pass-through to that object; Phase 4 routes projects to their own objects.
 import { workspaceObjectName, type ObjectName } from "@filigree/sync";

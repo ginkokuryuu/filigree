@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import type { Activity, Issue, Label, Member, Project, ProjectMember, WorkflowState } from "@filigree/domain";
-import type { AckMessage, Change, EntityName, SnapshotPage, Transaction } from "@filigree/sync";
+import type { AckMessage, Change, EntityName, Notification, SnapshotPage, Transaction } from "@filigree/sync";
 import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DB_VERSION, STORE_SCHEMA_VERSION, databaseName, openPersistence, type Persistence } from "./persist";
@@ -834,5 +834,104 @@ describe("workspace store", () => {
     expect(membersOf()).toEqual(["u3"]);
     store.rollback("tx-pm");
     expect(membersOf()).toEqual([ME, "u4"]);
+  });
+});
+
+describe("notifications", () => {
+  const note = (id: string, over: Partial<Notification> = {}): Notification => ({
+    id,
+    createdAt: 100,
+    projectId: "p1",
+    issueId: "i1",
+    kind: "assigned",
+    actor: { userId: "u2", via: null },
+    readAt: null,
+    ...over,
+  });
+  const read = (id: string, txId = `tx-read-${id}`): Transaction => ({
+    id: txId,
+    projectId: null,
+    ops: [{ kind: "notification.markRead", createdAt: 100, id }],
+  });
+
+  it("a page and a push merge by id, and a pending markRead shows at once and rolls back", async () => {
+    const { store } = await newStore();
+    expect(store.notificationsLoaded).toBe(false);
+    store.loadNotificationPage({ items: [note("n1"), note("n2", { readAt: 50 })], nextCursor: "100:n2", unread: 1 }, { older: false, keepUnread: false });
+    expect(store.notificationsLoaded).toBe(true);
+    expect(store.olderNotificationsCursor).toBe("100:n2");
+    expect(store.unreadCount).toBe(1);
+
+    store.mergeNotifications({ unread: 2, items: [note("n3", { createdAt: 200 })] });
+    expect([...store.notifications.keys()].sort()).toEqual(["n1", "n2", "n3"]);
+    expect(store.unreadCount).toBe(2);
+
+    store.applyLocal(read("n3"));
+    expect(store.notifications.get("n3")?.readAt).not.toBeNull();
+    expect(store.unreadCount).toBe(1);
+    // Marking an already read row changes nothing.
+    store.applyLocal(read("n2"));
+    expect(store.notifications.get("n2")?.readAt).toBe(50);
+    expect(store.unreadCount).toBe(1);
+
+    store.rollback("tx-read-n3");
+    expect(store.notifications.get("n3")?.readAt).toBeNull();
+    expect(store.unreadCount).toBe(2);
+  });
+
+  it("the read push and the ack settle a markRead without a flicker; the ack alone also keeps it read", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    store.mergeNotifications({ unread: 2, items: [note("n1"), note("n2")] });
+
+    // The usual order: the push (to every tab of the user), then the ack.
+    store.applyLocal(read("n1"));
+    store.mergeNotifications({ unread: 1, read: [{ createdAt: 100, id: "n1" }] });
+    expect(store.unreadCount).toBe(1);
+    store.confirm(ack("tx-read-n1", 10));
+    expect(store.pendingTransactions()).toEqual([]);
+    expect(store.notifications.get("n1")?.readAt).not.toBeNull();
+    expect(store.unreadCount).toBe(1);
+
+    // A push that never came: the ack keeps the row read and the count down.
+    store.applyLocal(read("n2"));
+    store.confirm(ack("tx-read-n2", 10));
+    expect(store.notifications.get("n2")?.readAt).not.toBeNull();
+    expect(store.unreadCount).toBe(0);
+  });
+
+  it("another tab's read arrives as a push; a later page never makes a read row unread", async () => {
+    const { store } = await newStore();
+    store.mergeNotifications({ unread: 1, items: [note("n1")] });
+    store.mergeNotifications({ unread: 0, read: [{ createdAt: 100, id: "n1" }] });
+    expect(store.notifications.get("n1")?.readAt).not.toBeNull();
+    // A first page fetched before that read: its row is still unread, and a push overtook its count.
+    store.loadNotificationPage({ items: [note("n1")], nextCursor: null, unread: 1 }, { older: false, keepUnread: true });
+    expect(store.notifications.get("n1")?.readAt).not.toBeNull();
+    expect(store.unreadCount).toBe(0);
+  });
+
+  it("older pages move the cursor on; a later first page leaves it", async () => {
+    const { store } = await newStore();
+    store.loadNotificationPage({ items: [note("n9", { createdAt: 900 })], nextCursor: "900:n9", unread: 0 }, { older: false, keepUnread: false });
+    store.loadNotificationPage({ items: [note("n8", { createdAt: 800 })], nextCursor: "800:n8", unread: 0 }, { older: true, keepUnread: false });
+    expect(store.olderNotificationsCursor).toBe("800:n8");
+    // A reconnect asks for the first page again.
+    store.loadNotificationPage({ items: [note("n9", { createdAt: 900 })], nextCursor: "900:n9", unread: 0 }, { older: false, keepUnread: false });
+    expect(store.olderNotificationsCursor).toBe("800:n8");
+    store.loadNotificationPage({ items: [note("n7", { createdAt: 700 })], nextCursor: null, unread: 0 }, { older: true, keepUnread: false });
+    expect(store.olderNotificationsCursor).toBeNull();
+    expect(store.notifications.size).toBe(3);
+  });
+
+  it("a pending markRead waits in the outbox and applies once its row is loaded", async () => {
+    const first = await newStore();
+    first.store.applyLocal(read("n1"));
+    await settle(first.persistence);
+    const { store } = await newStore();
+    expect(store.pendingTransactions().map((t) => t.id)).toEqual(["tx-read-n1"]);
+    store.loadNotificationPage({ items: [note("n1")], nextCursor: null, unread: 1 }, { older: false, keepUnread: false });
+    expect(store.notifications.get("n1")?.readAt).not.toBeNull();
+    expect(store.unreadCount).toBe(0);
   });
 });

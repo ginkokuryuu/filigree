@@ -32,4 +32,5 @@ export const OP_SCOPE: Record<Op["kind"], "project" | "workspace"> = {
   "project.create": "workspace",
   "project.update": "workspace",
   "project.setMembers": "workspace",
+  "notification.markRead": "workspace",
 };

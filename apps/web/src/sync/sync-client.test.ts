@@ -12,6 +12,8 @@ import {
   type Change,
   type ClientMessage,
   type EntityName,
+  type Notification,
+  type NotificationPage,
   type ServerMessage,
   type SnapshotPage,
   type Transaction,
@@ -1682,5 +1684,119 @@ describe("Task 2.2", () => {
     expect(onSignedOut).toHaveBeenCalledOnce();
     expect(sockets).toHaveLength(0);
     expect(client.status).toBe("offline");
+  });
+});
+
+describe("notifications (Task 2.4)", () => {
+  const note = (id: string, over: Partial<Notification> = {}): Notification => ({
+    id,
+    createdAt: 100,
+    projectId: "p1",
+    issueId: "i-p1",
+    kind: "assigned",
+    actor: { userId: "u2", via: null },
+    readAt: null,
+    ...over,
+  });
+  const N1 = "01890a5d-ac96-774b-bcce-000000000001";
+
+  /** A fetch that answers the notification list from `answer` (by cursor) and records each request. */
+  function listServer(answer: (cursor: string | null) => NotificationPage | number | Promise<NotificationPage | number>) {
+    const requests: { path: string; cursor: string | null; protocol: string | null; user: string | null }[] = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      const headers = new Headers(init?.headers);
+      requests.push({ path: url.pathname, cursor: url.searchParams.get("cursor"), protocol: headers.get(PROTOCOL_HEADER), user: headers.get(EXPECTED_USER_HEADER) });
+      const reply = await answer(url.searchParams.get("cursor"));
+      if (typeof reply === "number") return { ok: false, status: reply, json: async () => ({}) } as Response;
+      return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(reply)) } as Response;
+    }) as typeof fetch;
+    return { requests, fetchFn };
+  }
+
+  it("a push is merged into the store without a request", async () => {
+    const { store } = await loadedStore();
+    const list = listServer(() => 500);
+    const { client, socket } = newClient(store, undefined, { fetch: list.fetchFn });
+    await client.start();
+    await goLive(socket(), 10);
+    socket().receive({ t: "notifications", unread: 1, items: [note(N1)] });
+    expect(store.notifications.get(N1)).toMatchObject({ kind: "assigned", readAt: null });
+    expect(store.unreadCount).toBe(1);
+    socket().receive({ t: "notifications", unread: 0, read: [{ createdAt: 100, id: N1 }] });
+    expect(store.notifications.get(N1)?.readAt).not.toBeNull();
+    expect(store.unreadCount).toBe(0);
+    expect(list.requests).toEqual([]);
+  });
+
+  it("loads the first page with the protocol and the user, then older pages from the cursor", async () => {
+    const { store } = await loadedStore();
+    const list = listServer((cursor) =>
+      cursor === null
+        ? { items: [note("n2", { createdAt: 200 })], nextCursor: "200:n2", unread: 4 }
+        : { items: [note("n1")], nextCursor: null, unread: 4 },
+    );
+    const { client } = newClient(store, undefined, { fetch: list.fetchFn, userId: ME });
+    await client.start();
+    expect(client.notificationsState).toBe("idle");
+
+    const first = client.loadNotifications();
+    expect(client.notificationsState).toBe("loading");
+    await first;
+    expect(client.notificationsState).toBe("done");
+    expect(store.unreadCount).toBe(4);
+    await client.loadNotifications(true);
+    await client.loadNotifications(true); // no older page left: no request
+    expect(list.requests).toEqual([
+      { path: `/api/w/${W}/notifications`, cursor: null, protocol: String(PROTOCOL_VERSION), user: ME },
+      { path: `/api/w/${W}/notifications`, cursor: "200:n2", protocol: String(PROTOCOL_VERSION), user: ME },
+    ]);
+    expect([...store.notifications.keys()].sort()).toEqual(["n1", "n2"]);
+  });
+
+  it("a push that overtakes the first page keeps its unread count", async () => {
+    const { store } = await loadedStore();
+    const held = deferred<NotificationPage>();
+    const list = listServer(() => held.promise);
+    const { client, socket } = newClient(store, undefined, { fetch: list.fetchFn });
+    await client.start();
+    await goLive(socket(), 10);
+    const loading = client.loadNotifications();
+    socket().receive({ t: "notifications", unread: 3, items: [note(N1, { createdAt: 300 })] });
+    held.resolve({ items: [note("n1")], nextCursor: null, unread: 2 });
+    await loading;
+    expect(store.unreadCount).toBe(3);
+    expect(store.notifications.size).toBe(2);
+  });
+
+  it("a failed first page reads failed, 426 asks for a reload and 401 ends the session", async () => {
+    const failing = await loadedStore();
+    const a = newClient(failing.store, undefined, { fetch: listServer(() => 500).fetchFn });
+    await a.client.start();
+    await a.client.loadNotifications();
+    expect(a.client.notificationsState).toBe("failed");
+    expect(a.onSignedOut).not.toHaveBeenCalled();
+
+    const b = newClient((await loadedStore()).store, undefined, { fetch: listServer(() => 426).fetchFn });
+    await b.client.start();
+    await b.client.loadNotifications();
+    expect(b.onUpdateRequired).toHaveBeenCalledOnce();
+
+    const c = newClient((await loadedStore()).store, undefined, { fetch: listServer(() => 401).fetchFn });
+    await c.client.start();
+    await c.client.loadNotifications();
+    expect(c.onSignedOut).toHaveBeenCalledOnce();
+  });
+
+  it("notification.markRead is a workspace transaction, sent at once when live", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    await goLive(socket(), 10);
+    store.mergeNotifications({ unread: 1, items: [note(N1)] });
+    client.mutate([{ kind: "notification.markRead", createdAt: 100, id: N1 }]);
+    const sent = socket().messages().flatMap((m) => (m.t === "tx" ? [m.tx] : []));
+    expect(sent.map((t) => [t.projectId, t.ops[0]!.kind])).toEqual([[null, "notification.markRead"]]);
+    expect(store.unreadCount).toBe(0);
   });
 });

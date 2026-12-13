@@ -15,6 +15,7 @@ import {
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   TX_MAX_BYTES,
+  notificationPage,
   parseServerMessage,
   projectObjectName,
   clientTransaction,
@@ -142,7 +143,7 @@ export function uuidv7(): string {
 
 class HttpError extends Error {
   constructor(readonly status: number) {
-    super(`snapshot request failed with HTTP ${status}`);
+    super(`request failed with HTTP ${status}`);
   }
 }
 
@@ -187,9 +188,16 @@ interface Backfill {
   readonly abort: AbortController;
 }
 
+/** The first page of notifications: not asked for yet, in flight, failed, or loaded. */
+export type NotificationsState = "idle" | "loading" | "failed" | "done";
+
 export class SyncClient {
   private currentStatus: SyncStatus = "offline";
   private progress: LoadProgress = { pages: 0, done: false };
+  private notificationState: NotificationsState = "idle";
+  private loadingOlderNotifications = false;
+  /** `notifications` pushes received; a first page that a push overtook keeps the push's unread count. */
+  private notificationPushes = 0;
 
   private readonly workspaceId: string;
   private readonly object: ObjectName;
@@ -243,9 +251,10 @@ export class SyncClient {
     this.onRemoved = opts.onRemoved;
     this.checkAccess = opts.checkAccess;
     this.onUpdateRequired = opts.onUpdateRequired;
-    makeObservable<SyncClient, "currentStatus" | "progress">(this, {
+    makeObservable<SyncClient, "currentStatus" | "progress" | "notificationState">(this, {
       currentStatus: observableRef,
       progress: observableRef,
+      notificationState: observableRef,
     });
   }
 
@@ -301,6 +310,57 @@ export class SyncClient {
     this.store.applyLocal(tx);
     if (this.currentStatus === "live" && this.hosts(tx)) this.sendTx(tx, frame);
     return tx.id;
+  }
+
+  // --- notifications (Task 2.4) ---
+
+  /** Observable: the first page of notifications: not asked for yet, in flight, failed, or loaded. */
+  get notificationsState(): NotificationsState {
+    return this.notificationState;
+  }
+
+  /**
+   * GETs the first page of the user's notifications, or with `older` the page after the store's cursor.
+   * The app asks for the first page each time sync goes live and for older ones when the Inbox scrolls to
+   * its end; never on a navigation (Task 2.8 counts those requests). New rows need no request: the
+   * socket's `notifications` push carries them. One request of each kind at a time. A failed first page
+   * shows as `failed` until it is asked for again; 401 ends the session and 426 asks for a reload, as a
+   * snapshot page does.
+   */
+  async loadNotifications(older = false): Promise<void> {
+    const cursor = older ? this.store.olderNotificationsCursor : null;
+    if ((older && cursor === null) || (older ? this.loadingOlderNotifications : this.notificationState === "loading")) return;
+    if (older) this.loadingOlderNotifications = true;
+    else this.setNotificationsState("loading");
+    // A push that arrives while the page is in flight carries the newer unread count.
+    const pushes = this.notificationPushes;
+    try {
+      const query = cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`;
+      const headers: Record<string, string> = { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) };
+      if (this.userId !== undefined) headers[EXPECTED_USER_HEADER] = this.userId;
+      const res = await this.fetchFn(`/api/w/${encodeURIComponent(this.workspaceId)}/notifications${query}`, { headers });
+      if (!res.ok) throw new HttpError(res.status);
+      const page = notificationPage.safeParse(await res.json());
+      if (!page.success) throw new UnreadablePageError(page.error);
+      if (!this.running) return;
+      this.store.loadNotificationPage(page.data, { older, keepUnread: this.notificationPushes !== pushes });
+      if (!older) this.setNotificationsState("done");
+    } catch (e) {
+      if (!older) this.setNotificationsState("failed");
+      if (!this.running) return;
+      if (e instanceof HttpError && e.status === 401) this.endSession(CLOSE_SESSION_EXPIRED);
+      else if (e instanceof HttpError && e.status === 426) this.updateRequired();
+      else if (e instanceof UnreadablePageError) {
+        console.error("filigree: unreadable notifications page", e.cause);
+        this.updateRequired();
+      }
+    } finally {
+      if (older) this.loadingOlderNotifications = false;
+    }
+  }
+
+  private setNotificationsState(state: NotificationsState): void {
+    if (this.notificationState !== state) runInAction(() => (this.notificationState = state));
   }
 
   // --- connection ---
@@ -671,6 +731,9 @@ export class SyncClient {
         return this.onRejected(msg.txId, msg.code, msg.message);
       case "resnapshot":
         return this.onResnapshot();
+      case "notifications":
+        this.notificationPushes++;
+        return this.store.mergeNotifications(msg);
     }
   }
 
@@ -917,7 +980,10 @@ export class SyncClient {
     return [...scopes][0]!;
   }
 
-  /** An op's project: null for a workspace-scope op (`label.*`, `member.*`, `project.*`), else the project of the issue or comment it writes. */
+  /**
+   * An op's project: null for a workspace-scope op (`label.*`, `member.*`, `project.*`,
+   * `notification.markRead`), else the project of the issue or comment it writes.
+   */
   private projectOf(op: Op): string | null {
     if (OP_SCOPE[op.kind] === "workspace") return null;
     switch (op.kind) {
@@ -940,6 +1006,7 @@ export class SyncClient {
       case "project.create":
       case "project.update":
       case "project.setMembers":
+      case "notification.markRead":
         return null;
     }
   }

@@ -106,6 +106,8 @@ export const op = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("project.update"), projectId: id, patch: projectPatch }),
   // Replaces the project's whole member set; a set that changes nothing is a no-op.
   z.object({ kind: z.literal("project.setMembers"), projectId: id, userIds: z.array(id).max(PROJECT_MEMBERS_MAX) }),
+  // Sets `read_at` on the caller's own notification `(createdAt, id)`; already read is a no-op. Logs no change.
+  z.strictObject({ kind: z.literal("notification.markRead"), createdAt: z.number().int().nonnegative(), id: z.uuid() }),
 ]);
 export type Op = z.infer<typeof op>;
 
@@ -196,6 +198,39 @@ export type ClientMessage = z.infer<typeof clientMessage>;
  * `rate_limited` is the one temporary code. `internal`: the server failed unexpectedly while applying;
  * permanent, so the client rolls back instead of resending the same transaction forever.
  */
+/**
+ * What a notification is about (Task 2.4). When several apply to one recipient for one issue in one
+ * transaction, the row takes the first in this order.
+ */
+export const NOTIFICATION_KINDS = ["mentioned", "assigned", "commented", "state_changed"] as const;
+export const notificationKind = z.enum(NOTIFICATION_KINDS);
+export type NotificationKind = z.infer<typeof notificationKind>;
+
+/** A notification's key, `(createdAt, id)`: its primary key once the recipient is known. */
+export const notificationKey = z.object({ createdAt: z.number().int().nonnegative(), id });
+export type NotificationKey = z.infer<typeof notificationKey>;
+
+/**
+ * One of the signed-in user's notifications (Task 2.4): per-user rows, never in a snapshot or a change.
+ * `actor` is who made the edit; the issue is shown from the local store.
+ */
+export const notification = notificationKey.extend({
+  projectId: id,
+  issueId: id,
+  kind: notificationKind,
+  actor,
+  readAt: z.number().int().nonnegative().nullable(),
+});
+export type Notification = z.infer<typeof notification>;
+
+/** `GET /api/w/:id/notifications?cursor=`: newest first, `NOTIFICATION_PAGE_SIZE` per page, and the unread count. */
+export const notificationPage = z.object({
+  items: z.array(notification),
+  nextCursor: z.string().nullable(),
+  unread: z.number().int().nonnegative(),
+});
+export type NotificationPage = z.infer<typeof notificationPage>;
+
 export const rejectCode = z.enum(["forbidden", "invalid", "not_found", "conflict", "rate_limited", "internal"]);
 export type RejectCode = z.infer<typeof rejectCode>;
 
@@ -213,6 +248,14 @@ export const serverMessage = z.discriminatedUnion("t", [
   z.object({ t: z.literal("caught-up"), syncId }),
   // The full set of projects this socket can see in this object (1.7).
   z.object({ t: z.literal("visibility"), projectIds: z.array(id) }),
+  // To the user's own sockets (Task 2.4): the unread count, with the rows a notifying edit just wrote
+  // (`items`) or the keys a `notification.markRead` just set (`read`). Merged without a request.
+  z.object({
+    t: z.literal("notifications"),
+    unread: z.number().int().nonnegative(),
+    items: z.array(notification).optional(),
+    read: z.array(notificationKey).optional(),
+  }),
 ]);
 export type ServerMessage = z.infer<typeof serverMessage>;
 export type AckMessage = Extract<ServerMessage, { t: "ack" }>;

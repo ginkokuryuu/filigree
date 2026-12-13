@@ -57860,12 +57860,12 @@
    "editsShadow": 4002,
    "editsBoth": 3540,
    "editsNotify": [
-    5434,
-    5125
+    5281,
+    4726
    ],
    "editsBothNotify": [
-    3282,
-    3167
+    3226,
+    3010
    ]
   },
   "prop-p2": {
@@ -57877,12 +57877,12 @@
    "editsShadow": 10192,
    "editsBoth": 8372,
    "editsNotify": [
-    8310,
-    7607
+    7957,
+    6761
    ],
    "editsBothNotify": [
-    7058,
-    6545
+    6802,
+    5909
    ]
   },
   "prop-p2fts": {
@@ -57894,12 +57894,12 @@
    "editsShadow": 7599,
    "editsBoth": 6539,
    "editsNotify": [
-    7957,
-    7311
+    7633,
+    6526
    ],
    "editsBothNotify": [
-    5709,
-    5369
+    5541,
+    4933
    ]
   },
   "fts-ext": {
@@ -57911,12 +57911,12 @@
    "editsShadow": 4818,
    "editsBoth": 4369,
    "editsNotify": [
-    7058,
-    6545
+    6802,
+    5909
    ],
    "editsBothNotify": [
-    3982,
-    3813
+    3899,
+    3588
    ]
   },
   "fts-contentless": {
@@ -57928,12 +57928,12 @@
    "editsShadow": 7753,
    "editsBoth": 6653,
    "editsNotify": [
-    8100,
-    7431
+    7765,
+    6622
    ],
    "editsBothNotify": [
-    5796,
-    5445
+    5622,
+    4997
    ]
   },
   "fts-regular": {
@@ -57945,12 +57945,12 @@
    "editsShadow": 7553,
    "editsBoth": 6505,
    "editsNotify": [
-    8100,
-    7431
+    7765,
+    6622
    ],
    "editsBothNotify": [
-    5683,
-    5346
+    5516,
+    4914
    ]
   },
   "fts-ext-of-col": {
@@ -57962,12 +57962,12 @@
    "editsShadow": 7945,
    "editsBoth": 6793,
    "editsNotify": [
-    7957,
-    7311
+    7633,
+    6526
    ],
    "editsBothNotify": [
-    5902,
-    5539
+    5722,
+    5076
    ]
   },
   "fts-ext-of-none": {
@@ -57979,12 +57979,12 @@
    "editsShadow": 7763,
    "editsBoth": 6660,
    "editsNotify": [
-    7957,
-    7311
+    7633,
+    6526
    ],
    "editsBothNotify": [
-    5801,
-    5450
+    5627,
+    5002
    ]
   },
   "fts-ext-of-nosize": {
@@ -57996,12 +57996,12 @@
    "editsShadow": 7751,
    "editsBoth": 6651,
    "editsNotify": [
-    7957,
-    7311
+    7633,
+    6526
    ],
    "editsBothNotify": [
-    5795,
-    5444
+    5621,
+    4997
    ]
   },
   "idx-no-updated": {
@@ -58013,12 +58013,12 @@
    "editsShadow": 8300,
    "editsBoth": 7599,
    "editsNotify": [
-    8729,
-    7957
+    8341,
+    7036
    ],
    "editsBothNotify": [
-    6501,
-    6063
+    6283,
+    5513
    ]
   },
   "idx-no-assignee-state": {
@@ -58030,12 +58030,12 @@
    "editsShadow": 7991,
    "editsBoth": 7096,
    "editsNotify": [
-    8387,
-    7672
+    8028,
+    6813
    ],
    "editsBothNotify": [
-    6129,
-    5738
+    5935,
+    5243
    ]
   },
   "idx-no-state": {
@@ -58047,12 +58047,12 @@
    "editsShadow": 8005,
    "editsBoth": 7164,
    "editsNotify": [
-    8403,
-    7685
+    8042,
+    6823
    ],
    "editsBothNotify": [
-    6180,
-    5783
+    5983,
+    5280
    ]
   }
  },

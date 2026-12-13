@@ -346,22 +346,22 @@ Mix: issue.update:state 30 %, issue.update:assignee 20 %, issue.update:title 15 
 
 ### Sensitivity: writes the cursor does not count, and notifications
 
-Per edit in the mix. Counted = rowsWritten of the transaction plus its later prune (the table above). Removed = index entries removed by the transaction and its prune (derived, section 5). Shadow = FTS5 shadow rows, long-run mean of the mixed run (section 6). Notifications (Task 2.4) are an estimate, not measured: +2 to +3 counted rows per edit (one recipient, a WITHOUT ROWID clustered table, one markRead).
+Per edit in the mix. Counted = rowsWritten of the transaction plus its later prune (the table above). Removed = index entries removed by the transaction and its prune (derived, section 5). Shadow = FTS5 shadow rows, long-run mean of the mixed run (section 6). Notifications (Task 2.4): 4 counted rows per notification, measured (the row, its markRead and that markRead's prune), times the assumed recipients per edit in the mix: +2.5 to +4.5 counted rows per edit.
 
 | Configuration | Counted | Removed | Shadow | Edits/day: counted | + removed | + shadow | + both | Counted + notifications | Both + notifications |
 |---|---|---|---|---|---|---|---|---|---|
-| `spec-p2fts` | 14.6 | 2.9 | 7.9 | 6,181 | 5,145 | 4,002 | 3,540 | 5,125–5,434 | 3,167–3,282 |
-| `prop-p2` | 8.8 | 1.9 | 0 | 10,192 | 8,372 | 10,192 | 8,372 | 7,607–8,310 | 6,545–7,058 |
-| `prop-p2fts` | 9.3 | 1.9 | 2.5 | 9,667 | 8,014 | 7,599 | 6,539 | 7,311–7,957 | 5,369–5,709 |
-| `fts-ext` | 10.7 | 1.9 | 7.9 | 8,372 | 7,103 | 4,818 | 4,369 | 6,545–7,058 | 3,813–3,982 |
-| `fts-contentless` | 9.1 | 1.9 | 2.5 | 9,879 | 8,159 | 7,753 | 6,653 | 7,431–8,100 | 5,445–5,796 |
-| `fts-regular` | 9.1 | 1.9 | 2.8 | 9,879 | 8,159 | 7,553 | 6,505 | 7,431–8,100 | 5,346–5,683 |
-| `fts-ext-of-col` | 9.3 | 1.9 | 2 | 9,667 | 8,014 | 7,945 | 6,793 | 7,311–7,957 | 5,539–5,902 |
-| `fts-ext-of-none` | 9.3 | 1.9 | 2.3 | 9,667 | 8,014 | 7,763 | 6,660 | 7,311–7,957 | 5,450–5,801 |
-| `fts-ext-of-nosize` | 9.3 | 1.9 | 2.3 | 9,667 | 8,014 | 7,751 | 6,651 | 7,311–7,957 | 5,444–5,795 |
-| `idx-no-updated` | 8.3 | 1 | 2.5 | 10,830 | 9,667 | 8,300 | 7,599 | 7,957–8,729 | 6,063–6,501 |
-| `idx-no-assignee-state` | 8.7 | 1.4 | 2.5 | 10,309 | 8,866 | 7,991 | 7,096 | 7,672–8,387 | 5,738–6,129 |
-| `idx-no-state` | 8.7 | 1.3 | 2.5 | 10,332 | 8,973 | 8,005 | 7,164 | 7,685–8,403 | 5,783–6,180 |
+| `spec-p2fts` | 14.6 | 2.9 | 7.9 | 6,181 | 5,145 | 4,002 | 3,540 | 4,726–5,281 | 3,010–3,226 |
+| `prop-p2` | 8.8 | 1.9 | 0 | 10,192 | 8,372 | 10,192 | 8,372 | 6,761–7,957 | 5,909–6,802 |
+| `prop-p2fts` | 9.3 | 1.9 | 2.5 | 9,667 | 8,014 | 7,599 | 6,539 | 6,526–7,633 | 4,933–5,541 |
+| `fts-ext` | 10.7 | 1.9 | 7.9 | 8,372 | 7,103 | 4,818 | 4,369 | 5,909–6,802 | 3,588–3,899 |
+| `fts-contentless` | 9.1 | 1.9 | 2.5 | 9,879 | 8,159 | 7,753 | 6,653 | 6,622–7,765 | 4,997–5,622 |
+| `fts-regular` | 9.1 | 1.9 | 2.8 | 9,879 | 8,159 | 7,553 | 6,505 | 6,622–7,765 | 4,914–5,516 |
+| `fts-ext-of-col` | 9.3 | 1.9 | 2 | 9,667 | 8,014 | 7,945 | 6,793 | 6,526–7,633 | 5,076–5,722 |
+| `fts-ext-of-none` | 9.3 | 1.9 | 2.3 | 9,667 | 8,014 | 7,763 | 6,660 | 6,526–7,633 | 5,002–5,627 |
+| `fts-ext-of-nosize` | 9.3 | 1.9 | 2.3 | 9,667 | 8,014 | 7,751 | 6,651 | 6,526–7,633 | 4,997–5,621 |
+| `idx-no-updated` | 8.3 | 1 | 2.5 | 10,830 | 9,667 | 8,300 | 7,599 | 7,036–8,341 | 5,513–6,283 |
+| `idx-no-assignee-state` | 8.7 | 1.4 | 2.5 | 10,309 | 8,866 | 7,991 | 7,096 | 6,813–8,028 | 5,243–5,935 |
+| `idx-no-state` | 8.7 | 1.3 | 2.5 | 10,332 | 8,973 | 8,005 | 7,164 | 6,823–8,042 | 5,280–5,983 |
 
 ## 11. Budget candidates (max rowsWritten of one single-op transaction)
 

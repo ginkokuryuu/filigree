@@ -15,6 +15,9 @@ export const TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">
   issue_labels: "project",
   comments: "project",
   activity: "project",
+  // Per-user rows, written by whichever object committed the edit (Task 2.4; Task 4.3 adds the path
+  // from a project host). `project_id` lets the list hide a project the user can no longer see.
+  notifications: "workspace",
 };
 
 // `meta` rows (`workspace_id`, `role`, `pruned_floor`) are written by init, not here, because
@@ -78,6 +81,18 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
     version: 3,
     up: (sql) => {
       sql.exec("ALTER TABLE projects ADD COLUMN color TEXT");
+    },
+  },
+  {
+    // Task 2.4: in-app notifications. Clustered on (user_id, created_at, id) with no other index, so a
+    // row costs 1 written (decision 0003); the inbox reads one user's rows newest first from the key.
+    // `actor` is the `Actor` JSON, as in `activity`; `read_at` is null until `notification.markRead`.
+    version: 4,
+    up: (sql) => {
+      sql.exec(`CREATE TABLE notifications (
+        id TEXT NOT NULL, user_id TEXT NOT NULL, project_id TEXT NOT NULL, issue_id TEXT NOT NULL, kind TEXT NOT NULL,
+        actor TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER,
+        PRIMARY KEY (user_id, created_at, id)) WITHOUT ROWID`);
     },
   },
 ];

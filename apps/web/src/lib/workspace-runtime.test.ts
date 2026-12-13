@@ -12,7 +12,7 @@ vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
 
 import { toast } from "sonner";
 import { databaseName, openPersistence } from "@/store/persist";
-import type { WebSocketLike } from "@/sync/sync-client";
+import { BACKOFF_MAX_MS, type WebSocketLike } from "@/sync/sync-client";
 import { CACHE_KEY, me, meConfirmed, restoreSession, setMe, type Me } from "./session";
 import {
   announceDiscarded,
@@ -472,5 +472,54 @@ describe("a server on a newer protocol", () => {
       "Filigree was updated. Reload to continue.",
       expect.objectContaining({ duration: Infinity, dismissible: false, action: expect.objectContaining({ label: "Reload" }) }),
     );
+  });
+});
+
+describe("notifications", () => {
+  it("the first page is asked for each time sync goes live, and on no other occasion", async () => {
+    setMe(meOf("x"));
+    const requests: string[] = [];
+    const sockets: WebSocketLike[] = [];
+    const snapshot = { object: "w1", syncId: 3, entities: [], nextCursor: null };
+    const deps: RuntimeDeps = {
+      socketFactory: () => {
+        const ws: WebSocketLike = { onopen: null, onmessage: null, onclose: null, onerror: null, send: () => undefined, close: () => undefined };
+        sockets.push(ws);
+        return ws;
+      },
+      fetch: (input) => {
+        const path = String(input);
+        requests.push(path);
+        const body = path.endsWith("/notifications") ? { items: [], nextCursor: null, unread: 2 } : snapshot;
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+      },
+    };
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, deps);
+    await flush();
+    const live = async (ws: WebSocketLike) => {
+      ws.onopen?.(new Event("open"));
+      for (const m of [{ t: "visibility", projectIds: [] }, { t: "caught-up", syncId: 3 }]) {
+        ws.onmessage?.(new MessageEvent("message", { data: JSON.stringify(m) }));
+      }
+      await flush();
+    };
+    expect(requests).toEqual(["/api/w/w1/snapshot"]);
+    await live(sockets[0]!);
+    expect(runtime.client.status).toBe("live");
+    expect(requests).toEqual(["/api/w/w1/snapshot", "/api/w/w1/notifications"]);
+    expect(runtime.store.unreadCount).toBe(2);
+    expect(runtime.client.notificationsState).toBe("done");
+
+    // A dropped socket and a reconnect: asked for again once live.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      sockets[0]!.onclose?.(new CloseEvent("close", { code: 1006 }));
+      await vi.advanceTimersByTimeAsync(BACKOFF_MAX_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(sockets).toHaveLength(2);
+    await live(sockets[1]!);
+    expect(requests.filter((r) => r.endsWith("/notifications"))).toHaveLength(2);
   });
 });

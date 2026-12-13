@@ -9,7 +9,7 @@
 // `endLocalSession` and the cross-tab listener, which close the open workspace and delete every
 // local database so the next user of the browser finds none of them.
 import { workspaceObjectName, type RejectCode } from "@filigree/sync";
-import { when } from "mobx";
+import { reaction, when } from "mobx";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { deleteLocalDatabases, openPersistence, type Persistence } from "@/store/persist";
@@ -165,10 +165,22 @@ async function open(
   });
   // The user may come from the cache: no snapshot, socket, send or outbox resend until the server
   // confirms this same user. Another user, or a 401, closes this workspace before that can happen.
-  const cancelSync = when(
+  const cancelStart = when(
     () => meConfirmed() && currentUserId() === user.id,
     () => void client.start(),
   );
+  // The first page of notifications each time sync goes live (Task 2.4): at start, and after a reconnect,
+  // so a tab catches up on pushes its socket missed. Never on a navigation; new rows come in the push.
+  const stopNotifications = reaction(
+    () => client.status === "live",
+    (live) => {
+      if (live) void client.loadNotifications();
+    },
+  );
+  const cancelSync = () => {
+    cancelStart();
+    stopNotifications();
+  };
   return { runtime: { workspace, user, store, client }, persistence, cancelSync };
 }
 

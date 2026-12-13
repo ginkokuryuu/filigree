@@ -3,10 +3,8 @@ import type { Env } from "./env";
 
 export { WorkspaceObject } from "./workspace/object";
 
+// No queue() handler: notifications are written by the object that commits the edit (Task 2.4), and
+// the deployment declares no Queue.
 export default {
   fetch: app.fetch,
-  // Wrangler requires a queue() handler for the NOTIFY consumer binding; real handling comes later.
-  queue(batch: MessageBatch): void {
-    batch.ackAll();
-  },
 } satisfies ExportedHandler<Env>;

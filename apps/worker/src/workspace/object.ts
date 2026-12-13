@@ -1,6 +1,6 @@
 import { defaultProjectColor, isValidProjectKey, type Member, type Project, type Role } from "@filigree/domain";
 import { creatorStillInvites, revokeInvitesBy } from "../db/invites";
-import { describeZodError, transaction, type Actor, type RejectCode, type Transaction } from "@filigree/sync";
+import { describeZodError, transaction, type Actor, type NotificationPage, type RejectCode, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { IsolateStart, markRoute } from "../tail/trace";
@@ -8,6 +8,7 @@ import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
+import { listNotifications } from "./notify";
 import { WORKSPACE_MIGRATIONS } from "./schema";
 import { snapshotResponse } from "./snapshot";
 
@@ -150,8 +151,20 @@ export class WorkspaceObject extends DurableObject<Env> {
   /** The user's role in this workspace, or null when they are not a member (the invite route's permission check). */
   async memberRole(userId: string): Promise<Role | null> {
     markRoute(this.env, "rpc memberRole", isolateStart.next());
-    const row = this.ctx.storage.sql.exec<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", userId).toArray()[0];
-    return row?.role ?? null;
+    return this.roleOf(userId);
+  }
+
+  /**
+   * One page of the user's notifications (`GET /api/w/:id/notifications`): newest first, without the
+   * projects they can no longer see, with their unread count. `forbidden` for a non-member, `bad_cursor`
+   * for a cursor this object did not make.
+   */
+  async listNotifications(userId: string, cursor: string | null): Promise<NotificationPage | { error: "forbidden" | "bad_cursor" }> {
+    markRoute(this.env, "rpc listNotifications", isolateStart.next());
+    const role = this.roleOf(userId);
+    if (role === null) return { error: "forbidden" };
+    const page = listNotifications(this.ctx.storage.sql, userId, role, cursor);
+    return page === "bad_cursor" ? { error: "bad_cursor" } : page;
   }
 
   /**
@@ -252,6 +265,11 @@ export class WorkspaceObject extends DurableObject<Env> {
         (e: unknown) => console.error("filigree: revoking a demoted member's invites failed", e),
       ),
     );
+  }
+
+  private roleOf(userId: string): Role | null {
+    const row = this.ctx.storage.sql.exec<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", userId).toArray()[0];
+    return row?.role ?? null;
   }
 
   private requireInitialized(): void {

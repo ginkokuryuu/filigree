@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 import {
   ISSUE_UPDATE_ALL_FIELDS_BUDGET,
+  NOTIFICATION_ROW_BUDGET,
   OP_SCOPE,
   PROJECT_MEMBER_DELETE_BUDGET,
   PROJECT_MEMBER_INSERT_BUDGET,
@@ -10,6 +11,7 @@ import {
   TX_MAX_BYTES,
   describeZodError,
   isOutdatedHello,
+  notificationPage,
   op,
   parseClientMessage,
   parseServerMessage,
@@ -210,6 +212,7 @@ describe("objects and budgets", () => {
       "label.update",
       "member.remove",
       "member.setRole",
+      "notification.markRead",
       "project.create",
       "project.setMembers",
       "project.update",
@@ -221,12 +224,13 @@ describe("objects and budgets", () => {
       "label.update",
       "member.remove",
       "member.setRole",
+      "notification.markRead",
       "project.create",
       "project.setMembers",
       "project.update",
     ]);
   });
-  it("budgets are decision 0003's Task 2.1 column, plus Task 2.2's measured workspace ops", () => {
+  it("budgets are decision 0003's Task 2.1 column, plus Task 2.2's measured workspace ops and Task 2.4's markRead", () => {
     expect(ROWS_WRITTEN_BUDGET).toEqual({
       "issue.create": 9,
       "issue.update": 7,
@@ -241,8 +245,10 @@ describe("objects and budgets", () => {
       "project.create": 21,
       "project.update": 4,
       "project.setMembers": 1,
+      "notification.markRead": 2,
     });
     expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(11);
+    expect(NOTIFICATION_ROW_BUDGET).toBe(1);
     expect([PROJECT_MEMBER_INSERT_BUDGET, PROJECT_MEMBER_DELETE_BUDGET]).toEqual([3, 2]);
   });
 });
@@ -408,5 +414,68 @@ describe("Task 2.2 ops", () => {
       data: { color: "teal" },
     };
     expect(roundTrip(parseServerMessage, { t: "changes", changes: [c], more: false })).toEqual({ t: "changes", changes: [c], more: false });
+  });
+});
+
+describe("Task 2.4 notifications", () => {
+  const item = {
+    id: uuid(70),
+    projectId: "p1",
+    issueId: "i1",
+    kind: "assigned",
+    actor: { userId: "u1", via: null },
+    createdAt: 1_700_000_000_000,
+    readAt: null,
+  } as const;
+
+  it("notification.markRead is a workspace op on the socket", () => {
+    const m = { t: "tx", tx: tx({ projectId: null, ops: [{ kind: "notification.markRead", createdAt: 5, id: uuid(71) }] }) };
+    expect(roundTrip(parseClientMessage, m)).toEqual(m);
+    expect(OP_SCOPE["notification.markRead"]).toBe("workspace");
+    const scoped = tx({ projectId: "p1", ops: [{ kind: "notification.markRead", createdAt: 5, id: uuid(71) }] });
+    expect(() => roundTrip(parseClientMessage, { t: "tx", tx: scoped })).toThrow(ZodError);
+  });
+
+  it("markRead rejects bad keys", () => {
+    const bad: unknown[] = [
+      { kind: "notification.markRead", createdAt: -1, id: uuid(71) },
+      { kind: "notification.markRead", createdAt: 1.5, id: uuid(71) },
+      { kind: "notification.markRead", createdAt: 5, id: "n1" },
+      { kind: "notification.markRead", id: uuid(71) },
+      { kind: "notification.markRead", createdAt: 5, id: uuid(71), userId: "u2" },
+    ];
+    for (const o of bad) {
+      const t = tx({ projectId: null, ops: [o as Op] });
+      expect(() => roundTrip(parseClientMessage, { t: "tx", tx: t }), JSON.stringify(o)).toThrow(ZodError);
+    }
+  });
+
+  it("the notifications push round-trips with and without items and read keys", () => {
+    const messages: ServerMessage[] = [
+      { t: "notifications", unread: 0 },
+      { t: "notifications", unread: 3, items: [item, { ...item, id: uuid(72), kind: "mentioned", readAt: 9 }] },
+      { t: "notifications", unread: 2, read: [{ createdAt: 5, id: uuid(71) }] },
+    ];
+    for (const m of messages) expect(roundTrip(parseServerMessage, m)).toEqual(m);
+  });
+
+  it("a notification has one of four kinds and a count is never negative", () => {
+    expect(() => parseServerMessage(JSON.stringify({ t: "notifications", unread: -1 }))).toThrow(ZodError);
+    expect(() =>
+      parseServerMessage(JSON.stringify({ t: "notifications", unread: 1, items: [{ ...item, kind: "liked" }] })),
+    ).toThrow(ZodError);
+    for (const kind of ["assigned", "state_changed", "commented", "mentioned"]) {
+      expect(roundTrip(parseServerMessage, { t: "notifications", unread: 1, items: [{ ...item, kind }] })).toMatchObject({ t: "notifications" });
+    }
+  });
+
+  it("the list page parses", () => {
+    const page = { items: [item], nextCursor: "1700000000000:" + uuid(70), unread: 1 };
+    expect(notificationPage.parse(JSON.parse(JSON.stringify(page)))).toEqual(page);
+    expect(notificationPage.parse({ items: [], nextCursor: null, unread: 0 })).toEqual({ items: [], nextCursor: null, unread: 0 });
+  });
+
+  it("the protocol version is 4", () => {
+    expect(PROTOCOL_VERSION).toBe(4);
   });
 });
