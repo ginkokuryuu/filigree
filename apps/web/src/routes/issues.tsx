@@ -19,6 +19,7 @@ import { FilterMenu } from "@/components/issues/filter-menu";
 import { activeLabels } from "@/components/issues/pickers";
 import { StatusIcon } from "@/components/issues/status-icon";
 import { ColumnHeader, VirtualIssueList, type VirtualIssueListHandle } from "@/components/issues/virtual-issue-list";
+import { useShortcutLayer } from "@/components/shortcuts";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
 import {
@@ -210,6 +211,20 @@ const IssueListPage = observer(function IssueListPage({
   /** A legend click's jump, done once the list shows the filter it was made with. */
   const [jump, setJump] = useState<{ groupId: string; clauses: string } | null>(null);
   useEffect(() => registerSelection(selection), [selection]);
+  // `/` focuses the filter box (the keymap's list layer, shortcuts.ts); below 1024px it opens it first.
+  const header = useRef<HTMLDivElement>(null);
+  useShortcutLayer({
+    search: () => {
+      const box = header.current?.querySelector<HTMLInputElement>('input[type="search"]');
+      if (box) {
+        box.focus();
+        box.select();
+        return true;
+      }
+      if (header.current?.querySelector('button[aria-label="Filter issues"]') == null) return false;
+      setSearchOpen(true);
+    },
+  });
 
   const project = projectKey === undefined ? undefined : [...store.projects.values()].find((p) => p.key === projectKey);
   const unknownProject = projectKey !== undefined && project === undefined;
@@ -318,6 +333,7 @@ const IssueListPage = observer(function IssueListPage({
 
   return (
     <>
+      <div ref={header} className="contents">
       <PageHeader
         title={title}
         projectKey={project?.key}
@@ -326,6 +342,7 @@ const IssueListPage = observer(function IssueListPage({
         toolbar={toolbar}
         narrowToolbar={narrowToolbar}
       />
+      </div>
       {hasIssues && <LegendStrip entries={entries} filter={filter} onClick={onLegend} />}
       {hasIssues && !board && <ColumnHeader properties={display.properties} />}
       <div className="relative flex min-h-0 flex-1 flex-col">

@@ -1,13 +1,16 @@
 // The sidebar (UI layout spec §1): workspace switcher, primary nav, the project rows (colour swatch,
 // key, name) with "+" for admins and owners, and the footer with the user and the sync status. Inbox
 // shows the unread count (Task 2.4); My issues opens the list of the issues assigned to the user (Task
-// 2.5). Rows for screens that arrive later (Search, Views) are left out until their phases.
+// 2.5). Search opens the command palette and the footer's keyboard button the shortcut list (Task 2.7);
+// Views arrive with saved searches (Task 3.7).
 import { Link, useNavigate } from "@tanstack/react-router";
 import { can } from "@filigree/domain";
-import { Check, ChevronsUpDown, CircleUserRound, Inbox, LayoutList, LogOut, Plus, Settings, SquarePen } from "lucide-react";
+import { Check, ChevronsUpDown, CircleUserRound, Inbox, Keyboard, LayoutList, LogOut, Plus, Search, Settings, SquarePen } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useId, type ReactNode } from "react";
+import { useCommandPalette } from "@/components/command-palette";
 import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
+import { focusedIssue, keysOf } from "@/components/shortcuts";
 import { MemberAvatar } from "@/components/member-avatar";
 import {
   DropdownMenu,
@@ -37,6 +40,7 @@ function Kbd({ children }: { children: ReactNode }) {
 export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { workspace, store, user } = useWorkspace();
   const createIssue = useCreateIssue();
+  const palette = useCommandPalette();
   const projectDialog = useProjectDialog();
   const navigate = useNavigate();
   const role = store.members.get(user.id)?.role;
@@ -97,6 +101,18 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
 
       <nav aria-label="Workspace" className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-2 pb-4">
         <div className="flex flex-col">
+          <button
+            type="button"
+            className={row}
+            onClick={() => {
+              onNavigate?.();
+              palette.open({ issueId: focusedIssue() });
+            }}
+          >
+            <Search aria-hidden className="size-4 text-ink-2" />
+            Search
+            <Kbd>{keysOf("palette").join(" ")}</Kbd>
+          </button>
           <button
             type="button"
             className={row}
@@ -212,6 +228,18 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
           <span className="truncate text-sm leading-tight font-semibold">{displayName(self)}</span>
           <SyncStatus />
         </div>
+        <button
+          type="button"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+          className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-2 outline-none transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:outline-2 focus-visible:outline-sidebar-ring pointer-coarse:size-11"
+          onClick={() => {
+            onNavigate?.();
+            palette.openHelp();
+          }}
+        >
+          <Keyboard aria-hidden className="size-4" />
+        </button>
       </div>
     </div>
   );

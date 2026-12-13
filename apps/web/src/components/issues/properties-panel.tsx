@@ -41,7 +41,8 @@ export const PropertiesPanel = observer(function PropertiesPanel({ issue, grid =
   const value = (field: string, muted = false) => cn("truncate", muted && "text-ink-2", pending.has(field) && "unconfirmed");
 
   return (
-    <div className={grid ? "grid gap-1 sm:grid-cols-2 sm:gap-x-8" : "flex flex-col gap-1"}>
+    // `data-properties-for`: where S, P, A and L find this issue's pickers (pickers.tsx, `openPickerOn`).
+    <div data-properties-for={issue.id} className={grid ? "grid gap-1 sm:grid-cols-2 sm:gap-x-8" : "flex flex-col gap-1"}>
       <Property label="Status">
         <StatusPicker issues={[issue]} label={`Status: ${state?.name ?? "unknown"}`} disabled={!canEdit} className={PICKER}>
           <StatusIcon category={state?.category} />

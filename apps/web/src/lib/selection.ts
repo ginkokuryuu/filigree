@@ -11,14 +11,17 @@ export class Selection {
   /** Every issue the page's filter holds, in display order, collapsed groups included: what a selection may keep. */
   private present: readonly string[] = [];
   private focused: string | null = null;
+  /** Bumped by `moveFocus` (J/K): the list or board scrolls the focused issue into view and focuses its link. */
+  private reveals = 0;
   private anchor: string | null = null;
   private readonly chosen: ObservableMap<string, true> = observable.map(undefined, { deep: false });
   /** Per id, whether it is focused: one entry, so a focus move re-renders two rows. */
   private readonly focusMarks: ObservableMap<string, true> = observable.map(undefined, { deep: false });
 
   constructor() {
-    makeObservable<Selection, "focused" | "order" | "present">(this, {
+    makeObservable<Selection, "focused" | "order" | "present" | "reveals">(this, {
       focused: observableRef,
+      reveals: observable,
       order: observableRef,
       present: observableRef,
       size: computed,
@@ -34,6 +37,11 @@ export class Selection {
   /** The focused issue (J/K), or null. */
   get focusedId(): string | null {
     return this.focused;
+  }
+
+  /** Changes each time J or K moves the focus: what the list and board react to by revealing it. */
+  get revealRequest(): number {
+    return this.reveals;
   }
 
   /** The selected ids, in display order (an issue in a collapsed group included). */
@@ -81,6 +89,7 @@ export class Selection {
     const at = this.focused === null ? -1 : this.order.indexOf(this.focused);
     const next = at < 0 ? (delta > 0 ? 0 : this.order.length - 1) : Math.max(0, Math.min(this.order.length - 1, at + delta));
     this.focus(this.order[next] ?? null);
+    this.reveals++;
     return this.focused;
   }
 

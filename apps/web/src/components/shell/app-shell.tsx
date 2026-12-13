@@ -7,7 +7,11 @@ import { observer } from "mobx-react-lite";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { CommandPaletteProvider, useCommandPalette } from "@/components/command-palette";
 import { CreateIssueProvider, useCreateIssue } from "@/components/issues/create-issue-dialog";
+import { issueParam } from "@/components/issues/issue-row";
+import { canEditIssues, openPickerOn } from "@/components/issues/pickers";
+import { focusedIssue, useKeymap } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
 import { me, meConfirmed } from "@/lib/session";
@@ -17,40 +21,46 @@ import {
   endLocalSession,
   loadMe,
   useOpenWorkspace,
+  useWorkspace,
   WorkspaceRuntimeProvider,
   type RuntimeHandlers,
 } from "@/lib/workspace-runtime";
 import { ProjectDialogProvider } from "./project-dialog";
 import { Sidebar } from "./sidebar";
 
-/** True when a key press is typing into a field (so single-key shortcuts stay off). */
-function isTyping(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
-}
-
-/** `C` opens the create issue dialog. */
-function useShortcuts() {
+/**
+ * The keymap's part outside any page (`shortcuts.ts`, the one keydown listener): Mod+K, C and ?, Enter's
+ * navigation to the focused issue, and S/P/A/L: the field's picker on the focused issue, or the palette's
+ * page for that field when no picker for it is on screen (a hidden column, a row too narrow for its labels).
+ */
+function useShellKeymap() {
+  const { workspace, store, user } = useWorkspace();
   const createIssue = useCreateIssue();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
-      if (document.querySelector("[role=dialog], [role=menu]")) return;
-      if (e.key === "c" || e.key === "C") {
-        e.preventDefault();
-        createIssue.open();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [createIssue]);
+  const palette = useCommandPalette();
+  const navigate = useNavigate();
+  useKeymap({
+    openPalette: () => palette.open({ issueId: focusedIssue() }),
+    openHelp: palette.openHelp,
+    createIssue: () => createIssue.open(),
+    openIssue: (issueId) => {
+      const issue = store.issues.get(issueId);
+      if (issue !== undefined) void navigate({ to: "/w/$slug/issue/$key", params: { slug: workspace.slug, key: issueParam(issue) } });
+    },
+    pick: (field, issueId) => {
+      const result = openPickerOn(issueId, field);
+      if (result !== "missing") return result === "opened";
+      if (!canEditIssues(store, user.id) || !store.issues.has(issueId)) return false;
+      palette.open({ page: field, issueId });
+      return true;
+    },
+  });
 }
 
 function Shell({ workspaceName, children }: { workspaceName: string; children: ReactNode }) {
   const [drawer, setDrawer] = useState(false);
   // The sidebar is static from 768px up (Tailwind's `md`), a drawer below.
   const wide = useMediaQuery(WIDE);
-  useShortcuts();
+  useShellKeymap();
   // Exactly one Sidebar is mounted, so its landmarks, ids and sync status are never duplicated.
   return (
     <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
@@ -176,9 +186,11 @@ export const WorkspaceLayout = observer(function WorkspaceLayout() {
     <WorkspaceRuntimeProvider runtime={runtime}>
       <CreateIssueProvider>
         <ProjectDialogProvider>
-          <Shell workspaceName={runtime.workspace.name}>
-            <Outlet />
-          </Shell>
+          <CommandPaletteProvider>
+            <Shell workspaceName={runtime.workspace.name}>
+              <Outlet />
+            </Shell>
+          </CommandPaletteProvider>
         </ProjectDialogProvider>
       </CreateIssueProvider>
     </WorkspaceRuntimeProvider>

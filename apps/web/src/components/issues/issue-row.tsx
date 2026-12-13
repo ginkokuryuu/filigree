@@ -6,7 +6,7 @@
 import { Link } from "@tanstack/react-router";
 import { Tag } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import type { CSSProperties, MouseEvent } from "react";
+import type { CSSProperties, FocusEvent, MouseEvent } from "react";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Checkbox } from "@/components/ui/checkbox";
 import { PRIORITY_LABELS, type DisplayProperty } from "@/lib/display";
@@ -93,6 +93,11 @@ export const IssueRow = observer(function IssueRow({
   const selecting = selection.size > 0;
   const hasLabels = (store.labelIds.get(issue.id)?.size ?? 0) > 0;
 
+  // Keyboard focus on the row (Tab onto its link or a picker) is where J and K continue from (shortcuts.ts).
+  const onFocus = (e: FocusEvent) => {
+    if (e.target instanceof Element && e.target.matches(":focus-visible")) selection.focus(issue.id);
+  };
+
   const onCheck = (e: MouseEvent) => {
     e.preventDefault();
     if (e.shiftKey) selection.selectRange(issue.id);
@@ -101,6 +106,7 @@ export const IssueRow = observer(function IssueRow({
 
   return (
     <div
+      onFocus={onFocus}
       data-issue-id={issue.id}
       data-selected={selected || undefined}
       data-focused={focused || undefined}

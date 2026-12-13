@@ -16,7 +16,7 @@ import {
 import { BULK_TX_MAX_ISSUES, type Op } from "@filigree/sync";
 import { Check, Plus } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { MemberAvatar } from "@/components/member-avatar";
 import {
@@ -33,6 +33,7 @@ import { byOrder, legendOf, WORKFLOW, type StateEntry } from "@/lib/issue-groups
 import { swatchColor } from "@/lib/legend";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
+import type { PickerField } from "@/components/shortcuts";
 import { uuidv7 } from "@/sync/sync-client";
 import type { IssueView, WorkspaceStore } from "@/store/workspace-store";
 import { PriorityIcon } from "./priority-icon";
@@ -76,11 +77,56 @@ export function patchIssues(client: WorkspaceRuntime["client"], issues: readonly
   });
 }
 
-/** Whether the signed-in user may change issues (viewers may not; the server rejects them anyway). */
+/** Whether the user may change issues (viewers may not; the server rejects them anyway). */
+export function canEditIssues(store: WorkspaceStore, userId: string): boolean {
+  const role = store.members.get(userId)?.role;
+  return role !== undefined && can(role, "issue.write");
+}
+
+/** Whether the signed-in user may change issues. */
 export function useCanEdit(): boolean {
   const { store, user } = useWorkspace();
-  const role = store.members.get(user.id)?.role;
-  return role !== undefined && can(role, "issue.write");
+  return canEditIssues(store, user.id);
+}
+
+// --- opening a picker from the keymap (S, P, A, L) ---
+
+/** Each mounted picker's trigger, and the function that opens it. */
+const openers = new WeakMap<Element, () => void>();
+
+/** Registers the picker whose trigger the returned ref is on, so the keymap can open it. */
+function usePickerOpener(open: () => void) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const latest = useRef(open);
+  latest.current = open;
+  useEffect(() => {
+    const el = trigger.current;
+    if (el === null) return;
+    openers.set(el, () => latest.current());
+    return () => void openers.delete(el);
+  }, []);
+  return trigger;
+}
+
+/** Whether an element is laid out (a picker in a hidden column, or in the other layout's panel, is not). */
+const laidOut = (el: Element) => el.getClientRects().length > 0;
+
+/**
+ * Opens the `field` picker of an issue where it is on screen: in its list row, its board card or its
+ * properties panel (one holding the focus first). `missing` when no picker for the field is shown there (the
+ * column is hidden, or the page has none); `disabled` when the user may not change the issue.
+ */
+export function openPickerOn(issueId: string, field: PickerField): "opened" | "disabled" | "missing" {
+  const id = CSS.escape(issueId);
+  const scopes = [...document.querySelectorAll(`[data-issue-id="${id}"], [data-card-id="${id}"], [data-properties-for="${id}"]`)];
+  const focus = document.activeElement;
+  scopes.sort((a, b) => Number(b.contains(focus)) - Number(a.contains(focus)));
+  const triggers = scopes.flatMap((scope) => [...scope.querySelectorAll<HTMLButtonElement>(`[data-picker="${field}"]`)]).filter(laidOut);
+  if (triggers.length === 0) return "missing";
+  const trigger = triggers.find((t) => !t.disabled && openers.has(t));
+  if (trigger === undefined) return "disabled";
+  openers.get(trigger)!();
+  return "opened";
 }
 
 // --- shared pieces ---
@@ -137,6 +183,7 @@ interface PickerProps {
 export const StatusPicker = observer(function StatusPicker({ issues, children, label, className, align = "start", disabled }: PickerProps) {
   const { store, client } = useWorkspace();
   const [open, setOpen] = useState(false);
+  const trigger = usePickerOpener(() => setOpen(true));
   const entries = open ? stateEntries(store, issues) : [];
   const entryOf = (issue: IssueView) => entries.find((e) => e.states.some((s) => s.id === issue.stateId))?.id;
   const value = open ? (shared(issues, entryOf) ?? MIXED) : MIXED;
@@ -150,7 +197,7 @@ export const StatusPicker = observer(function StatusPicker({ issues, children, l
   };
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+      <DropdownMenuTrigger ref={trigger} data-picker="status" aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
         {children}
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-52" align={align} onClick={(e) => e.stopPropagation()}>
@@ -173,9 +220,11 @@ export const StatusPicker = observer(function StatusPicker({ issues, children, l
 export const PriorityPicker = observer(function PriorityPicker({ issues, children, label, className, align = "start", disabled }: PickerProps) {
   const { client } = useWorkspace();
   const current = shared(issues, (i) => i.priority);
+  const [open, setOpen] = useState(false);
+  const trigger = usePickerOpener(() => setOpen(true));
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger ref={trigger} data-picker="priority" aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
         {children}
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-44" align={align} onClick={(e) => e.stopPropagation()}>
@@ -201,11 +250,12 @@ export const PriorityPicker = observer(function PriorityPicker({ issues, childre
 export const AssigneePicker = observer(function AssigneePicker({ issues, children, label, className, align = "end", disabled }: PickerProps) {
   const { store, client } = useWorkspace();
   const [open, setOpen] = useState(false);
+  const trigger = usePickerOpener(() => setOpen(true));
   const members = open ? assignableMembers(store, issues) : [];
   const current = shared(issues, (i) => i.assigneeId);
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+      <DropdownMenuTrigger ref={trigger} data-picker="assignee" aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
         {children}
       </DropdownMenuTrigger>
       <DropdownMenuContent className="max-h-80 w-60" align={align} onClick={(e) => e.stopPropagation()}>
@@ -268,6 +318,12 @@ export const LabelPicker = observer(function LabelPicker({ issues, children, lab
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
+  const onOpenChange = (o: boolean) => {
+    setOpen(o);
+    setQuery("");
+    setActive(0);
+  };
+  const trigger = usePickerOpener(() => onOpenChange(true));
   const labels = open ? activeLabels(store) : [];
   const key = labelNameKey(query);
   const matches = key === "" ? labels : labels.filter((l) => labelNameKey(l.name).includes(key));
@@ -304,15 +360,8 @@ export const LabelPicker = observer(function LabelPicker({ issues, children, lab
   };
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(o) => {
-        setOpen(o);
-        setQuery("");
-        setActive(0);
-      }}
-    >
-      <PopoverTrigger aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger ref={trigger} data-picker="labels" aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
         {children}
       </PopoverTrigger>
       <PopoverContent align={align} className="w-64 gap-0 p-1" onClick={(e) => e.stopPropagation()}>

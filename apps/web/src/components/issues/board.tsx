@@ -25,9 +25,11 @@ import { compareManual, moveIndex, planDrop, type CardMove, type WorkflowState }
 import type { Op } from "@filigree/sync";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Plus } from "lucide-react";
+import { reaction } from "mobx";
 import { observer } from "mobx-react-lite";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { overlayOpen, useShortcutLayer } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import type { IssueDisplay, IssueGroup } from "@/lib/display";
 import type { Selection } from "@/lib/selection";
@@ -125,6 +127,31 @@ const Column = observer(function Column({
     getItemKey: (i) => ids[i]!,
     overscan: OVERSCAN,
   });
+  // J/K (shortcuts.ts) moved the focus to a card of this column: scroll it in and focus its link, which
+  // also brings the column into view on a board scrolled sideways.
+  const idsRef = useRef(ids);
+  idsRef.current = ids;
+  useEffect(
+    () =>
+      reaction(
+        () => selection.revealRequest,
+        () => {
+          const id = selection.focusedId;
+          const index = id === null ? -1 : idsRef.current.indexOf(id);
+          if (id === null || index < 0) return;
+          virtualizer.scrollToIndex(index, { align: "auto" });
+          const focus = (tries: number) => {
+            const link = scroller.current?.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"] a[href]`);
+            // Never from under an overlay opened meanwhile (Mod+K straight after J).
+            if (overlayOpen()) return;
+            if (link) link.focus();
+            else if (tries > 0) requestAnimationFrame(() => focus(tries - 1));
+          };
+          requestAnimationFrame(() => focus(5));
+        },
+      ),
+    [selection, virtualizer],
+  );
   const headingId = `board-col-${group.groupId.replace(/[^a-z0-9]+/gi, "-")}`;
   // The drop line: before the card at `index` among the others (the dragged one left out), or after the last.
   const others = draggingId === null ? ids : ids.filter((id) => id !== draggingId);
@@ -289,6 +316,27 @@ export const Board = observer(function Board({
     const name = { top: "to the top", up: "up", down: "down", bottom: "to the bottom" }[where];
     setAnnouncement(`Moved ${issue.key ?? "the issue"} ${name}`);
   };
+
+  /**
+   * The keymap's board layer (shortcuts.ts): Alt+↑/↓ and Alt+Home/End move the card whose link has focus, or
+   * the J/K-focused card, in manual order. The keymap ignores them while a menu is open (the card's own Move
+   * menu included). The card keeps its DOM node (keyed by id) and so its focus at its new place.
+   */
+  const moveByKey = (where: CardMove) => {
+    if (!manual || !canEdit) return false;
+    const active = document.activeElement;
+    const card = active instanceof Element ? active.closest<HTMLElement>("[data-card-id]") : null;
+    const id = card?.dataset.cardId ?? selection.focusedId;
+    if (id == null || !columnOf.has(id)) return false;
+    move(id, where);
+    requestAnimationFrame(() => document.querySelector(`[data-card-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" }));
+  };
+  useShortcutLayer({
+    moveTop: () => moveByKey("top"),
+    moveUp: () => moveByKey("up"),
+    moveDown: () => moveByKey("down"),
+    moveBottom: () => moveByKey("bottom"),
+  });
 
   /** Moves `issue` to `drop`: a state change across columns, a placement in manual order. */
   const moveCard = (issue: IssueView, drop: DropTarget) => {

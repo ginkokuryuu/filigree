@@ -1,7 +1,7 @@
 // `/w/:slug/inbox`: the signed-in user's notifications (UI layout spec §7, Task 2.4), newest first, in
 // 40px rows: actor avatar, issue key and title, what happened, age. Unread rows are bold. From 1024px
 // opening one shows its issue in a pane on the right (`?n=<id>`); below, it opens the issue page. J and
-// K move the focus, E marks the focused one read (scoped here until Task 2.7's shortcut layer). Rendered
+// K move the focus, E marks the focused one read (the keymap's Inbox layer, shortcuts.ts). Rendered
 // from memory: the first page arrived when sync went live and new rows arrive in the socket's push, so
 // opening the Inbox makes no request; only scrolling to the end asks for an older page.
 import type { Notification, NotificationKind } from "@filigree/sync";
@@ -12,6 +12,7 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { issueKeyLabel, issueParam } from "@/components/issues/issue-row";
 import { MemberAvatar } from "@/components/member-avatar";
+import { useShortcutLayer } from "@/components/shortcuts";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/lib/use-media-query";
@@ -73,15 +74,6 @@ function markRead(client: WorkspaceRuntime["client"], n: Notification): void {
   } catch (e) {
     toast.error(`Couldn't mark it read: ${e instanceof Error ? e.message : String(e)}`);
   }
-}
-
-/** Whether a key press belongs to something else: a field, an open menu or dialog, or a modified key. */
-function ignoredKey(e: KeyboardEvent): boolean {
-  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return true;
-  const target = e.target instanceof HTMLElement ? e.target : null;
-  if (target === null) return false;
-  if (target.isContentEditable || target.closest("input, textarea, select, [role=dialog], [role=menu], [role=listbox]")) return true;
-  return false;
 }
 
 const InboxRow = observer(function InboxRow({ n, selected, split }: { n: Notification; selected: boolean; split: boolean }) {
@@ -179,28 +171,30 @@ export const InboxPage = observer(function InboxPage() {
   const items = inboxItems(store);
   const selected = selectedId === undefined ? undefined : items.find((n) => n.id === selectedId);
 
-  // J and K move the focus along the rows, E marks the focused row read. Only while the Inbox is open.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const key = e.key.toLowerCase();
-      if ((key !== "j" && key !== "k" && key !== "e") || ignoredKey(e) || list.current === null) return;
-      const rows = [...list.current.querySelectorAll<HTMLElement>("[data-notification-id]")];
-      const at = rows.findIndex((r) => r === document.activeElement);
-      if (key === "e") {
-        const id = at < 0 ? undefined : rows[at]!.dataset.notificationId;
-        const n = id === undefined ? undefined : store.notifications.get(id);
-        if (n === undefined) return;
-        e.preventDefault();
-        markRead(client, n);
-        return;
-      }
-      e.preventDefault();
-      const next = at < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, at + (key === "j" ? 1 : -1)));
-      rows[next]?.focus();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [store, client]);
+  // The keymap's Inbox layer (shortcuts.ts): J and K move the focus along the rows (Enter opens the focused
+  // one, as a link), E marks the focused row read, Esc closes the issue pane. Only while the Inbox is open.
+  const rows = () => (list.current === null ? [] : [...list.current.querySelectorAll<HTMLElement>("[data-notification-id]")]);
+  const move = (delta: 1 | -1) => {
+    const all = rows();
+    if (all.length === 0) return false;
+    const at = all.findIndex((r) => r === document.activeElement);
+    all[at < 0 ? 0 : Math.min(all.length - 1, Math.max(0, at + delta))]?.focus();
+    return true;
+  };
+  useShortcutLayer({
+    next: () => move(1),
+    previous: () => move(-1),
+    markRead: () => {
+      const id = rows().find((r) => r === document.activeElement)?.dataset.notificationId;
+      const n = id === undefined ? undefined : store.notifications.get(id);
+      if (n === undefined) return false;
+      markRead(client, n);
+    },
+    back: () => {
+      if (selectedId === undefined) return false;
+      void navigate({ to: "/w/$slug/inbox", params: { slug: workspace.slug }, search: {} });
+    },
+  });
 
   // Below 1024px a selection from the URL opens the issue page instead of a pane.
   useEffect(() => {

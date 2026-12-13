@@ -61,4 +61,15 @@ describe("Selection and collapsed groups (review minor 7)", () => {
     s.setOrder(["a", "c"], ["a", "c"]);
     expect(s.ids).toEqual(["c"]);
   });
+
+  it("J and K ask the list to reveal the focus; a focus from Tab or a click does not", () => {
+    const s = new Selection();
+    s.setOrder(["a", "b"]);
+    const before = s.revealRequest;
+    s.focus("b");
+    expect(s.revealRequest).toBe(before);
+    s.moveFocus(-1);
+    expect(s.revealRequest).toBe(before + 1);
+    expect(s.focusedId).toBe("a");
+  });
 });

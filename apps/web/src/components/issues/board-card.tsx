@@ -2,13 +2,14 @@
 // priority and label chips. Hidden properties follow the Display menu. The card is a link to the issue
 // (the link's box covers it); its pickers sit above that. On the field ground with a hairline and no
 // shadow (DESIGN.md, the Overlays-Only Rule); the drag overlay is the one card that floats. In manual order
-// the card has a Move menu (to top, up, down, to bottom) and Alt+↑/↓ (Alt+Home, Alt+End) move it while its
-// link has focus: the keyboard and single-pointer alternative to dragging (WCAG 2.1.1, 2.5.7).
+// the card has a Move menu (to top, up, down, to bottom), and Alt+↑/↓ (Alt+Home, Alt+End) move it while its
+// link has focus (the keymap's, shortcuts.ts): the keyboard and single-pointer alternative to dragging
+// (WCAG 2.1.1, 2.5.7).
 import { Link } from "@tanstack/react-router";
 import type { CardMove } from "@filigree/domain";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, Ellipsis } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import type { KeyboardEvent } from "react";
+import type { FocusEvent } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -60,24 +61,16 @@ export const BoardCard = observer(function BoardCard({
   const up = canMove?.up ?? false;
   const down = canMove?.down ?? false;
 
-  /** Alt+↑/↓ (and Alt+Home/End) on the card's link: the same moves as the menu. Focus stays on the link. */
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (!movable || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const move: CardMove | null =
-      e.key === "ArrowUp" ? "up" : e.key === "ArrowDown" ? "down" : e.key === "Home" ? "top" : e.key === "End" ? "bottom" : null;
-    if (move === null) return;
-    e.preventDefault();
-    if ((move === "up" || move === "top") && !up) return;
-    if ((move === "down" || move === "bottom") && !down) return;
-    onMove(move);
-    // The card keeps its DOM node (keyed by id) at its new place: keep it in view.
-    const card = e.currentTarget;
-    requestAnimationFrame(() => card.scrollIntoView({ block: "nearest" }));
+  // Alt+↑/↓ (Alt+Home/End) are the keymap's (shortcuts.ts, the board's layer in board.tsx), so they are
+  // ignored while this card's Move menu, or any other menu, is open.
+  // Keyboard focus on the card (Tab) is where J and K continue from.
+  const onFocus = (e: FocusEvent) => {
+    if (selection !== undefined && !overlay && e.target instanceof Element && e.target.matches(":focus-visible")) selection.focus(issue.id);
   };
 
   return (
     <article
-      onKeyDown={onKeyDown}
+      onFocus={onFocus}
       data-card-id={issue.id}
       data-selected={selected || undefined}
       data-focused={focused || undefined}

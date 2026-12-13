@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-13T18:05:41.430Z",
+  "generatedAt": "2026-12-13T19:00:06.912Z",
   "title": "Design System: Filigree",
   "extensions": {
     "colorMeta": {
@@ -601,6 +601,22 @@
       "description": "A file under the description: 40px on the field ground with a hairline; the name as a download link, the size in tabular numerals, the uploader and a remove button. An image or video shows above the row on the group band; an upload in flight is its own row with the indeterminate bar, never a spinner.",
       "html": "<div class=\"ds-file\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"var(--ink-2)\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"/><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"/></svg><a href=\"#\">webkit-trace.pdf</a><span class=\"ds-file-meta\">1.2 MB</span><span class=\"ds-file-meta\">Ana Ruiz</span></div>",
       "css": ".ds-file{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:flex;align-items:center;gap:12px;width:520px;height:40px;padding:0 12px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font-size:14px}.ds-file a{color:inherit;text-decoration:none}.ds-file a:hover{text-decoration:underline;text-underline-offset:2px}.ds-file-meta{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "Command Palette",
+      "kind": "custom",
+      "refersTo": "palette",
+      "description": "Mod+K: one 48px field over caps-headed groups (Issues, the focused issue's actions, Actions, Navigation) of 40px rows. A floating overlay on the popover ground with the hairline ring and the overlay shadow; no entrance, within one frame. The active row takes the accent tint, never water; hints and keys turn ink on it.",
+      "html": "<div class=\"ds-pal\" role=\"dialog\" aria-label=\"Command palette\"><div class=\"ds-pal-in\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"var(--ink-2)\" stroke-width=\"1.5\" stroke-linecap=\"round\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-3.5-3.5\"/></svg><span>exp</span></div><div class=\"ds-pal-list\"><div class=\"ds-pal-group\">Issues</div><div class=\"ds-pal-row ds-pal-active\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--status-unstarted)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/></svg><span class=\"ds-pal-key\">WEB-4</span>Exported CSV drops the labels column</div><div class=\"ds-pal-row\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--status-unstarted)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/></svg><span class=\"ds-pal-key\">WEB-3</span>Export issues as Markdown</div><div class=\"ds-pal-group\">Actions</div><div class=\"ds-pal-row\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"var(--ink-2)\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7\"/><path d=\"M18.4 2.6a2.1 2.1 0 1 1 3 3L12 15l-4 1 1-4Z\"/></svg>New issue<kbd class=\"ds-pal-hint\">C</kbd></div></div></div>",
+      "css": ".ds-pal{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;width:640px;max-width:100%;border-radius:3px;background:var(--popover);color:var(--ink);box-shadow:var(--overlay-shadow),0 0 0 1px var(--rule);overflow:hidden}.ds-pal-in{display:flex;align-items:center;gap:10px;height:48px;padding:0 16px;border-bottom:1px solid var(--rule);font-size:16px}.ds-pal-list{padding:4px}.ds-pal-group{display:flex;align-items:flex-end;height:28px;padding:0 12px 4px;font-size:10.5px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:var(--ink-2)}.ds-pal-row{display:flex;align-items:center;gap:12px;height:40px;padding:0 12px;border-radius:2px;font-size:14px}.ds-pal-active{background:var(--accent)}.ds-pal-key{width:64px;font-size:12px;font-weight:600;letter-spacing:0.03em;font-variant-numeric:tabular-nums;color:var(--ink-2)}.ds-pal-active .ds-pal-key,.ds-pal-active .ds-pal-hint{color:var(--ink)}.ds-pal-hint{margin-left:auto;font-family:inherit;font-size:12px;color:var(--ink-2)}"
+    },
+    {
+      "name": "Key Cap",
+      "kind": "chip",
+      "refersTo": "key-cap",
+      "description": "One key in the shortcut list: 20px, field ground, hairline, 3px radius, 12px 600 ink-2 tabular numerals; a chord is caps 4px apart. Hints in menus, the sidebar and the palette stay plain ink-2 text.",
+      "html": "<span class=\"ds-keys\"><kbd class=\"ds-cap\">Ctrl</kbd><kbd class=\"ds-cap\">K</kbd></span> <span class=\"ds-keys\"><kbd class=\"ds-cap\">Alt</kbd><kbd class=\"ds-cap\">↑</kbd></span> <span class=\"ds-keys\"><kbd class=\"ds-cap\">?</kbd></span>",
+      "css": ".ds-keys{display:inline-flex;gap:4px;margin-right:12px}.ds-cap{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink-2);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}"
     }
   ],
   "narrative": {

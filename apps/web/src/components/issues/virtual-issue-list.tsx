@@ -4,9 +4,11 @@
 // row reads its own issue from the store.
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
 import { ChevronDown, Plus } from "lucide-react";
+import { reaction } from "mobx";
 import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
 import { MemberAvatar } from "@/components/member-avatar";
+import { overlayOpen } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import type { IssueDisplay, IssueGroup } from "@/lib/display";
 import { swatchColor } from "@/lib/legend";
@@ -168,8 +170,36 @@ export const VirtualIssueList = observer(function VirtualIssueList({
     },
     overscan: OVERSCAN,
     rangeExtractor,
+    // A row scrolled to the top stops under the sticky group band, not behind it.
+    scrollPaddingStart: headers ? (coarse ? TOUCH_PX : GROUP_PX) : 0,
   });
   useEffect(() => virtualizer.measure(), [coarse, virtualizer]);
+
+  // J/K (shortcuts.ts) moved the focus: scroll its row in (it may not be rendered yet) and focus its link, so
+  // Enter opens it and assistive tech reads it.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  useEffect(
+    () =>
+      reaction(
+        () => selection.revealRequest,
+        () => {
+          const id = selection.focusedId;
+          const index = id === null ? -1 : itemsRef.current.findIndex((item) => item.kind === "row" && item.id === id);
+          if (id === null || index < 0) return;
+          virtualizer.scrollToIndex(index, { align: "auto" });
+          const focus = (tries: number) => {
+            const link = scroller.current?.querySelector<HTMLElement>(`[data-issue-id="${CSS.escape(id)}"] a[href]`);
+            // Never from under an overlay opened meanwhile (Mod+K straight after J).
+            if (overlayOpen()) return;
+            if (link) link.focus({ preventScroll: true });
+            else if (tries > 0) requestAnimationFrame(() => focus(tries - 1));
+          };
+          requestAnimationFrame(() => focus(5));
+        },
+      ),
+    [selection, virtualizer],
+  );
 
   const toggle = (groupId: string) =>
     setCollapsed((c) => {

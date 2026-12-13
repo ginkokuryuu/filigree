@@ -224,6 +224,36 @@ components:
     typography: "{typography.body}"
     rounded: "{rounded.box}"
     padding: "8px 8px 8px 12px"
+  palette:
+    backgroundColor: "{colors.field}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.box}"
+    width: "{spacing.palette}"
+  palette-input:
+    textColor: "{colors.ink}"
+    typography: "{typography.body-long}"
+    height: "48px"
+    padding: "0 16px"
+  palette-group:
+    textColor: "{colors.ink-2}"
+    typography: "{typography.caps}"
+    height: "{spacing.column-header}"
+    padding: "0 12px 4px"
+  palette-row:
+    textColor: "{colors.ink}"
+    typography: "{typography.body}"
+    rounded: "{rounded.mark}"
+    height: "{spacing.row}"
+    padding: "0 12px"
+  palette-row-active:
+    backgroundColor: "rgb(30 30 28 / 0.07)"
+  key-cap:
+    backgroundColor: "{colors.field}"
+    textColor: "{colors.ink-2}"
+    typography: "{typography.key}"
+    rounded: "{rounded.box}"
+    height: "20px"
+    padding: "0 4px"
 ---
 
 # Design System: Filigree
@@ -345,7 +375,7 @@ The board: one 320px column per workflow state, in workflow order, 16px apart in
 
 The issue page centres a 768px text column (plus 16px gutters inside it) in the space left of the 288px properties panel; below 1024px the properties stack and the page keeps the 16px gutter.
 
-Reserved for a later task, token already set: the command palette 640px wide. Everything else about it is open for Task 2.7.
+The command palette is 640px wide (less the 16px gutters on a phone), horizontally centred, 12% of the viewport from the top (16px below 640px), and at most 76% of the viewport tall; its list scrolls inside it.
 
 Breakpoints: 640px (key column appears; legend strip shows names), 768px (sidebar replaces drawer; dates and column header appear; toasts move bottom-right), 1024px (properties panel beside the text column; label chips in rows; the page header's tools beside the title).
 
@@ -389,7 +419,7 @@ Semibold, compact, no lift.
 - **Key chip** (page header): 11px 700 +0.08em ink-2 in a hairline box.
 
 ### Navigation (the legend panel)
-Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16px ink-2 line icons; a caps "Projects" heading; project rows as legend entries: 10px swatch, 36px key column, name. The active row takes the sidebar tint and semibold text, and its key turns ink. Kbd hints in ink-2 tabular numerals. On hover, the key and the kbd hint turn ink (ink-2 on the hover tint would fall under 4.5:1). A 52px footer with the avatar and the sync status (a 7px dot: wood Live, ochre waiting, ink-3 pulsing while syncing; "Offline" in semibold ink).
+Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16px ink-2 line icons; a caps "Projects" heading; project rows as legend entries: 10px swatch, 36px key column, name. The active row takes the sidebar tint and semibold text, and its key turns ink. Kbd hints in ink-2 tabular numerals. On hover, the key and the kbd hint turn ink (ink-2 on the hover tint would fall under 4.5:1). A 52px footer with the avatar and the sync status (a 7px dot: wood Live, ochre waiting, ink-3 pulsing while syncing; "Offline" in semibold ink), and at its end a 32px ink-2 keyboard button (44px on touch) that opens the shortcut list. The first nav row is Search (Ctrl K), which opens the command palette.
 
 ### List rows and interaction states
 - **Row:** 40px (44px on touch), hairline below, whole row is a link.
@@ -413,7 +443,7 @@ Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16
 ### Drag (board)
 The source drops to 0.4 opacity; the overlay is the card on the field ground with an ink-3 edge and the overlay shadow, not rotated, with no drop animation; the drop indicator is a 2px water line between the cards (`--drag-source`, `--drop`, `--overlay-shadow`). The whole column takes a drop, its empty space included (at its end). Within a column, cards move only in manual order (offered on the board only); outside it, a drag over its own column shows one ink-2 line under the header, "Order by Manual (Display) to place cards by hand", instead of a drop line. Across columns, a drop changes the state.
 
-**Moving without dragging** (manual order): each card has a Move menu behind a 20px ellipsis button before the avatar (shown on hover or focus, always on coarse pointers): Move to top, Move up, Move down, Move to bottom, with their keys (Alt Home, Alt ↑, Alt ↓, Alt End) as menu shortcuts; moves that change nothing are disabled. The same keys work while the card's link has focus, which stays on the card; a polite live region says what moved.
+**Moving without dragging** (manual order): each card has a Move menu behind a 20px ellipsis button before the avatar (shown on hover or focus, always on coarse pointers): Move to top, Move up, Move down, Move to bottom, with their keys (Alt Home, Alt ↑, Alt ↓, Alt End) as menu shortcuts; moves that change nothing are disabled. The same keys work while the card's link has focus (or the card has the J/K focus), which stays on the card, and do nothing while any menu is open, its own Move menu included; a polite live region says what moved.
 
 ### Bulk bar
 With a selection, a toolbar floats 16px above the bottom of the list, centred (`bulk-bar`, a floating overlay: popover ground, hairline, overlay shadow): the count in 600 tabular numerals, a hairline divider, Status, Priority, Assignee and Labels as 32px outline pickers (44px on touch), and Clear. It wraps on a phone. It never offers delete.
@@ -441,7 +471,13 @@ With a selection, a toolbar floats 16px above the bottom of the list, centred (`
 - **Dialog:** popover ground, hairline ring, overlay shadow, 3px radius, scrim behind with no blur. Its heading is in sentence case in the Title style (700, 19px/24px, ink) ("New issue", "New project", "Remove member"), with any helper sentence under it in ink-2; never small caps.
 - **Menus and popovers:** popover ground, hairline ring; status icons keep their legend colour when focused; items 44px on coarse pointers; caps menu labels.
 - **Toasts:** popover ground, hairline, 3px radius, overlay shadow, 14px. Icons carry the meaning: error urgent, warning ochre, success wood, info ink-2; text stays ink. The rejected-change toast is the error toast. Bottom-right from 768px, bottom-centre on phones. Copy and duration are open for the task that ships rejection. Loading toasts are not used for pending changes (those show the `unconfirmed` underline); the toaster's `loading` icon override exists only so Sonner never falls back to its own spinner.
-- **Command palette:** 640px wide; opens with no entrance animation, within one frame. Rows, input and grouping are open for Task 2.7.
+- **Command palette** (`palette`, Ctrl K or ⌘ K, the sidebar's Search row): a floating overlay (popover ground, hairline ring, overlay shadow, 3px radius) over the plain scrim, 640px wide. It opens with no entrance animation, within one frame, scrim included, and closes the same way; reduced motion changes nothing because nothing moves.
+  - **Input** (`palette-input`): 48px tall (56px on coarse pointers), 16px ink text with an ink-2 placeholder at every width, a 16px ink-2 search symbol before it, and a hairline under it. No box of its own: the palette is the field. On a field's page the symbol becomes a 28px back button (44px on touch) and the issue's key chip (the page-header key chip) sits before the field, whose placeholder names the change ("Change status…").
+  - **Groups** (`palette-group`): Issues, the focused issue's key (its field actions), Actions, Navigation, in that order, each under a caps heading on a 28px line (the column-header height), 4px apart. A group with no match is left out; with no match at all, one ink-2 sentence in a 40px row.
+  - **Rows** (`palette-row`): 40px (the list row; 44px on coarse pointers), 12px inset and gap, 14px ink, a 2px radius. Each leads with a 16px symbol: the state's legend symbol and the key in `key-ref` ink-2 in the 64px key column for an issue; the priority's shape, the assignee's 20px avatar, the label's 8px swatch, the project's 10px swatch and 36px key on the field pages and in Navigation; an ink-2 line icon for an action. A shortcut hint (ink-2, tabular) or the current value's check sits at the end. The active row (arrow keys, pointer) takes the accent tint, as the pickers' active rows do, never water; its hint and key turn ink.
+  - **Footer:** a 32px hairline-ruled line of ink-2 hints (the keys in 600 ink) from 640px and on fine pointers only.
+- **Shortcut list** (`?`, the palette's Keyboard shortcuts, the keyboard button in the sidebar footer): a dialog headed "Keyboard shortcuts" in the Title style with one ink-2 sentence under it; the keymap's areas as caps sections, two columns from 640px, each binding a 32px row (44px on touch) with a hairline between rows: what it does in 14px ink, then its keys as key caps.
+- **Key cap** (`key-cap`): one key: 20px tall, at least 20px wide, field ground, hairline, 3px radius, 12px 600 ink-2 tabular (the Key style); a chord is caps 4px apart (Ctrl K, Alt ↑). Inline hints in menus, the sidebar and the palette stay plain ink-2 text.
 
 ### Motion
 State changes only: 160ms by default, ease-out `cubic-bezier(0.22, 1, 0.36, 1)`. Dialogs fade over 150ms with a 0.98 zoom; the drawer slides over 200ms; the legend-strip jump scrolls instantly. No load choreography. Under `prefers-reduced-motion: reduce` every transition and animation is instant and the sync dot stops pulsing.

@@ -4,8 +4,9 @@
 // optimistic, and a rejected one reverts with a toast (from the sync client's onReject).
 import type { Issue, IssuePatch } from "@filigree/domain";
 import { workspaceObjectName } from "@filigree/sync";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useParams, useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
+import { useEffect } from "react";
 import { toast } from "sonner";
 import { AttachmentDropZone, IssueAttachments } from "@/components/issues/attachments";
 import { IssueActivity } from "@/components/issues/issue-activity";
@@ -13,6 +14,7 @@ import { IssueDescription } from "@/components/issues/issue-description";
 import { IssueHeader, IssueTitle } from "@/components/issues/issue-header";
 import { useCanEdit } from "@/components/issues/pickers";
 import { PropertiesPanel } from "@/components/issues/properties-panel";
+import { registerFocusedIssue, useShortcutLayer } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
@@ -76,10 +78,28 @@ export const IssuePage = observer(function IssuePage() {
  * flight) belongs to one issue and must never carry over to the next one shown.
  */
 export const IssueDetail = observer(function IssueDetail({ issue, pane = false }: { issue: IssueView; pane?: boolean }) {
-  const { store, client } = useWorkspace();
+  const { workspace, store, client } = useWorkspace();
   const canEdit = useCanEdit();
+  const router = useRouter();
   const pending = store.pendingFieldsOf(issue.id);
   const save = (patch: Partial<Pick<Issue, "title" | "description">>) => update(client, issue, patch);
+  // S, P, A and L change this issue (shortcuts.ts); keyed by issue, so this registers once per issue shown.
+  useEffect(() => registerFocusedIssue(issue.id), [issue.id]);
+  // Esc goes back where the page was opened from, or to the issue's project when it was opened directly.
+  // In the Inbox's pane, Esc is the Inbox's (it closes the pane).
+  useShortcutLayer(
+    pane
+      ? {}
+      : {
+          back: () => {
+            if (router.history.canGoBack()) router.history.back();
+            else {
+              const project = store.projects.get(issue.projectId);
+              void router.navigate({ to: "/w/$slug/issues", params: { slug: workspace.slug }, search: project ? { project: project.key } : {} });
+            }
+          },
+        },
+  );
 
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", pane && "@container")}>
