@@ -1,6 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-// apps/worker has its own vitest.config.ts (workers pool). Later tasks add apps/web.
+// apps/worker has its own vitest.config.ts (workers pool).
 export default defineConfig({
   test: {
     passWithNoTests: true,
@@ -21,6 +21,16 @@ export default defineConfig({
       },
       {
         test: { name: "query", root: "packages/query", passWithNoTests: true },
+      },
+      {
+        // Unit tests only: the Playwright specs in apps/web/e2e run through `pnpm e2e`.
+        test: {
+          name: "web",
+          root: "apps/web",
+          environment: "jsdom",
+          include: ["src/**/*.test.{ts,tsx}"],
+          passWithNoTests: true,
+        },
       },
     ],
   },
