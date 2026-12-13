@@ -32,10 +32,10 @@ export const SignInPage = observer(function SignInPage() {
   if (meConfirmed() && typeof state === "object" && state !== null) return <Navigate to="/" />;
 
   return (
-    <div className="grid min-h-dvh place-items-center bg-background p-4">
-      <main className="flex w-full max-w-sm flex-col overflow-hidden rounded-md border border-t-0 bg-card text-card-foreground">
-        <div aria-hidden className="neat-line" />
-        <div className="flex flex-col gap-6 p-8">
+    <div className="flex min-h-dvh flex-col bg-background">
+      <div aria-hidden className="neat-line shrink-0" />
+      <div className="grid flex-1 place-items-center p-4">
+        <main className="flex w-full max-w-sm flex-col gap-6 rounded-md border bg-card p-8 text-card-foreground">
           <h1 className="text-center text-xl font-bold">Filigree</h1>
           <div className="flex min-h-20 flex-col gap-2">
             {providers === "error" && (
@@ -56,8 +56,8 @@ export const SignInPage = observer(function SignInPage() {
                 </Button>
               ))}
           </div>
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 });

@@ -107,12 +107,13 @@ const MESSAGES: Record<SignInError, string> = {
 /**
  * The refusal page's look: the Survey Sheet values from DESIGN.md (apps/web/src/index.css holds the
  * tokens), hard-coded because this page is rendered by the Worker, outside the web app's stylesheet.
- * The sheet ground, a card with the double neat-line on top, ink text, water-blue link. The face falls
+ * The sheet ground with the double neat-line along the top of the page, a hairline card, ink text,
+ * water-blue link. The face falls
  * is Source Sans 3 where the system has it, else the system stack: this page fetches no font file and no font CDN.
  */
 const REFUSE_CSS =
-  "body{font:16px/1.5 \"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#fafaf6;color:#1e1e1c;-webkit-font-smoothing:antialiased}" +
-  "main{box-sizing:border-box;width:100%;max-width:24rem;margin:1rem;background:#fff;border:1px solid rgb(30 30 28/.12);border-top:0;border-radius:3px;overflow:hidden}" +
+  "body{font:16px/1.5 \"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;margin:0;display:flex;flex-direction:column;min-height:100vh;background:#fafaf6;color:#1e1e1c;-webkit-font-smoothing:antialiased}" +
+  ".page{flex:1;display:grid;place-items:center;padding:1rem}main{box-sizing:border-box;width:100%;max-width:24rem;background:#fff;border:1px solid rgb(30 30 28/.12);border-radius:3px}" +
   ".neat{height:4px;box-sizing:border-box;border-block:1px solid rgb(30 30 28/.5)}.body{padding:2rem}" +
   "h1{font-size:1.1875rem;line-height:1.5rem;font-weight:700;margin:0 0 .5rem}p{margin:0 0 .75rem;color:#686864}p:last-child{margin:0}" +
   "a{color:#24699f;font-weight:600;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}a:focus-visible{outline:2px solid #2b7bb9;outline-offset:2px;border-radius:2px}" +
@@ -125,7 +126,7 @@ function refuse(c: C, code: SignInError): Response {
 <html lang="en" data-error="${code}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign-in failed · Filigree</title>
 <style>${REFUSE_CSS}</style></head>
-<body><main><div class="neat"></div><div class="body"><h1>We couldn't sign you in</h1><p>${MESSAGES[code]}</p><p><a href="/sign-in">Back to sign-in</a></p></div></main></body>
+<body><div class="neat"></div><div class="page"><main><div class="body"><h1>We couldn't sign you in</h1><p>${MESSAGES[code]}</p><p><a href="/sign-in">Back to sign-in</a></p></div></main></div></body>
 </html>`,
     400,
   );

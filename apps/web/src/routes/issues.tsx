@@ -81,33 +81,73 @@ function SkeletonRows() {
   );
 }
 
-/** The legend strip: each state's symbol, name and count. A state with issues jumps to its group. */
+/**
+ * The legend's key: each state's symbol, name and count in one hairline-ruled box. A state with issues
+ * jumps to its group; one without is disabled. Below 640px an entry is its symbol and count only (the
+ * name stays its accessible name, "Done, 6"), so all five fit a phone. 44px tall on coarse pointers.
+ */
+function LegendKey({ entries, onJump }: { entries: StateEntry[]; onJump?: (entry: StateEntry) => void }) {
+  return (
+    <ul className="flex h-[26px] min-w-0 overflow-x-auto rounded-md border bg-field [scrollbar-width:none] pointer-coarse:h-11">
+      {entries.map((entry) => {
+        const count = entry.issues.length;
+        return (
+          <li key={entry.id} className="flex shrink-0 border-l first:border-l-0">
+            <button
+              type="button"
+              aria-label={`${entry.name}, ${count}`}
+              disabled={count === 0 || onJump === undefined}
+              onClick={() => onJump?.(entry)}
+              className="flex items-center gap-1.5 px-2.5 text-sm whitespace-nowrap outline-none transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:text-ink-2 disabled:hover:bg-transparent sm:px-3"
+            >
+              <StatusIcon category={entry.category} className="size-[15px]" />
+              <span className="hidden sm:inline">{entry.name}</span>
+              <span className="font-bold tabular-nums">{count}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** The legend strip under the page header. */
 function LegendStrip({ entries, onJump }: { entries: StateEntry[]; onJump: (entry: StateEntry) => void }) {
   return (
-    <nav aria-label="States" className="flex h-strip shrink-0 items-center gap-3 border-b px-4">
+    <nav aria-label="States" className="flex h-strip shrink-0 items-center gap-3 border-b px-4 pointer-coarse:h-auto pointer-coarse:py-1.5">
       <span aria-hidden className="caps hidden md:inline">
         Legend
       </span>
-      <ul className="flex h-[26px] min-w-0 overflow-x-auto rounded-md border bg-field [scrollbar-width:none]">
-        {entries.map((entry) => {
-          const count = entry.issues.length;
-          return (
-            <li key={entry.id} className="flex shrink-0 border-l first:border-l-0">
-              <button
-                type="button"
-                disabled={count === 0}
-                onClick={() => onJump(entry)}
-                className="flex items-center gap-1.5 px-3 text-sm whitespace-nowrap outline-none transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:text-ink-2"
-              >
-                <StatusIcon category={entry.category} className="size-[15px]" />
-                {entry.name}
-                <span className="font-bold tabular-nums">{count}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <LegendKey entries={entries} onJump={onJump} />
     </nav>
+  );
+}
+
+/** The group header's collapse button: in the key column from 640px, beside "+" below. */
+function CollapseButton({
+  name,
+  collapsed,
+  onToggle,
+  className,
+}: {
+  name: string;
+  collapsed: boolean;
+  onToggle: () => void;
+  className: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={!collapsed}
+      aria-label={`${collapsed ? "Expand" : "Collapse"} ${name}`}
+      onClick={onToggle}
+      className={cn(
+        "size-7 place-items-center rounded-md text-ink-2 outline-none hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring pointer-coarse:size-11",
+        className,
+      )}
+    >
+      <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", collapsed && "-rotate-90")} />
+    </button>
   );
 }
 
@@ -127,30 +167,20 @@ function Group({
   const headingId = `${domId}-heading`;
   return (
     <section id={domId} aria-labelledby={headingId}>
-      <div className="sticky top-0 z-10 flex h-group items-center gap-2 border-b bg-group pr-2 pl-2.5 pointer-coarse:h-touch">
-        <button
-          type="button"
-          aria-expanded={!collapsed}
-          aria-label={`${collapsed ? "Expand" : "Collapse"} ${entry.name}`}
-          onClick={onToggle}
-          className="grid size-7 place-items-center rounded-md text-ink-2 outline-none hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring pointer-coarse:size-11"
-        >
-          <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", collapsed && "-rotate-90")} />
-        </button>
-        <h2 id={headingId} className="flex items-center gap-2 text-sm font-bold">
-          <StatusIcon category={entry.category} className="size-[15px]" />
-          {entry.name}
+      {/* On the rows' grid: the symbol over the status column, the name over the titles. */}
+      <div className="sticky top-0 z-10 grid h-group grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 border-b bg-group pr-2 pl-4 pointer-coarse:h-touch sm:grid-cols-[64px_16px_minmax(0,1fr)_auto]">
+        <CollapseButton name={entry.name} collapsed={collapsed} onToggle={onToggle} className="-ml-1.5 hidden sm:grid" />
+        <StatusIcon category={entry.category} className="size-[15px]" />
+        <h2 id={headingId} className="flex min-w-0 items-center gap-2 text-sm font-bold">
+          <span className="truncate">{entry.name}</span>
           <span className="font-normal text-ink-2 tabular-nums">{entry.issues.length}</span>
         </h2>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`New issue in ${entry.name}`}
-          onClick={onNewIssue}
-          className="ml-auto text-ink-2"
-        >
-          <Plus aria-hidden />
-        </Button>
+        <div className="flex items-center">
+          <CollapseButton name={entry.name} collapsed={collapsed} onToggle={onToggle} className="grid sm:hidden" />
+          <Button variant="ghost" size="icon-sm" aria-label={`New issue in ${entry.name}`} onClick={onNewIssue} className="text-ink-2">
+            <Plus aria-hidden />
+          </Button>
+        </div>
       </div>
       {!collapsed && (
         <div role="list" aria-labelledby={headingId}>
@@ -254,8 +284,10 @@ export const IssuesPage = observer(function IssuesPage() {
         ) : firstLoad ? (
           <SkeletonRows />
         ) : (
-          <div className="flex items-center gap-3 px-4 py-10 text-sm text-ink-2">
+          // The empty state carries the legend: the states this list will group by, each at zero.
+          <div className="flex flex-col items-start gap-4 px-4 py-10 text-sm text-ink-2">
             <span>{project ? `No issues in ${project.name} yet` : "No issues yet"}</span>
+            {entries.length > 0 && <LegendKey entries={[...entries].sort(byOrder(WORKFLOW))} />}
             <Button variant="outline" size="sm" onClick={() => createIssue.open(project?.id)}>
               New issue
             </Button>

@@ -296,14 +296,14 @@ export const IssuePage = observer(function IssuePage() {
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         <article className="min-w-0 lg:flex-1 lg:overflow-y-auto">
-          <div className="mx-auto flex max-w-text flex-col gap-4 px-4 py-8 md:px-8">
+          <div className="flex max-w-text flex-col gap-4 px-4 py-8">
             <TitleEditor title={issue.title} onSave={(title) => save({ title })} />
             <DescriptionEditor description={issue.description} onSave={(description) => save({ description })} />
           </div>
         </article>
         <aside
           aria-label="Properties"
-          className="shrink-0 border-t px-4 py-6 md:px-8 lg:w-panel lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5"
+          className="shrink-0 border-t px-4 py-6 lg:w-panel lg:overflow-y-auto lg:border-t-0 lg:border-l lg:px-5"
         >
           <Properties issue={issue} />
         </aside>
