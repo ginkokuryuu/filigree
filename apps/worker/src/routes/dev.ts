@@ -163,3 +163,21 @@ devRoutes.post("/member", async (c) => {
   if (!added) return c.json({ error: "unknown_project" }, 400);
   return c.json({ ok: true });
 });
+
+const syncLogQuery = z.union([
+  z.object({ workspaceId: id, txId: id }).strict(),
+  z.object({ workspaceId: id, entityId: id }).strict(),
+]);
+
+/**
+ * The `sync_log` changes of one transaction (`txId`) or of one entity (`entityId`), oldest first, for
+ * e2e tests that check what a client sent (an offline edit's `txId` is unknown to the test).
+ */
+devRoutes.get("/sync-log", async (c) => {
+  const query = syncLogQuery.safeParse(c.req.query());
+  if (!query.success) return c.json({ error: "invalid", message: "workspaceId and exactly one of txId, entityId" }, 400);
+  const { workspaceId } = query.data;
+  if (!(await workspaceExists(c.env, workspaceId))) return c.json({ error: "not_found" }, 404);
+  const filter = "txId" in query.data ? { txId: query.data.txId } : { entityId: query.data.entityId };
+  return c.json({ changes: await workspaceStub(c.env, workspaceId).devSyncLog(filter) });
+});

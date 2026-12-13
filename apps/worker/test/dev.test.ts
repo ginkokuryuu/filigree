@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { app } from "../src/app";
 import type { Env } from "../src/env";
 import { workspaceStub } from "../src/workspace/cross-project";
-import { ORIGIN, addMember, addProject, createWorkspace, openSocket, signIn } from "./helpers";
+import { ORIGIN, addMember, addProject, createWorkspace, okSubmit, openSocket, signIn } from "./helpers";
 
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -36,6 +36,16 @@ function dev(path: string, body: unknown, { config = {}, key = KEY }: CallOption
         },
         body: JSON.stringify(body),
       }),
+      devEnv(config),
+    ),
+  );
+}
+
+/** `GET /api/dev/<path>` with (unless `key: null`) the dev key header. */
+function devGet(path: string, { config = {}, key = KEY }: CallOptions = {}): Promise<Response> {
+  return Promise.resolve(
+    app.fetch(
+      new Request(`${ORIGIN}/api/dev/${path}`, { headers: key === null ? {} : { "x-filigree-dev-key": key } }),
       devEnv(config),
     ),
   );
@@ -311,5 +321,64 @@ describe("dev endpoints", () => {
       projectIds: [ws.projectId, priv].sort(),
     });
     sock.close();
+  });
+
+  it("dev sync-log is 404 unless enabled", async () => {
+    const ws = await createWorkspace(uid("owner"));
+    // init logged the project's insert, so an enabled call would return it.
+    const query = `sync-log?workspaceId=${ws.workspaceId}&entityId=${ws.projectId}`;
+    expect((await devGet(query)).status).toBe(200);
+    for (const { name, opts } of DISABLED) {
+      const res = await devGet(query, opts);
+      expect(res.status, name).toBe(404);
+      expect(await res.text(), name).not.toContain(ws.projectId);
+    }
+  });
+
+  it("dev sync-log returns the changes of one transaction or one entity", async () => {
+    const owner = uid("owner");
+    const ws = await createWorkspace(owner);
+    const stub = workspaceStub(env, ws.workspaceId);
+    const actor = { userId: owner, via: null };
+    const issueId = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    const create = crypto.randomUUID();
+    await okSubmit(stub, actor, {
+      id: create,
+      projectId: ws.projectId,
+      ops: [
+        { kind: "issue.create", issueId, projectId: ws.projectId, title: "One" },
+        { kind: "issue.create", issueId: other, projectId: ws.projectId, title: "Two" },
+      ],
+    });
+    const edit = crypto.randomUUID();
+    await okSubmit(stub, actor, {
+      id: edit,
+      projectId: ws.projectId,
+      ops: [{ kind: "issue.update", issueId, patch: { title: "One, edited" } }],
+    });
+
+    type Log = { changes: { syncId: number; txId: string; entity: string; entityId: string; action: string }[] };
+    const byTx = await devGet(`sync-log?workspaceId=${ws.workspaceId}&txId=${create}`);
+    expect(byTx.status).toBe(200);
+    const tx = await byTx.json<Log>();
+    expect(tx.changes.map(({ txId, entity, entityId, action }) => ({ txId, entity, entityId, action }))).toEqual([
+      { txId: create, entity: "issue", entityId: issueId, action: "insert" },
+      { txId: create, entity: "issue", entityId: other, action: "insert" },
+    ]);
+
+    const byEntity = await (await devGet(`sync-log?workspaceId=${ws.workspaceId}&entityId=${issueId}`)).json<Log>();
+    expect(byEntity.changes.map((c) => [c.txId, c.action])).toEqual([
+      [create, "insert"],
+      [edit, "update"],
+    ]);
+    expect(byEntity.changes[0]!.syncId).toBeLessThan(byEntity.changes[1]!.syncId);
+    expect(Object.keys(byEntity.changes[0]!).sort()).toEqual(["action", "entity", "entityId", "syncId", "txId"]);
+
+    // Exactly one of txId and entityId, and a workspace that exists.
+    expect((await devGet(`sync-log?workspaceId=${ws.workspaceId}`)).status).toBe(400);
+    expect((await devGet(`sync-log?workspaceId=${ws.workspaceId}&txId=${create}&entityId=${issueId}`)).status).toBe(400);
+    expect((await devGet(`sync-log?txId=${create}`)).status).toBe(400);
+    expect((await devGet(`sync-log?workspaceId=${crypto.randomUUID()}&txId=${create}`)).status).toBe(404);
   });
 });
