@@ -2,13 +2,19 @@
 // goes through the Worker (`uploadAvatar`); `fetch` reports no progress, so the control itself shows an
 // indeterminate state while it runs, never a navigation spinner. A workspace keeps the copy of the picture
 // made when the user joined it: one joined after a first upload shows the current upload (its URL always
-// serves the latest), one joined before keeps the provider's picture, and the page says so. Without file storage on the deployment (`features.attachments` false) there is no upload control.
+// serves the latest), one joined before keeps the provider's picture, and the page says so. Without file
+// storage on the deployment (`features.attachments` false) there is no upload control.
+//
+// Keyboard shortcuts (Task 2.7): a switch that turns single-key shortcuts off for this user on this device
+// (WCAG 2.1.4), shown whether or not file storage is on.
 import { observer } from "mobx-react-lite";
 import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { AVATAR_TYPES } from "@filigree/domain";
 import { MemberAvatar } from "@/components/member-avatar";
+import { isApple, setSingleKeyShortcuts, singleKeyShortcutsOn } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { attachmentsOn, displayName, me } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { uploadAvatar } from "@/lib/upload";
@@ -24,6 +30,7 @@ export const ProfilePage = observer(function ProfilePage() {
   return (
     <div className="flex flex-col gap-10">
       <PictureSection name={displayName(user)} email={user.email} image={user.image} providerImage={user.providerImage ?? null} />
+      <ShortcutsSection />
     </div>
   );
 });
@@ -114,6 +121,37 @@ function PictureSection({ name, email, image, providerImage }: { name: string; e
     </SettingsSection>
   );
 }
+
+/** The single-key shortcut switch: on by default, kept for this user in this browser. */
+const ShortcutsSection = observer(function ShortcutsSection() {
+  const heading = useId();
+  const label = useId();
+  const hint = useId();
+  const on = singleKeyShortcutsOn();
+  const mod = isApple() ? "⌘" : "Ctrl";
+  return (
+    <SettingsSection title="Keyboard shortcuts" labelledBy={heading}>
+      <div className="flex items-start justify-between gap-6">
+        <div className="flex min-w-0 flex-col gap-1">
+          <span id={label} className="text-sm font-semibold">
+            Single-key shortcuts
+          </span>
+          <p id={hint} className="text-sm text-ink-2">
+            Keys such as C for a new issue and J and K to move act whenever you're not typing in a field. Turn them off if you use
+            speech input or press them by accident; {mod} K, Enter, Esc and the Alt keys keep working. This browser remembers it for you.
+          </p>
+        </div>
+        <Switch
+          checked={on}
+          onCheckedChange={(next) => setSingleKeyShortcuts(next)}
+          aria-labelledby={label}
+          aria-describedby={hint}
+          className="mt-0.5"
+        />
+      </div>
+    </SettingsSection>
+  );
+});
 
 /** An indeterminate bar beside the button while the upload runs (`fetch` reports no progress). */
 function UploadingBar() {

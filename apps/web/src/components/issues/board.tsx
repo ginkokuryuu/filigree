@@ -37,6 +37,7 @@ import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
 import type { IssueView } from "@/store/workspace-store";
 import { BoardCard } from "./board-card";
+import { bulkBarSpace } from "./bulk-bar";
 import { useCanEdit } from "./pickers";
 import { StatusIcon } from "./status-icon";
 import { OVERSCAN } from "./virtual-issue-list";
@@ -120,12 +121,16 @@ const Column = observer(function Column({
   const scroller = useRef<HTMLDivElement>(null);
   const { setNodeRef, isOver } = useDroppable({ id: `${COLUMN_PREFIX}${group.groupId}`, data: { groupId: group.groupId } });
   const ids = group.issueIds;
+  // The bulk bar floats over the columns' ends: a card J/K (or Tab) reveals stops above it (WCAG 2.4.11).
+  const barSpace = bulkBarSpace.get();
   const virtualizer = useVirtualizer({
     count: ids.length,
     getScrollElement: () => scroller.current,
     estimateSize: () => CARD_ESTIMATE_PX,
     getItemKey: (i) => ids[i]!,
     overscan: OVERSCAN,
+    scrollPaddingEnd: barSpace,
+    paddingEnd: barSpace,
   });
   // J/K (shortcuts.ts) moved the focus to a card of this column: scroll it in and focus its link, which
   // also brings the column into view on a board scrolled sideways.
@@ -178,7 +183,7 @@ const Column = observer(function Column({
         )}
       </header>
       {hint && <p className="-mt-1 px-3 pb-2 text-xs text-ink-2">Order by Manual (Display) to place cards by hand.</p>}
-      <div ref={scroller} role="list" aria-labelledby={headingId} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div ref={scroller} role="list" aria-labelledby={headingId} style={{ scrollPaddingBottom: barSpace }} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <div className="relative w-full" style={{ height: Math.max(virtualizer.getTotalSize(), 48) }}>
           {virtualizer.getVirtualItems().map((v) => {
             const id = ids[v.index]!;
@@ -205,7 +210,7 @@ const Column = observer(function Column({
             );
           })}
           {lineAtEnd && (
-            <div aria-hidden className="absolute right-0 left-0 h-0.5 rounded-full bg-(--drop)" style={{ top: Math.max(0, virtualizer.getTotalSize() - 5) }} />
+            <div aria-hidden className="absolute right-0 left-0 h-0.5 rounded-full bg-(--drop)" style={{ top: Math.max(0, virtualizer.getTotalSize() - barSpace - 5) }} />
           )}
         </div>
       </div>

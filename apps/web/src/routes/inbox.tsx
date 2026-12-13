@@ -12,7 +12,7 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { issueKeyLabel, issueParam } from "@/components/issues/issue-row";
 import { MemberAvatar } from "@/components/member-avatar";
-import { useShortcutLayer } from "@/components/shortcuts";
+import { singleKeyShortcutsOn, useShortcutLayer } from "@/components/shortcuts";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/lib/use-media-query";
@@ -111,6 +111,8 @@ const InboxRow = observer(function InboxRow({ n, selected, split }: { n: Notific
   const common = {
     "aria-label": label,
     "data-notification-id": n.id,
+    // S, P, A and L act on this row's issue while it has the focus (shortcuts.ts, `focusedIssue`).
+    "data-shortcut-issue": n.issueId,
     className,
     onClick: () => markRead(client, n),
   };
@@ -246,10 +248,12 @@ export const InboxPage = observer(function InboxPage() {
     <div className="flex min-h-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:w-[26rem] lg:flex-none lg:border-r xl:w-[30rem]">
         <PageHeader title="Inbox" count={store.notificationsLoaded ? store.unreadCount : undefined} countNoun={["unread", "unread"]} showCountNoun>
-          <span aria-hidden className="hidden text-xs text-ink-2 md:inline">
-            <kbd className="font-sans font-semibold text-ink">J</kbd> <kbd className="font-sans font-semibold text-ink">K</kbd> move ·{" "}
-            <kbd className="font-sans font-semibold text-ink">E</kbd> mark read
-          </span>
+          {singleKeyShortcutsOn() && (
+            <span aria-hidden className="hidden text-xs text-ink-2 md:inline">
+              <kbd className="font-sans font-semibold text-ink">J</kbd> <kbd className="font-sans font-semibold text-ink">K</kbd> move ·{" "}
+              <kbd className="font-sans font-semibold text-ink">E</kbd> mark read
+            </span>
+          )}
         </PageHeader>
         <div ref={list} onScroll={onScroll} className="@container min-h-0 flex-1 overflow-y-auto">
           {content}

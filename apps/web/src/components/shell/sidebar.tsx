@@ -123,7 +123,7 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
           >
             <SquarePen aria-hidden className="size-4 text-ink-2" />
             New issue
-            <Kbd>C</Kbd>
+            {keysOf("create").length > 0 && <Kbd>{keysOf("create").join(" ")}</Kbd>}
           </button>
           <Link
             to="/w/$slug/inbox"

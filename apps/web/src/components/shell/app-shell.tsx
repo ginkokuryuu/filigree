@@ -11,7 +11,7 @@ import { CommandPaletteProvider, useCommandPalette } from "@/components/command-
 import { CreateIssueProvider, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { issueParam } from "@/components/issues/issue-row";
 import { canEditIssues, openPickerOn } from "@/components/issues/pickers";
-import { focusedIssue, useKeymap } from "@/components/shortcuts";
+import { focusedIssue, setShortcutUser, useKeymap } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
 import { me, meConfirmed } from "@/lib/session";
@@ -38,6 +38,12 @@ function useShellKeymap() {
   const createIssue = useCreateIssue();
   const palette = useCommandPalette();
   const navigate = useNavigate();
+  // Whose single-key preference applies (Settings → Profile); set before any key or hint reads it.
+  setShortcutUser(user.id);
+  useEffect(() => {
+    setShortcutUser(user.id);
+    return () => setShortcutUser(null);
+  }, [user.id]);
   useKeymap({
     openPalette: () => palette.open({ issueId: focusedIssue() }),
     openHelp: palette.openHelp,

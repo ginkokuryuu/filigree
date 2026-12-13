@@ -42,7 +42,7 @@ import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
 import type { IssueView } from "@/store/workspace-store";
 import { ShortcutHelp } from "./shortcut-help";
-import { keysOf, type PickerField, type ShortcutAction } from "./shortcuts";
+import { keysOf, matchBinding, type PickerField, type ShortcutAction } from "./shortcuts";
 
 // --- search ---
 
@@ -68,22 +68,31 @@ export function searchIssues<T extends Searchable>(issues: Iterable<T>, query: s
   const q = query.trim().toLowerCase();
   if (q === "") return [];
   const words = q.split(/\s+/);
-  const ranked: { issue: T; rank: number }[] = [];
+  // The best `limit` in one pass, kept in order (no sort of every match): a one-letter query matches nearly all.
+  const best: { issue: T; rank: number }[] = [];
+  const before = (a: { issue: T; rank: number }, b: { issue: T; rank: number }) => a.rank - b.rank || b.issue.updatedAt - a.issue.updatedAt;
   for (const issue of issues) {
     const key = (issue.key ?? "").toLowerCase();
     const number = key.slice(key.indexOf("-") + 1);
-    const title = issue.title.toLowerCase();
     let rank: number;
     if (key !== "" && key === q) rank = 0;
     else if (key !== "" && number === q) rank = 1;
     else if (key !== "" && (key.startsWith(q) || number.startsWith(q))) rank = 2;
-    else if (title.startsWith(q)) rank = 3;
-    else if (words.every((w) => title.includes(w) || key.includes(w))) rank = 4;
-    else continue;
-    ranked.push({ issue, rank });
+    else {
+      // Only an issue the key did not place pays for its title in lower case.
+      const title = issue.title.toLowerCase();
+      if (title.startsWith(q)) rank = 3;
+      else if (words.every((w) => title.includes(w) || key.includes(w))) rank = 4;
+      else continue;
+    }
+    const entry = { issue, rank };
+    if (best.length === limit && before(entry, best[limit - 1]!) >= 0) continue;
+    let at = best.length;
+    while (at > 0 && before(entry, best[at - 1]!) < 0) at--;
+    best.splice(at, 0, entry);
+    if (best.length > limit) best.pop();
   }
-  ranked.sort((a, b) => a.rank - b.rank || b.issue.updatedAt - a.issue.updatedAt);
-  return ranked.slice(0, limit).map((r) => r.issue);
+  return best.map((r) => r.issue);
 }
 
 // --- the provider ---
@@ -168,6 +177,8 @@ const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
 /** A shortcut hint at a row's end: ink-2, turning ink on the active row (ink-2 on a tint can fall under 4.5:1). */
 function Hint({ action }: { action: ShortcutAction }) {
   const keys = keysOf(action);
+  // A single key turned off (Settings → Profile) shows no hint.
+  if (keys.length === 0) return null;
   return (
     <kbd aria-hidden className="ml-auto flex gap-1 font-sans text-xs text-ink-2 tabular-nums group-data-[selected=true]/item:text-ink">
       {keys.map((k) => (
@@ -184,6 +195,7 @@ function Row({
   children,
   hint,
   checked,
+  checkedLabel = "current",
 }: {
   value: string;
   onSelect: () => void;
@@ -191,6 +203,8 @@ function Row({
   children: ReactNode;
   hint?: ShortcutAction;
   checked?: boolean;
+  /** What the check means to assistive tech: the field's current value, or (labels) applied. */
+  checkedLabel?: string;
 }) {
   return (
     <Command.Item value={value} onSelect={onSelect} onMouseDown={keepFocus} className={ITEM}>
@@ -199,7 +213,12 @@ function Row({
       {hint !== undefined && <Hint action={hint} />}
       {checked !== undefined && (
         <span className="ml-auto flex size-4 items-center justify-center">
-          {checked && <Check aria-label="Current" className="size-4" />}
+          {checked && (
+            <>
+              <Check aria-hidden className="size-4" />
+              <span className="sr-only">, {checkedLabel}</span>
+            </>
+          )}
         </span>
       )}
     </Command.Item>
@@ -244,7 +263,7 @@ const PaletteContent = observer(function PaletteContent({
     if (e.key === "Backspace" && query === "" && page !== "root") {
       e.preventDefault();
       openPage("root");
-    } else if (e.key.toLowerCase() === "k" && (e.ctrlKey || e.metaKey) && !e.altKey) {
+    } else if (matchBinding(e)?.action === "palette") {
       e.preventDefault();
       onClose();
     }
@@ -493,6 +512,7 @@ const FieldPage = observer(function FieldPage({
           key={l.id}
           value={`label:${l.id}`}
           checked={on?.has(l.id) ?? false}
+          checkedLabel="applied"
           onSelect={() =>
             applyToIssues(client, [issue], (i) => [
               store.labelIds.get(i.id)?.has(l.id) ? { kind: "issue.removeLabel", issueId: i.id, labelId: l.id } : { kind: "issue.addLabel", issueId: i.id, labelId: l.id },

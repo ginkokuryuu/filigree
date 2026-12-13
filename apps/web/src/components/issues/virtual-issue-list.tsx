@@ -16,6 +16,7 @@ import type { Selection } from "@/lib/selection";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
+import { bulkBarSpace } from "./bulk-bar";
 import { IssueRow, ROW_GRID, rowGrid } from "./issue-row";
 import { PriorityIcon } from "./priority-icon";
 import { StatusIcon } from "./status-icon";
@@ -160,6 +161,8 @@ export const VirtualIssueList = observer(function VirtualIssueList({
     [headerIndexes],
   );
 
+  // Read here, so the list re-renders when the bulk bar comes, goes or wraps, not on every selection change.
+  const barSpace = bulkBarSpace.get();
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scroller.current,
@@ -170,8 +173,11 @@ export const VirtualIssueList = observer(function VirtualIssueList({
     },
     overscan: OVERSCAN,
     rangeExtractor,
-    // A row scrolled to the top stops under the sticky group band, not behind it.
+    // A row scrolled to the top stops under the sticky group band, not behind it; one scrolled to the bottom
+    // stops above the bulk bar, and the list's end gets the bar's room so its last row can clear it too.
     scrollPaddingStart: headers ? (coarse ? TOUCH_PX : GROUP_PX) : 0,
+    scrollPaddingEnd: barSpace,
+    paddingEnd: barSpace,
   });
   useEffect(() => virtualizer.measure(), [coarse, virtualizer]);
 
@@ -253,7 +259,14 @@ export const VirtualIssueList = observer(function VirtualIssueList({
   const virtualItems = virtualizer.getVirtualItems();
 
   return (
-    <div ref={scroller} role="region" aria-label={label} className="relative min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
+    <div
+      ref={scroller}
+      role="region"
+      aria-label={label}
+      // The same room for the browser's own scrolling into view (Tab onto a row).
+      style={{ scrollPaddingTop: headers ? (coarse ? TOUCH_PX : GROUP_PX) : 0, scrollPaddingBottom: barSpace }}
+      className="relative min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+    >
       <div role="list" className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {virtualItems.map((v) => {
           const item = items[v.index];

@@ -6,6 +6,10 @@
 // while an IME composes, and when something already handled it (`defaultPrevented`). The one exception is
 // Mod+K, a chord that types nothing: it opens the palette from a text field too.
 //
+// Single-key shortcuts (one printable character, no Ctrl, ⌘ or Alt: C, /, ?, J, K, X, S, P, A, L, E) can be
+// turned off per user on this device (Settings → Profile; WCAG 2.1.4), for speech input and for anyone who
+// triggers them by accident. Mod+K, Enter, Esc and the Alt moves keep working.
+//
 // What a key does: a page can register a layer of handlers (`useShortcutLayer`) for the keys it owns (the
 // filter box's `/`, the Inbox's J/K/E/Esc, the board's Alt moves, the issue page's Esc); the topmost layer
 // with a handler that takes the key wins. Otherwise the built-in behaviour runs: J/K/X/Enter/Esc drive the
@@ -13,6 +17,7 @@
 // Mod+K, C and ? reach the shell's `KeymapGlobals`.
 //
 // The guard's idea (ignore keys in fields and in open dialogs) follows bolt-issues (MIT); no code is ported.
+import { observable, runInAction } from "mobx";
 import { useEffect, useRef } from "react";
 import { activeSelection } from "@/lib/selection";
 
@@ -98,22 +103,73 @@ export function bindingKeys(binding: Binding): string[] {
   return keys;
 }
 
-/** The keys of an action, for a hint beside a menu item or a palette row. */
+/** The keys of an action, for a hint beside a menu item or a palette row; none for a single key turned off. */
 export function keysOf(action: ShortcutAction): string[] {
   const binding = KEYMAP.find((b) => b.action === action);
-  return binding === undefined ? [] : bindingKeys(binding);
+  if (binding === undefined || (isSingleKey(binding) && !singleKeyShortcutsOn())) return [];
+  return bindingKeys(binding);
+}
+
+/** One printable character with no Ctrl, ⌘ or Alt: what WCAG 2.1.4 lets a user turn off. */
+export function isSingleKey(binding: Binding): boolean {
+  return !binding.mod && !binding.alt && binding.key.length === 1;
+}
+
+// --- the single-key preference (per user, on this device) ---
+
+/** The signed-in user whose preference applies; the shell sets it. */
+let shortcutUser: string | null = null;
+/** Bumped on each change, so observers of `singleKeyShortcutsOn` re-render. */
+const prefsVersion = observable.box(0);
+/** What was set in this tab, for a browser whose storage refuses (private mode, blocked site data). */
+const prefsMemory = new Map<string, boolean>();
+const prefKey = (userId: string) => `filigree:single-key-shortcuts:${userId}`;
+
+export function setShortcutUser(userId: string | null): void {
+  shortcutUser = userId;
+}
+
+/** Whether single-key shortcuts are on for the user (default on). */
+export function singleKeyShortcutsOn(userId: string | null = shortcutUser): boolean {
+  prefsVersion.get();
+  if (userId === null) return true;
+  const set = prefsMemory.get(userId);
+  if (set !== undefined) return set;
+  try {
+    return localStorage.getItem(prefKey(userId)) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function setSingleKeyShortcuts(on: boolean, userId: string | null = shortcutUser): void {
+  if (userId === null) return;
+  prefsMemory.set(userId, on);
+  try {
+    if (on) localStorage.removeItem(prefKey(userId));
+    else localStorage.setItem(prefKey(userId), "off");
+  } catch {
+    // Kept for this tab only (prefsMemory).
+  }
+  runInAction(() => prefsVersion.set(prefsVersion.get() + 1));
 }
 
 type KeyLike = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
 
-/** The binding a key press means, if any. Modifiers must match exactly; a symbol matches the character it types. */
-export function matchBinding(e: KeyLike): Binding | undefined {
+/**
+ * The binding a key press means, if any. Modifiers must match exactly (Mod is ⌘ on Apple platforms, Ctrl
+ * elsewhere, so a Mac's Ctrl+K stays the text field's "delete to the end of the line"); a symbol matches the
+ * character it types.
+ */
+export function matchBinding(e: KeyLike, apple: boolean = isApple()): Binding | undefined {
   let key = e.key.toLowerCase();
   // A letter key on a non-Latin layout (J on a Russian one types "о"): its physical key.
   const letter = /^[a-z]$/.test(key);
   if (!letter && key.length === 1 && /^Key[A-Z]$/.test(e.code)) key = e.code.slice(3).toLowerCase();
   const symbol = key.length === 1 && !/^[a-z0-9]$/.test(key);
-  const mod = e.ctrlKey || e.metaKey;
+  const mod = apple ? e.metaKey : e.ctrlKey;
+  // The other one (Ctrl on a Mac, the Windows key elsewhere) belongs to the system.
+  if (apple ? e.ctrlKey : e.metaKey) return undefined;
   return KEYMAP.find(
     (b) =>
       b.key === key &&
@@ -205,9 +261,16 @@ export function registerFocusedIssue(issueId: string): () => void {
   };
 }
 
-/** The issue S/P/A/L act on: the list's or board's focused one, else the issue page's. */
+/**
+ * The issue S/P/A/L act on: the list's or board's focused one; else the one of the element holding the focus
+ * (an Inbox row marks its issue with `data-shortcut-issue`); else the issue page's (or the Inbox pane's).
+ */
 export function focusedIssue(): string | null {
-  return activeSelection()?.focusedId ?? pageIssues.at(-1) ?? null;
+  const focused = activeSelection()?.focusedId;
+  if (focused != null) return focused;
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  const marked = active instanceof Element ? active.closest<HTMLElement>("[data-shortcut-issue]")?.dataset.shortcutIssue : undefined;
+  return marked ?? pageIssues.at(-1) ?? null;
 }
 
 /** The built-in behaviour of an action, when no page layer took it. True when it did something. */
@@ -267,6 +330,7 @@ export function handleKeydown(e: KeyboardEvent, globals: KeymapGlobals): boolean
   if (e.defaultPrevented || e.isComposing) return false;
   const binding = matchBinding(e);
   if (binding === undefined) return false;
+  if (isSingleKey(binding) && !singleKeyShortcutsOn()) return false;
   if (!binding.inFields && isTyping(e.target)) return false;
   if (overlayOpen()) return false;
   let done = false;

@@ -254,6 +254,16 @@ components:
     rounded: "{rounded.box}"
     height: "20px"
     padding: "0 4px"
+  switch:
+    backgroundColor: "{colors.field}"
+    rounded: "{rounded.box}"
+    width: "32px"
+    height: "18px"
+  switch-checked:
+    backgroundColor: "{colors.ink}"
+    rounded: "{rounded.box}"
+    width: "32px"
+    height: "18px"
 ---
 
 # Design System: Filigree
@@ -425,6 +435,7 @@ Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16
 - **Row:** 40px (44px on touch), hairline below, whole row is a link.
 - **Hover:** the hover tint.
 - **Keyboard focus (J/K, or Tab onto the row's link):** the selected tint plus a full 2px water outline inset on the row. A selected row keeps its tint and gains the outline, so focus always shows. Never a one-sided bar.
+- **Two rows, one issue:** grouped by label, an issue with two labels has a row in each group. Focus and selection belong to the issue, so both rows show them; J and K step through each issue once and reveal its first row.
 - **X selection:** the selected tint plus a checked box at the row's start; the box appears on hover or focus (always on coarse pointers, and on every row while anything is selected). A selected row keeps its tint under the pointer.
 - **Sticky group header:** the opaque group band with a hairline below, on the rows' grid: collapse button, the group's symbol (a state's or priority's shape, an assignee's avatar, a label's swatch), name and count, and a "+" at the end for a state group.
 - **In-place pickers:** the priority and status symbols, the label chips and the avatar are buttons over the row's link (a hover tint with a 2px radius, a hit area 4px past the symbol, 12px on coarse pointers). A row without labels shows a 14px ink-2 tag icon in their place on hover or focus.
@@ -436,6 +447,11 @@ Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16
 - **Checked** (`checkbox-checked`): an ink fill and ink boundary with a sheet-coloured check (lucide's check at 12px, the 1.5px stroke). Not water: the Water-Is-Rare Rule keeps the one water fill for the primary action, and the selected row's water tint already says "selected".
 - **Focus:** a 2px water outline at 2px offset. The hit area reaches 5px past the box (24px), 15px on coarse pointers (44px).
 
+### Switch
+- **Style** (`switch`): an on/off setting that applies at once (Settings → Profile, Single-key shortcuts). A 32 by 18px track with the 3px box radius (avatars stay the only circles), the 1px control boundary (ink-3) on the field ground, and a 12px square thumb (2px radius) in ink-2 at a 2px inset; hover takes an ink-2 boundary.
+- **On** (`switch-checked`): the track fills with ink (ink boundary) and the thumb turns sheet-coloured and moves 14px right over 160ms (instant under reduced motion). Not water, as the checkbox.
+- **Label and focus:** its name and an ink-2 sentence sit to its left, linked as its label and description; a 2px water outline at 2px offset; the hit area reaches 44px on coarse pointers.
+
 ### Board
 - **Column** (`board-column`): 320px on the opaque group band, 3px radius, no rule; a 34px header (44px on touch) with the state symbol, the name in 700, the count in ink-2 tabular numerals and "+" at the end; cards 8px apart inside an 8px inset. A column under a drag takes a hairline ring.
 - **Card** (`board-card`): field ground, hairline, 3px radius, no shadow (it sits on the sheet), 10px by 12px padding, 6px between its lines: status symbol, key in `key-ref` ink-2 and the 20px avatar at the end; the title in at most two lines; priority and label chips. Hover takes an ink-3 edge; keyboard focus a 2px water outline inside its edge; a selected card a 10% water mix on the field.
@@ -446,7 +462,7 @@ The source drops to 0.4 opacity; the overlay is the card on the field ground wit
 **Moving without dragging** (manual order): each card has a Move menu behind a 20px ellipsis button before the avatar (shown on hover or focus, always on coarse pointers): Move to top, Move up, Move down, Move to bottom, with their keys (Alt Home, Alt ↑, Alt ↓, Alt End) as menu shortcuts; moves that change nothing are disabled. The same keys work while the card's link has focus (or the card has the J/K focus), which stays on the card, and do nothing while any menu is open, its own Move menu included; a polite live region says what moved.
 
 ### Bulk bar
-With a selection, a toolbar floats 16px above the bottom of the list, centred (`bulk-bar`, a floating overlay: popover ground, hairline, overlay shadow): the count in 600 tabular numerals, a hairline divider, Status, Priority, Assignee and Labels as 32px outline pickers (44px on touch), and Clear. It wraps on a phone. It never offers delete.
+With a selection, a toolbar floats 16px above the bottom of the list, centred (`bulk-bar`, a floating overlay: popover ground, hairline, overlay shadow): the count in 600 tabular numerals, a hairline divider, Status, Priority, Assignee and Labels as 32px outline pickers (44px on touch), and Clear. It wraps on a phone. It never offers delete. While it shows, the list and the board's columns keep its height plus 24px free at their end and as scroll padding, so a row or card J, K or Tab brings into view always stops above it (WCAG 2.4.11).
 
 ### Pickers, Display and Filter menus
 - **Status, priority, assignee:** menus of radio items, each with its legend symbol or avatar, under a caps label.
@@ -476,7 +492,8 @@ With a selection, a toolbar floats 16px above the bottom of the list, centred (`
   - **Groups** (`palette-group`): Issues, the focused issue's key (its field actions), Actions, Navigation, in that order, each under a caps heading on a 28px line (the column-header height), 4px apart. A group with no match is left out; with no match at all, one ink-2 sentence in a 40px row.
   - **Rows** (`palette-row`): 40px (the list row; 44px on coarse pointers), 12px inset and gap, 14px ink, a 2px radius. Each leads with a 16px symbol: the state's legend symbol and the key in `key-ref` ink-2 in the 64px key column for an issue; the priority's shape, the assignee's 20px avatar, the label's 8px swatch, the project's 10px swatch and 36px key on the field pages and in Navigation; an ink-2 line icon for an action. A shortcut hint (ink-2, tabular) or the current value's check sits at the end. The active row (arrow keys, pointer) takes the accent tint, as the pickers' active rows do, never water; its hint and key turn ink.
   - **Footer:** a 32px hairline-ruled line of ink-2 hints (the keys in 600 ink) from 640px and on fine pointers only.
-- **Shortcut list** (`?`, the palette's Keyboard shortcuts, the keyboard button in the sidebar footer): a dialog headed "Keyboard shortcuts" in the Title style with one ink-2 sentence under it; the keymap's areas as caps sections, two columns from 640px, each binding a 32px row (44px on touch) with a hairline between rows: what it does in 14px ink, then its keys as key caps.
+- **Shortcut list** (`?`, the palette's Keyboard shortcuts, the keyboard button in the sidebar footer): a dialog headed "Keyboard shortcuts" in the Title style with one ink-2 sentence under it; the keymap's areas as caps sections, two columns from 640px, each binding a 32px row (44px on touch) with a hairline between rows: what it does in 14px ink, then its keys as key caps. The sentence says single-key shortcuts can be turned off in Settings → Profile (a water-text link); while they are off it says so, and their rows' names turn ink-2.
+- **Single-key shortcuts** (WCAG 2.1.4): one printable key with no Ctrl, ⌘ or Alt (C, /, ?, J, K, X, S, P, A, L, E) can be turned off per user on this device, with the switch in Settings → Profile (on by default). Off, those keys do nothing and their hints leave the sidebar, the palette and the Inbox header; Mod+K, Enter, Esc and the Alt moves keep working. Mod is ⌘ on Apple platforms and Ctrl elsewhere.
 - **Key cap** (`key-cap`): one key: 20px tall, at least 20px wide, field ground, hairline, 3px radius, 12px 600 ink-2 tabular (the Key style); a chord is caps 4px apart (Ctrl K, Alt ↑). Inline hints in menus, the sidebar and the palette stay plain ink-2 text.
 
 ### Motion

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-13T19:00:06.912Z",
+  "generatedAt": "2026-12-13T19:15:45.233Z",
   "title": "Design System: Filigree",
   "extensions": {
     "colorMeta": {
@@ -617,6 +617,14 @@
       "description": "One key in the shortcut list: 20px, field ground, hairline, 3px radius, 12px 600 ink-2 tabular numerals; a chord is caps 4px apart. Hints in menus, the sidebar and the palette stay plain ink-2 text.",
       "html": "<span class=\"ds-keys\"><kbd class=\"ds-cap\">Ctrl</kbd><kbd class=\"ds-cap\">K</kbd></span> <span class=\"ds-keys\"><kbd class=\"ds-cap\">Alt</kbd><kbd class=\"ds-cap\">↑</kbd></span> <span class=\"ds-keys\"><kbd class=\"ds-cap\">?</kbd></span>",
       "css": ".ds-keys{display:inline-flex;gap:4px;margin-right:12px}.ds-cap{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink-2);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "Switch",
+      "kind": "toggle",
+      "refersTo": "switch",
+      "description": "An on/off setting that applies at once (Single-key shortcuts in Settings → Profile). A 32 by 18px track with the 3px box radius and the control boundary on the field ground, a 12px square ink-2 thumb; on, an ink track and a sheet-coloured thumb moved right. Not water.",
+      "html": "<span class=\"ds-sw-row\"><span class=\"ds-sw\" role=\"switch\" aria-checked=\"true\" aria-label=\"On\"><i></i></span><span class=\"ds-sw\" role=\"switch\" aria-checked=\"false\" aria-label=\"Off\"><i></i></span></span>",
+      "css": ".ds-sw-row{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:inline-flex;gap:16px}.ds-sw{display:inline-flex;align-items:center;width:32px;height:18px;padding:2px;box-sizing:border-box;border:1px solid var(--control);border-radius:3px;background:var(--field);cursor:pointer;transition:background-color 160ms cubic-bezier(0.22,1,0.36,1),border-color 160ms cubic-bezier(0.22,1,0.36,1)}.ds-sw i{width:12px;height:12px;border-radius:2px;background:var(--ink-2);transition:transform 160ms cubic-bezier(0.22,1,0.36,1)}.ds-sw[aria-checked=true]{border-color:var(--ink);background:var(--ink)}.ds-sw[aria-checked=true] i{transform:translateX(14px);background:var(--sheet)}"
     }
   ],
   "narrative": {

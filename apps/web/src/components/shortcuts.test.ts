@@ -1,6 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSelection, Selection } from "@/lib/selection";
-import { installKeymap, KEYMAP, matchBinding, pushLayer, registerFocusedIssue, focusedIssue, type KeymapGlobals } from "./shortcuts";
+import {
+  focusedIssue,
+  installKeymap,
+  keysOf,
+  KEYMAP,
+  matchBinding,
+  pushLayer,
+  registerFocusedIssue,
+  setShortcutUser,
+  setSingleKeyShortcuts,
+  singleKeyShortcutsOn,
+  type KeymapGlobals,
+} from "./shortcuts";
 
 const key = (key: string, init: Partial<KeyboardEventInit> = {}) => ({ key, code: "", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...init });
 
@@ -16,9 +28,15 @@ describe("matchBinding", () => {
     expect(matchBinding(key("о", { code: "KeyJ" }))?.action).toBe("next");
   });
 
-  it("matches Mod+K with Ctrl or ⌘, and symbols by the character they type", () => {
-    expect(matchBinding(key("k", { ctrlKey: true }))?.action).toBe("palette");
-    expect(matchBinding(key("k", { metaKey: true }))?.action).toBe("palette");
+  it("matches Mod+K with Ctrl, or ⌘ on Apple platforms (where Ctrl+K stays the field's)", () => {
+    expect(matchBinding(key("k", { ctrlKey: true }), false)?.action).toBe("palette");
+    expect(matchBinding(key("k", { metaKey: true }), false)).toBeUndefined();
+    expect(matchBinding(key("k", { metaKey: true }), true)?.action).toBe("palette");
+    expect(matchBinding(key("k", { ctrlKey: true }), true)).toBeUndefined();
+    expect(matchBinding(key("k", { ctrlKey: true, metaKey: true }), true)).toBeUndefined();
+  });
+
+  it("matches symbols by the character they type", () => {
     expect(matchBinding(key("?", { shiftKey: true }))?.action).toBe("help");
     expect(matchBinding(key("/"))?.action).toBe("search");
     expect(matchBinding(key("/", { shiftKey: true }))?.action).toBe("search");
@@ -169,6 +187,64 @@ describe("the keymap", () => {
     // `/` with no search box on the page, E outside the Inbox.
     expect(press(document.body, "/")).toBe(false);
     expect(press(document.body, "e")).toBe(false);
+  });
+
+  it("with single-key shortcuts off, C, J and ? do nothing; Mod+K, Esc and the Alt moves still work", () => {
+    // A storage of our own: this jsdom has no usable localStorage (Node's global shadows it).
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => void stored.set(k, v),
+      removeItem: (k: string) => void stored.delete(k),
+    });
+    cleanups.push(() => vi.unstubAllGlobals());
+    setShortcutUser("u-off");
+    cleanups.push(() => {
+      setSingleKeyShortcuts(true);
+      setShortcutUser(null);
+    });
+    setSingleKeyShortcuts(false);
+    expect(singleKeyShortcutsOn()).toBe(false);
+    expect(stored.get("filigree:single-key-shortcuts:u-off")).toBe("off");
+    // Another user of the browser keeps their own choice.
+    expect(singleKeyShortcutsOn("someone-else")).toBe(true);
+    const s = new Selection();
+    s.setOrder(["a", "b"]);
+    cleanups.push(registerSelection(s));
+    const move = vi.fn(() => true);
+    cleanups.push(pushLayer({ moveDown: move }));
+    expect(press(document.body, "c")).toBe(false);
+    expect(press(document.body, "j")).toBe(false);
+    expect(press(document.body, "?", { shiftKey: true })).toBe(false);
+    expect(globals.createIssue).not.toHaveBeenCalled();
+    expect(globals.openHelp).not.toHaveBeenCalled();
+    expect(s.focusedId).toBeNull();
+    expect(press(document.body, "k", { ctrlKey: true })).toBe(true);
+    expect(globals.openPalette).toHaveBeenCalledTimes(1);
+    expect(press(document.body, "ArrowDown", { altKey: true })).toBe(true);
+    expect(move).toHaveBeenCalledTimes(1);
+    s.focus("a");
+    expect(press(document.body, "Escape")).toBe(true);
+    expect(s.focusedId).toBeNull();
+    // Hints for the keys that are off are not shown; Mod+K's still is.
+    expect(keysOf("create")).toEqual([]);
+    expect(keysOf("palette")).toEqual(["Ctrl", "K"]);
+    setSingleKeyShortcuts(true);
+    expect(stored.has("filigree:single-key-shortcuts:u-off")).toBe(false);
+    expect(press(document.body, "c")).toBe(true);
+  });
+
+  it("S, P, A and L act on the issue of a focused Inbox row before the pane's", () => {
+    cleanups.push(registerFocusedIssue("pane-issue"));
+    const row = document.body.appendChild(document.createElement("a"));
+    row.href = "#";
+    row.dataset.shortcutIssue = "row-issue";
+    row.focus();
+    press(row, "s");
+    expect(globals.pick).toHaveBeenLastCalledWith("status", "row-issue");
+    row.blur();
+    press(document.body, "s");
+    expect(globals.pick).toHaveBeenLastCalledWith("status", "pane-issue");
   });
 
   it("? opens the shortcut list", () => {

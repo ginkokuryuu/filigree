@@ -241,3 +241,74 @@ test("E marks the focused inbox item read", async ({ team }) => {
   await expect(row).not.toHaveAccessibleName(/, unread$/);
   await expect(inboxLink).toHaveAccessibleName("Inbox");
 });
+
+test("single-key shortcuts turn off in Settings → Profile, and stay off after a reload", async ({ team }) => {
+  const page = team.a.page;
+  await openLive(page, team.issuesUrl);
+  await createIssue(page, "Shortcut switch issue");
+  await page.goto(`/w/${team.slug}/settings/profile`);
+  const toggle = page.getByRole("switch", { name: "Single-key shortcuts" });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Single-key shortcuts" })).not.toBeChecked({ timeout: 15_000 });
+
+  await page.goto(team.issuesUrl);
+  await expect(issueRow(page, "Shortcut switch issue")).toBeVisible({ timeout: 15_000 });
+  await focusPage(page);
+  for (const key of ["c", "j", "?"]) await page.keyboard.press(key);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("[data-focused]")).toHaveCount(0);
+  // Mod+K still opens the palette, and the shortcut list says how to turn the keys back on.
+  await page.keyboard.press("Control+k");
+  await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Keyboard shortcuts" }).click();
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(help).toContainText("Single-key shortcuts are off");
+  await help.getByRole("link", { name: "Settings → Profile" }).click();
+  await expect(page).toHaveURL(new RegExp(`/w/${team.slug}/settings/profile$`));
+  await page.getByRole("switch", { name: "Single-key shortcuts" }).click();
+  await page.goto(team.issuesUrl);
+  await expect(issueRow(page, "Shortcut switch issue")).toBeVisible({ timeout: 15_000 });
+  await focusPage(page);
+  await page.keyboard.press("c");
+  await expect(page.getByRole("dialog", { name: "New issue" })).toBeVisible();
+});
+
+test("below 1024px: / opens the filter box, L falls back to the palette, Esc clears the focus", async ({ team }) => {
+  const page = team.a.page;
+  await page.setViewportSize({ width: 800, height: 900 });
+  await openLive(page, team.issuesUrl);
+  await createIssue(page, "Narrow keyboard issue");
+  await focusPage(page);
+  await page.keyboard.press("/");
+  await expect(page.getByRole("searchbox", { name: "Filter issues" })).toBeFocused();
+  await focusPage(page);
+  await page.keyboard.press("j");
+  await expect(page.locator("[data-focused]")).toHaveCount(1);
+  // The row shows no labels picker below 1024px: L opens the palette's labels page for the issue.
+  await page.keyboard.press("l");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await expect(palette).toBeVisible();
+  await expect(palette.getByRole("combobox")).toHaveAttribute("placeholder", "Change labels…");
+  await page.keyboard.press("Escape");
+  await expect(palette).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-focused]")).toHaveCount(0);
+});
+
+test("a viewer's S and L open nothing", async ({ team }) => {
+  await openLive(team.a.page, team.issuesUrl);
+  await createIssue(team.a.page, "Viewer keyboard issue");
+  const page = team.viewer.page;
+  await openLive(page, team.issuesUrl);
+  await expect(issueRow(page, "Viewer keyboard issue")).toBeVisible();
+  await focusPage(page);
+  await page.keyboard.press("j");
+  await expect(page.locator("[data-focused]")).toHaveCount(1);
+  for (const key of ["s", "l", "p", "a"]) await page.keyboard.press(key);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
