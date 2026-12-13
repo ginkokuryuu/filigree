@@ -7,8 +7,9 @@
 // - `user_uploads`: uploads per user in the current hour, reset in place when the hour changes, so the
 //   table never grows past the number of uploaders. `WITHOUT ROWID` (no autoindex): 1 row written each.
 //   It also holds the user's avatar: the size of the object at `avatars/<userId>` (`avatar_bytes`) and the
-//   lock of an avatar upload in flight (`avatar_pending_until`), so a replacement frees exactly the bytes
-//   R2 replaces and concurrent uploads never free them twice.
+//   lock of an avatar upload in flight (`avatar_pending_until`, owned by `avatar_lock`, a token only that
+//   upload holds), so a replacement frees exactly the bytes R2 replaces and concurrent uploads never free
+//   them twice. The daily reconcile corrects `avatar_bytes` from the sizes it lists.
 // - `sweep` (one row): the daily reconcile's schedule and its progress through `FILES.list`, with the
 //   pages listed so far (each a Class A operation, counted in `class_a_month` when the sweep ends).
 //
@@ -30,7 +31,11 @@ import { migrate, type Migration } from "../workspace/migrate";
 /** The name of the cap a refused upload or read hit (the 429, 503 and 507 bodies' `limit`). */
 export type QuotaLimit = "user_uploads_per_hour" | "deployment_uploads_per_day" | "monthly_uploads" | "monthly_downloads" | "storage";
 /** `avatar_busy`: another avatar upload by the same user is in flight (409); not a cap. */
-export type QuotaVerdict = { ok: true } | { ok: false; limit: QuotaLimit | "avatar_busy" };
+/** `lock`: an avatar upload's lock token, which `avatarStored` and `release` must present. */
+export type QuotaVerdict = { ok: true; lock?: string } | { ok: false; limit: QuotaLimit | "avatar_busy" };
+
+/** A failed avatar upload, as `release` takes it: whose, and the lock its reservation returned. */
+export type AvatarLock = { userId: string; lock: string };
 
 /** The limits `reserve` checks. */
 export type UploadLimits = Pick<AttachmentLimits, "storageCapBytes" | "monthlyUploads" | "userUploadsPerHour" | "deploymentUploadsPerDay">;
@@ -74,6 +79,15 @@ export const QUOTA_MIGRATIONS: readonly Migration[] = [
       sql.exec("ALTER TABLE user_uploads ADD COLUMN avatar_bytes INTEGER NOT NULL DEFAULT 0");
       sql.exec("ALTER TABLE user_uploads ADD COLUMN avatar_pending_until INTEGER NOT NULL DEFAULT 0");
       sql.exec("ALTER TABLE sweep ADD COLUMN pages INTEGER NOT NULL DEFAULT 0");
+    },
+  },
+  {
+    // Fix round 2: the avatar lock's owner (a token only the upload that took it holds), and when the
+    // avatar was last reserved, so the reconcile never corrects a size newer than its list.
+    version: 3,
+    up: (sql) => {
+      sql.exec("ALTER TABLE user_uploads ADD COLUMN avatar_lock TEXT");
+      sql.exec("ALTER TABLE user_uploads ADD COLUMN avatar_at INTEGER NOT NULL DEFAULT 0");
     },
   },
 ];
@@ -181,6 +195,7 @@ export function reserveUpload(
   if (bytes > 0 && stored > limits.storageCapBytes) return refuse("storage");
   const avatarBytes = avatar ? bytes : (user?.avatar_bytes ?? 0);
   const pendingUntil = avatar ? now + AVATAR_LOCK_MS : (user?.avatar_pending_until ?? 0);
+  const lock = avatar ? crypto.randomUUID() : null;
   const rowsWritten = storage.transactionSync(
     () =>
       writeUsage(sql, {
@@ -191,27 +206,34 @@ export function reserveUpload(
         uploadsDay: u.uploadsDay + 1,
       }) +
       sql.exec(
-        `INSERT INTO user_uploads (user_id, hour, count, avatar_bytes, avatar_pending_until) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO user_uploads (user_id, hour, count, avatar_bytes, avatar_pending_until, avatar_lock, avatar_at) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id) DO UPDATE SET hour = excluded.hour, count = excluded.count,
-           avatar_bytes = excluded.avatar_bytes, avatar_pending_until = excluded.avatar_pending_until`,
+           avatar_bytes = excluded.avatar_bytes, avatar_pending_until = excluded.avatar_pending_until,
+           avatar_lock = CASE WHEN ? THEN excluded.avatar_lock ELSE avatar_lock END,
+           avatar_at = CASE WHEN ? THEN excluded.avatar_at ELSE avatar_at END`,
         userId,
         hour,
         userCount + 1,
         avatarBytes,
         pendingUntil,
+        lock,
+        avatar ? now : 0,
+        avatar ? 1 : 0,
+        avatar ? 1 : 0,
       ).rowsWritten,
   );
-  return { ok: true, rowsWritten };
+  return lock === null ? { ok: true, rowsWritten } : { ok: true, lock, rowsWritten };
 }
 
 /**
  * Returns a reservation's bytes after a failed put or add. Only the bytes: the upload still counts
  * against the rate limits and the month (a failed put may still have been a Class A operation, and
- * failing must not dodge a limit). 1 row. With `avatarOf`, a failed avatar upload whose key the route
- * deleted: the user has no avatar left (`avatar_bytes` 0; the old size was freed by the reservation) and
- * the lock goes: 1 more row.
+ * failing must not dodge a limit). 1 row. With `avatar`, a failed avatar upload whose key the route
+ * deleted: if it still owns the lock, the user has no avatar left (`avatar_bytes` 0; the old size was
+ * freed by the reservation) and the lock goes: 1 more row. An upload whose lock lapsed and was taken by a
+ * newer one changes nothing of the newer one's.
  */
-export function releaseUpload(storage: DurableObjectStorage, bytes: number, avatarOf?: string): number {
+export function releaseUpload(storage: DurableObjectStorage, bytes: number, avatar?: AvatarLock): number {
   const sql = storage.sql;
   return storage.transactionSync(() => {
     let rows = sql.exec(
@@ -219,16 +241,50 @@ export function releaseUpload(storage: DurableObjectStorage, bytes: number, avat
       bytes,
       bytes,
     ).rowsWritten;
-    if (avatarOf !== undefined) {
-      rows += sql.exec("UPDATE user_uploads SET avatar_bytes = 0, avatar_pending_until = 0 WHERE user_id = ?", avatarOf).rowsWritten;
+    if (avatar !== undefined) {
+      rows += sql.exec(
+        "UPDATE user_uploads SET avatar_bytes = 0, avatar_pending_until = 0, avatar_lock = NULL WHERE user_id = ? AND avatar_lock = ?",
+        avatar.userId,
+        avatar.lock,
+      ).rowsWritten;
     }
     return rows;
   });
 }
 
-/** An avatar upload was stored and recorded: its lock goes (`avatar_bytes` already holds its size). 1 row. */
-export function avatarStored(sql: SqlStorage, userId: string): number {
-  return sql.exec("UPDATE user_uploads SET avatar_pending_until = 0 WHERE user_id = ?", userId).rowsWritten;
+/**
+ * An avatar upload was stored and recorded: its lock goes (`avatar_bytes` already holds its size), if it
+ * still owns it. 1 row (0 when a newer upload holds the lock).
+ */
+export function avatarStored(sql: SqlStorage, userId: string, lock: string): number {
+  return sql.exec(
+    "UPDATE user_uploads SET avatar_pending_until = 0, avatar_lock = NULL WHERE user_id = ? AND avatar_lock = ?",
+    userId,
+    lock,
+  ).rowsWritten;
+}
+
+const AVATAR_PREFIX = "avatars/";
+
+/**
+ * The reconcile's avatar correction for one list page: each listed avatar's recorded size becomes the size
+ * R2 holds, unless an upload of it is in flight or was reserved after the list began (`listedAt`). Writes
+ * a row only where the size was wrong.
+ */
+function correctAvatars(sql: SqlStorage, objects: readonly { key: string; size: number }[], listedAt: number): number {
+  let rows = 0;
+  for (const o of objects) {
+    if (!o.key.startsWith(AVATAR_PREFIX)) continue;
+    rows += sql.exec(
+      `UPDATE user_uploads SET avatar_bytes = ? WHERE user_id = ? AND avatar_bytes <> ? AND avatar_pending_until <= ? AND avatar_at < ?`,
+      o.size,
+      o.key.slice(AVATAR_PREFIX.length),
+      o.size,
+      listedAt,
+      listedAt,
+    ).rowsWritten;
+  }
+  return rows;
 }
 
 /** Subtracts the bytes of objects deleted after a removal. 1 row. */
@@ -261,7 +317,8 @@ export function readSweep(sql: SqlStorage): SweepRow {
  * with more after it saves its progress and its page count (1 row); the last page sets stored bytes to
  * what R2 holds plus the bytes reserved since the sweep started (an upload in flight may not be listed
  * yet), adds the sweep's `FILES.list` calls to `class_a_month` (each is a Class A operation), and ends
- * the sweep (2 rows). The bounded drifts of a sweep are listed in decision 0006.
+ * the sweep (2 rows). Every page also corrects the recorded size of each avatar it lists (a row per
+ * correction, none when the size was right). The bounded drifts of a sweep are listed in decision 0006.
  */
 export async function sweepPage(
   storage: DurableObjectStorage,
@@ -275,18 +332,23 @@ export async function sweepPage(
     const reservedAtStart = readUsage(sql, now).reservedTotal;
     sweep = { due_at: nextSweepAt(now), running: 1, cursor: null, listed_bytes: 0, reserved_at_start: reservedAtStart, pages: 0 };
   }
+  const listedAt = Date.now();
   const page = await files.list({ limit: pageSize, ...(sweep.cursor === null ? {} : { cursor: sweep.cursor }) });
   const listed = sweep.listed_bytes + page.objects.reduce((sum, o) => sum + o.size, 0);
   const pages = sweep.pages + 1;
   if (page.truncated) {
-    const rowsWritten = sql.exec(
-      "UPDATE sweep SET due_at = ?, running = 1, cursor = ?, listed_bytes = ?, reserved_at_start = ?, pages = ? WHERE id = 1",
-      sweep.due_at,
-      page.cursor,
-      listed,
-      sweep.reserved_at_start,
-      pages,
-    ).rowsWritten;
+    const rowsWritten = storage.transactionSync(
+      () =>
+        correctAvatars(sql, page.objects, listedAt) +
+        sql.exec(
+          "UPDATE sweep SET due_at = ?, running = 1, cursor = ?, listed_bytes = ?, reserved_at_start = ?, pages = ? WHERE id = 1",
+          sweep.due_at,
+          page.cursor,
+          listed,
+          sweep.reserved_at_start,
+          pages,
+        ).rowsWritten,
+    );
     return { done: false, rowsWritten };
   }
   // Read after the list's await: reservations made meanwhile count.
@@ -294,6 +356,7 @@ export async function sweepPage(
   const reservedSince = Math.max(0, u.reservedTotal - sweep.reserved_at_start);
   const rowsWritten = storage.transactionSync(
     () =>
+      correctAvatars(sql, page.objects, listedAt) +
       writeUsage(sql, { ...u, storedBytes: listed + reservedSince, classAMonth: u.classAMonth + pages }) +
       sql.exec(
         "UPDATE sweep SET due_at = ?, running = 0, cursor = NULL, listed_bytes = 0, reserved_at_start = 0, pages = 0 WHERE id = 1",
@@ -331,20 +394,22 @@ export class QuotaObject extends DurableObject<Env> {
     markRoute(this.env, "quota rpc reserve", isolateStart.next());
     const now = Date.now();
     const r = reserveUpload(this.ctx.storage, userId, bytes, limits, now, avatar);
+    // After the reservation is committed, nothing may fail the call (the route would release nothing).
     await this.sweepIfDue(now);
-    return r.ok ? { ok: true } : { ok: false, limit: r.limit };
+    if (!r.ok) return { ok: false, limit: r.limit };
+    return r.lock === undefined ? { ok: true } : { ok: true, lock: r.lock };
   }
 
-  /** Returns a failed upload's bytes (never its count against the rate limits); `avatarOf` for an avatar's. */
-  async release(bytes: number, avatarOf?: string): Promise<void> {
+  /** Returns a failed upload's bytes (never its count against the rate limits); `avatar` for an avatar's. */
+  async release(bytes: number, avatar?: AvatarLock): Promise<void> {
     markRoute(this.env, "quota rpc release", isolateStart.next());
-    releaseUpload(this.ctx.storage, bytes, avatarOf);
+    releaseUpload(this.ctx.storage, bytes, avatar);
   }
 
-  /** An avatar upload was stored and recorded: its lock goes. */
-  async avatarStored(userId: string): Promise<void> {
+  /** An avatar upload was stored and recorded: its lock goes, if `lock` still owns it. */
+  async avatarStored(userId: string, lock: string): Promise<void> {
     markRoute(this.env, "quota rpc avatarStored", isolateStart.next());
-    avatarStored(this.ctx.storage.sql, userId);
+    avatarStored(this.ctx.storage.sql, userId, lock);
   }
 
   /** Subtracts the bytes of objects deleted after an `attachment.remove`. */
@@ -410,11 +475,19 @@ export class QuotaObject extends DurableObject<Env> {
     this.flushDueAt = null;
   }
 
-  /** A call that finds the daily sweep due (and none running) sets the alarm to run it now. */
+  /**
+   * A call that finds a sweep running (its alarm may have been dropped, say after its retries ran out) or
+   * the daily sweep due sets the alarm to run it now; a no-op when that alarm is already set. Never
+   * throws: it runs after the caller's own write is committed, and an error is logged.
+   */
   private async sweepIfDue(now: number): Promise<void> {
     if (this.env.FILES === undefined) return;
-    const sweep = readSweep(this.ctx.storage.sql);
-    if (sweep.running === 0 && now >= sweep.due_at) await this.arm(now);
+    try {
+      const sweep = readSweep(this.ctx.storage.sql);
+      if (sweep.running === 1 || now >= sweep.due_at) await this.arm(now);
+    } catch (e) {
+      console.error("filigree: arming the reconcile sweep failed", e);
+    }
   }
 
   /**

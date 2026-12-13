@@ -97,18 +97,32 @@ describe("avatars", () => {
     await createWorkspace(owner);
     const cookie = (await signIn(owner)).cookie;
     await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 9000));
-    // Five at once, each a different size: one runs, the others are told one is in flight.
-    const sizes = [100, 200, 300, 400, 500];
-    const answers = await Promise.all(sizes.map((size) => putAvatar(cookie, sampleFile(SIGNATURES.png, size))));
-    const statuses = answers.map((r) => r.status).sort();
-    expect(statuses.filter((s) => s === 200).length).toBeGreaterThanOrEqual(1);
-    expect(statuses).toContain(409);
-    expect(statuses.every((s) => s === 200 || s === 409)).toBe(true);
-    for (const r of answers.filter((a) => a.status === 409)) expect(await r.json()).toEqual({ error: "avatar_upload_in_progress" });
-    const kept = (await env.FILES!.head(`avatars/${owner}`))!.size;
-    expect(sizes).toContain(kept);
-    expect((await usage()).storedBytes).toBe(kept);
-    // Then sequential replacements stay exact.
+    // The first replacement is held inside its put, so the others certainly overlap it.
+    const real = env.FILES!;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    let entered!: () => void;
+    const inPut = new Promise<void>((resolve) => (entered = resolve));
+    const held = {
+      put: async (key: string, value: ReadableStream, options?: R2PutOptions) => {
+        entered();
+        await gate;
+        return real.put(key, value, options);
+      },
+      delete: (key: string) => real.delete(key),
+    } as unknown as R2Bucket;
+    const first = putAvatar(cookie, sampleFile(SIGNATURES.png, 100), { FILES: held });
+    await inPut;
+    const others = await Promise.all([200, 300, 400, 500].map((size) => putAvatar(cookie, sampleFile(SIGNATURES.png, size))));
+    for (const r of others) {
+      expect(r.status).toBe(409);
+      expect(await r.json()).toEqual({ error: "avatar_upload_in_progress" });
+    }
+    open();
+    expect((await first).status).toBe(200);
+    expect((await env.FILES!.head(`avatars/${owner}`))!.size).toBe(100);
+    expect((await usage()).storedBytes).toBe(100);
+    // Unlocked: sequential replacements stay exact.
     await uploadAvatar(cookie, sampleFile(SIGNATURES.gif, 777));
     expect((await usage()).storedBytes).toBe(777);
   });

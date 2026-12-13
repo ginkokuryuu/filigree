@@ -3,7 +3,7 @@
 // with the daily reconcile sweep.
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AVATAR_LOCK_MS,
   FLUSH_DELAY_MS,
@@ -105,15 +105,18 @@ describe("counters", () => {
       const s = state.storage;
       const now = Date.now();
       const stored = () => readUsage(s.sql, now).storedBytes;
+      const lockOf = (r: ReturnType<typeof reserveUpload>) => (r.ok ? r.lock! : "");
       const out: unknown[] = [];
-      out.push(reserveUpload(s, "u1", 200, BIG, now, true).ok, stored(), readAvatar(s.sql, "u1", now));
+      const first = reserveUpload(s, "u1", 200, BIG, now, true);
+      out.push(first.ok, typeof lockOf(first), stored(), readAvatar(s.sql, "u1", now));
       // While the first is in flight, a second avatar upload is refused, and so frees nothing.
       out.push(reserveUpload(s, "u1", 50, BIG, now, true), stored());
-      avatarStored(s.sql, "u1");
+      avatarStored(s.sql, "u1", lockOf(first));
       // Replacing 200 bytes with 50.
-      out.push(reserveUpload(s, "u1", 50, BIG, now, true).ok, stored());
+      const second = reserveUpload(s, "u1", 50, BIG, now, true);
+      out.push(second.ok, stored());
       // That upload fails: its key was deleted, so no avatar is left and nothing more is freed later.
-      releaseUpload(s, 50, "u1");
+      releaseUpload(s, 50, { userId: "u1", lock: lockOf(second) });
       out.push(stored(), readAvatar(s.sql, "u1", now));
       // A lock whose outcome never came lapses.
       reserveUpload(s, "u1", 70, BIG, now, true);
@@ -122,6 +125,7 @@ describe("counters", () => {
     });
     expect(steps).toEqual([
       true,
+      "string",
       200,
       { bytes: 200, locked: true },
       { ok: false, limit: "avatar_busy", rowsWritten: 0 },
@@ -135,6 +139,57 @@ describe("counters", () => {
     ]);
   });
 
+  it("only the upload that holds the avatar lock clears it: a lapsed one cannot unlock or zero a newer one", async () => {
+    const result = await inQuota((_i, state) => {
+      const s = state.storage;
+      const now = Date.now();
+      const later = now + AVATAR_LOCK_MS + 1;
+      const old = reserveUpload(s, "u1", 300, BIG, now, true);
+      // The old upload's lock lapses and a newer upload takes it.
+      const newer = reserveUpload(s, "u1", 120, BIG, later, true);
+      const oldLock = old.ok ? old.lock! : "";
+      const newerLock = newer.ok ? newer.lock! : "";
+      // The old upload's outcome arrives late: neither its success nor its failure touches the newer one's.
+      const staleStored = avatarStored(s.sql, "u1", oldLock);
+      const staleRelease = releaseUpload(s, 300, { userId: "u1", lock: oldLock });
+      const afterStale = readAvatar(s.sql, "u1", later);
+      const ownStored = avatarStored(s.sql, "u1", newerLock);
+      return { staleStored, staleRelease, afterStale, ownStored, after: readAvatar(s.sql, "u1", later) };
+    });
+    expect(result).toEqual({
+      staleStored: 0,
+      // The bytes only.
+      staleRelease: 1,
+      afterStale: { bytes: 120, locked: true },
+      ownStored: 1,
+      after: { bytes: 120, locked: false },
+    });
+  });
+
+  it("the reconcile corrects each listed avatar's recorded size from R2, skipping one in flight", async () => {
+    // u1's upload died before its put landed: 900 recorded, 400 still in R2. u2's upload is in flight.
+    await env.FILES!.put("avatars/u1", new Uint8Array(400));
+    await env.FILES!.put("avatars/u2", new Uint8Array(250));
+    await inQuota((_i, state) => {
+      const before = Date.now() - AVATAR_LOCK_MS - 1000;
+      reserveUpload(state.storage, "u1", 900, BIG, before, true);
+      reserveUpload(state.storage, "u2", 600, BIG, Date.now(), true);
+    });
+    const r = await inQuota((_i, state) => sweepPage(state.storage, env.FILES!, Date.now()));
+    // The reconcile (usage), the end of the sweep, and u1's one correction.
+    expect(r).toEqual({ done: true, rowsWritten: 3 });
+    const sizes = await inQuota((_i, state) => [readAvatar(state.storage.sql, "u1", Date.now()), readAvatar(state.storage.sql, "u2", Date.now())]);
+    expect(sizes).toEqual([
+      { bytes: 400, locked: false },
+      { bytes: 600, locked: true },
+    ]);
+    // So u1's next replacement frees what R2 really replaces.
+    await inQuota((_i, state) => reserveUpload(state.storage, "u1", 100, BIG, Date.now(), true));
+    // The sweep counted u2 as the 250 R2 held (its upload was in flight: a bounded under-count, decision
+    // 0006); u1 now frees its real 400.
+    expect((await usage()).storedBytes).toBe(400 + 250 - 400 + 100);
+  });
+
   it("rows written stay in budget (the quota object's rows per upload, release, removal and flush)", async () => {
     const rows = await inQuota((_i, state) => {
       const s = state.storage;
@@ -144,12 +199,14 @@ describe("counters", () => {
       const otherUser = reserveUpload(s, "u2", 10, BIG, now).rowsWritten;
       const nextHour = reserveUpload(s, "u1", 10, BIG, now + 3_600_000).rowsWritten;
       const refused = reserveUpload(s, "u1", 10, { ...BIG, storageCapBytes: 0 }, now).rowsWritten;
+      const avatarA = reserveUpload(s, "u3", 10, BIG, now, true);
+      const avatarB = reserveUpload(s, "u4", 10, BIG, now, true);
       return {
         uploads: [first, again, otherUser, nextHour, refused],
-        avatar: reserveUpload(s, "u3", 10, BIG, now, true).rowsWritten,
-        avatarStored: avatarStored(s.sql, "u3"),
+        avatar: avatarA.rowsWritten,
+        avatarStored: avatarStored(s.sql, "u3", avatarA.ok ? avatarA.lock! : ""),
         release: releaseUpload(s, 10),
-        avatarRelease: releaseUpload(s, 10, "u3"),
+        avatarRelease: releaseUpload(s, 10, { userId: "u4", lock: avatarB.ok ? avatarB.lock! : "" }),
         removal: removeBytes(s.sql, 10),
         flush: flushReads(s.sql, readUsage(s.sql, now).month, 3),
       };
@@ -246,6 +303,38 @@ describe("one alarm for the flush and the sweep", () => {
     expect(await alarm()).toBeNull();
   });
 
+  it("a reservation stands even when arming the due sweep fails", async () => {
+    await inQuota((instance, state) => {
+      state.storage.sql.exec("UPDATE sweep SET due_at = ? WHERE id = 1", Date.now() - 1000);
+      state.storage.setAlarm = () => Promise.reject(new Error("setAlarm failed"));
+      void instance;
+    });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await quota().reserve("u1", 123, BIG)).toEqual({ ok: true });
+    expect(spy).toHaveBeenCalledWith("filigree: arming the reconcile sweep failed", expect.any(Error));
+    expect((await usage()).storedBytes).toBe(123);
+    spy.mockRestore();
+    // A fresh instance has the real setAlarm back.
+    await evictDurableObject(quota());
+  });
+
+  it("reserve and removed resume a running sweep whose alarm was dropped", async () => {
+    await env.FILES!.put("w1/att/a", new Uint8Array(300));
+    for (const call of [() => quota().reserve("u1", 10, BIG), () => quota().removed(10)]) {
+      // A sweep left running with no alarm (its retries ran out), on a fresh instance.
+      await inQuota(async (_i, state) => {
+        state.storage.sql.exec("UPDATE sweep SET running = 1, cursor = NULL, listed_bytes = 0, reserved_at_start = 0, pages = 0, due_at = ? WHERE id = 1", Date.now() + 86_400_000);
+        await state.storage.deleteAlarm();
+      });
+      await evictDurableObject(quota());
+      expect(await alarm()).toBeNull();
+      await call();
+      // The call set the alarm; Miniflare may already have run it.
+      await runDurableObjectAlarm(quota());
+      expect(await inQuota((_i, state) => readSweep(state.storage.sql).running)).toBe(0);
+    }
+  });
+
   it("one alarm run both flushes the download counts and runs a sweep page", async () => {
     await env.FILES!.put("w1/att/a", new Uint8Array(400));
     await env.FILES!.put("avatars/u1", new Uint8Array(100));
@@ -276,9 +365,11 @@ describe("one alarm for the flush and the sweep", () => {
         const r = await sweepPage(state.storage, env.FILES!, Date.now(), 2);
         return { ...r, sweep: readSweep(state.storage.sql) };
       });
+    expect((await env.FILES!.list()).objects.map((o) => o.key)).toEqual(["w1/att/0", "w1/att/1", "w1/att/2", "w1/att/3", "w1/att/4"]);
     expect(await page()).toMatchObject({ done: false, rowsWritten: 1, sweep: { running: 1, listed_bytes: 300, pages: 1 } });
-    // An upload reserved while the sweep runs, its object not listed yet.
-    await quota().reserve("u1", 77, BIG);
+    // An upload reserved while the sweep runs, its object not listed yet. Through the counting function:
+    // the RPC would also set the running sweep's alarm, and Miniflare would run the next page itself.
+    await inQuota((_i, state) => reserveUpload(state.storage, "u1", 77, BIG, Date.now()));
     expect(await page()).toMatchObject({ done: false, rowsWritten: 1, sweep: { running: 1, listed_bytes: 1000, pages: 2 } });
     // The last page: the reconcile (usage, with the 3 lists) and the end of the sweep.
     expect(await page()).toMatchObject({ done: true, rowsWritten: 2, sweep: { running: 0, listed_bytes: 0, pages: 0 } });

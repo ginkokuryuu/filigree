@@ -66,7 +66,9 @@ avatarRoutes.put("/me/avatar", requireFiles, requireSession, async (c) => {
   // On a failure the key is deleted, old avatar included: the release returns the new bytes and records
   // the avatar as gone (the old bytes stay freed), and the D1 row is cleared to match.
   const key = avatarKey(user.id);
-  const release = releaser(c.env, file.length, user.id);
+  // The lock token only this upload holds: an upload whose lock lapsed cannot unlock or zero a newer one.
+  const lock = verdict.lock ?? "";
+  const release = releaser(c.env, file.length, { userId: user.id, lock });
   const undo = async () => {
     await release();
     await c.env.DB.prepare("UPDATE user SET avatar_version = NULL, avatar_size = NULL WHERE id = ?")
@@ -88,7 +90,7 @@ avatarRoutes.put("/me/avatar", requireFiles, requireSession, async (c) => {
   }
   // Unlocks the user's avatar. If this call is lost, the lock lapses after `AVATAR_LOCK_MS`.
   await quotaStub(c.env)
-    .avatarStored(user.id)
+    .avatarStored(user.id, lock)
     .catch((e: unknown) => console.error("filigree: unlocking an avatar upload failed", user.id, e));
   return c.json({ image: avatarUrl(user.id, version) });
 });

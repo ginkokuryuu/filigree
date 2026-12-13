@@ -20,7 +20,7 @@ import { downloadHeaders, parseRange } from "../attachments/headers";
 import { SNIFF_BYTES, sniff } from "../attachments/sniff";
 import { attachmentKey, attachmentLimits, attachmentsEnabled, type AttachmentLimits } from "../config/attachments";
 import type { Env } from "../env";
-import type { QuotaVerdict } from "../quota/object";
+import type { AvatarLock, QuotaVerdict } from "../quota/object";
 import { quotaStub } from "../quota/stub";
 import { downloadTarget, projectHostStub, uploadTarget } from "../workspace/cross-project";
 import type { ApplyResult } from "../workspace/apply";
@@ -94,13 +94,14 @@ export async function storeFile(c: FileContext, key: string, file: IncomingFile,
 }
 
 /**
- * Returns a reservation's bytes, logging a failure (the daily reconcile corrects the count). `avatarOf`:
- * a failed avatar upload's user, whose avatar the quota object then records as gone and unlocks.
+ * Returns a reservation's bytes, logging a failure (the daily reconcile corrects the count). `avatar`: a
+ * failed avatar upload's user and lock, whose avatar the quota object then records as gone and unlocks
+ * (if that upload still owns the lock).
  */
-export function releaser(env: Env, bytes: number, avatarOf?: string): () => Promise<void> {
+export function releaser(env: Env, bytes: number, avatar?: AvatarLock): () => Promise<void> {
   return () =>
     quotaStub(env)
-      .release(bytes, avatarOf)
+      .release(bytes, avatar)
       .catch((e: unknown) => console.error("filigree: releasing an upload reservation failed", bytes, e));
 }
 
