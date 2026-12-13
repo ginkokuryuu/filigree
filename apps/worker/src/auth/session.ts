@@ -62,25 +62,38 @@ export async function createDevSession(db: D1Database, userId: string): Promise<
   return { token };
 }
 
-/** The session's user, from one query joining `session` and `user`; null when unknown or expired. */
-export async function validateSession(
-  db: D1Database,
-  token: string,
-): Promise<{ user: SessionUser; expiresAt: number; sessionId: string; avatar: UploadedAvatar | null } | null> {
-  if (!TOKEN_SHAPE.test(token)) return null;
-  const row = await db
-    .prepare(
-      "SELECT u.id, u.name, u.email, u.image, u.avatar_version AS avatarVersion, u.avatar_size AS avatarSize, s.expires_at AS expiresAt, s.id AS sessionId FROM session s JOIN user u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
-    )
-    .bind(await sha256(token), Date.now())
-    .first<SessionUser & { avatarVersion: number | null; avatarSize: number | null; expiresAt: number; sessionId: string }>();
-  if (!row) return null;
+/** A valid session as `validateSession` reads it. */
+export type ValidSession = { user: SessionUser; expiresAt: number; sessionId: string; avatar: UploadedAvatar | null };
+
+/**
+ * The session lookup, in parts, so a route can read the session and its own rows in one statement
+ * (`POST /api/invites/:token/accept`) under exactly the rules `validateSession` applies: the columns
+ * `sessionFromRow` reads, the join, and the condition, which binds `?1` to the token's SHA-256 and `?2`
+ * to now (an expired session matches nothing).
+ */
+export const SESSION_COLUMNS =
+  "u.id, u.name, u.email, u.image, u.avatar_version AS avatarVersion, u.avatar_size AS avatarSize, s.expires_at AS expiresAt, s.id AS sessionId";
+export const SESSION_FROM = "session s JOIN user u ON u.id = s.user_id";
+export const SESSION_WHERE = "s.token_hash = ?1 AND s.expires_at > ?2";
+export type SessionRow = SessionUser & { avatarVersion: number | null; avatarSize: number | null; expiresAt: number; sessionId: string };
+
+const SESSION_SQL = `SELECT ${SESSION_COLUMNS} FROM ${SESSION_FROM} WHERE ${SESSION_WHERE}`;
+
+/** A row of `SESSION_COLUMNS` as the session. */
+export function sessionFromRow(row: SessionRow): ValidSession {
   return {
     user: { id: row.id, name: row.name, email: row.email, image: row.image },
     expiresAt: row.expiresAt,
     sessionId: row.sessionId,
     avatar: row.avatarVersion === null ? null : { version: row.avatarVersion, size: row.avatarSize ?? 0 },
   };
+}
+
+/** The session's user, from one query joining `session` and `user`; null when unknown or expired. */
+export async function validateSession(db: D1Database, token: string): Promise<ValidSession | null> {
+  if (!TOKEN_SHAPE.test(token)) return null;
+  const row = await db.prepare(SESSION_SQL).bind(await sha256(token), Date.now()).first<SessionRow>();
+  return row ? sessionFromRow(row) : null;
 }
 
 /** Most workspaces one user is listed in (`GET /api/me`) and signed out of (sign-out's socket closes). */

@@ -165,6 +165,74 @@ export function api(method: "GET" | "POST" | "DELETE", path: string, cookie: str
   );
 }
 
+/** One call a `countingD1` binding saw: the method, and the SQL of its statement(s). */
+export type D1Call = { kind: "first" | "all" | "raw" | "run" | "batch"; sql: string[] };
+
+/**
+ * A D1 binding that records every round trip it makes (`calls`), for tests that pin a route's I/O shape.
+ * `shape()` gives "read" for a statement read or a batch of SELECTs only, `write:<method>` for anything else.
+ */
+export function countingD1(target: D1Database): { db: D1Database; calls: D1Call[]; shape: () => string[]; reset: () => void } {
+  const calls: D1Call[] = [];
+  function instrument(stmt: D1PreparedStatement, sql: string): D1PreparedStatement {
+    const s = stmt as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const kind of ["first", "all", "raw", "run"] as const) {
+      const original = s[kind]!.bind(stmt);
+      s[kind] = (...args: unknown[]) => {
+        calls.push({ kind, sql: [sql] });
+        return original(...args);
+      };
+    }
+    const bind = s.bind!.bind(stmt);
+    s.bind = (...args: unknown[]) => instrument(bind(...args) as D1PreparedStatement, sql);
+    Object.defineProperty(stmt, "sqlText", { value: sql });
+    return stmt;
+  }
+  const db = new Proxy(target, {
+    get(t, prop) {
+      if (prop === "prepare") return (sql: string) => instrument(t.prepare(sql), sql);
+      if (prop === "batch") {
+        return (stmts: D1PreparedStatement[]) => {
+          calls.push({ kind: "batch", sql: stmts.map((s) => (s as unknown as { sqlText: string }).sqlText) });
+          return t.batch(stmts);
+        };
+      }
+      const value = Reflect.get(t, prop) as unknown;
+      return typeof value === "function" ? value.bind(t) : value;
+    },
+  });
+  return {
+    db,
+    calls,
+    shape: () => calls.map((c) => (c.kind !== "run" && c.sql.every((s) => /^\s*SELECT\b/i.test(s)) ? "read" : `write:${c.kind}`)),
+    reset: () => void calls.splice(0),
+  };
+}
+
+/** A workspace object namespace that records the name of every RPC method called on its stubs (`rpcs`). */
+export function countingObjects(target: DurableObjectNamespace<WorkspaceObject>): { ns: DurableObjectNamespace<WorkspaceObject>; rpcs: string[] } {
+  const rpcs: string[] = [];
+  const wrap = (stub: Stub): Stub =>
+    new Proxy(stub, {
+      get(t, prop) {
+        const value = Reflect.get(t, prop) as unknown;
+        if (typeof prop !== "string" || typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          rpcs.push(prop);
+          return Reflect.apply(value, t, args) as unknown; // not `.apply`: the stub would send it as an RPC
+        };
+      },
+    });
+  const ns = new Proxy(target, {
+    get(t, prop) {
+      if (prop === "getByName") return (...args: Parameters<typeof t.getByName>) => wrap(t.getByName(...args));
+      const value = Reflect.get(t, prop) as unknown;
+      return typeof value === "function" ? value.bind(t) : value;
+    },
+  });
+  return { ns, rpcs };
+}
+
 export type UpgradeOptions = {
   /** The `Origin` header; null sends none. Default: `ORIGIN`. */
   origin?: string | null;

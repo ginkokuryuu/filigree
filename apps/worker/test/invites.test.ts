@@ -5,7 +5,7 @@ import type { Role } from "@filigree/domain";
 import { PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
-import { addMember, api, createWorkspace, openSocket, ORIGIN, signIn } from "./helpers";
+import { addMember, api, countingD1, countingObjects, createWorkspace, openSocket, ORIGIN, signIn } from "./helpers";
 import {
   BASE,
   count,
@@ -255,6 +255,31 @@ describe("invite bypass of the sign-up allowlist", () => {
     }
   });
 
+  it("a well-formed token that names no invite neither bypasses nor redirects; a returning user's invite still lands", async () => {
+    // The invite is read in the same statement as the account lookup (task invite-cpu): either side may be absent.
+    const unknown = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const outsider = `${uid("out")}@elsewhere.example`;
+    const refused = await oauthSignIn(listed, "google", { sub: uid("g"), email: outsider, email_verified: true }, unknown);
+    expect(refused.error).toBe("signup_not_allowed");
+    expect(await usersByEmail(outsider)).toHaveLength(0);
+    const insider = await oauthSignIn(listed, "google", { sub: uid("g"), email: `${uid("in")}@allowed.example`, email_verified: true }, unknown);
+    expect(insider.location).toBe("/?signed-in=1");
+
+    // A returning user (rule 1) and an existing user linking a second provider (rule 2), each with a valid invite.
+    const ws = await setup();
+    const { token, id } = await insertInvite(ws, { maxUses: 1 });
+    const email = `${uid("back")}@allowed.example`;
+    const sub = uid("g");
+    await oauthSignIn(listed, "google", { sub, email, email_verified: true });
+    const back = await oauthSignIn(listed, "google", { sub, email, email_verified: true }, token);
+    expect(back.location).toBe(`/invite/${token}?signed-in=1`);
+    const linked = await oauthSignIn(listed, "github", { id: Math.floor(Math.random() * 1e9), login: uid("gh"), email, verified: true }, token);
+    expect(linked.location).toBe(`/invite/${token}?signed-in=1`);
+    expect(await usersByEmail(email)).toHaveLength(1);
+    // Neither was a sign-up, so neither counted one.
+    expect((await inviteRow(id)).signups).toBe(0);
+  });
+
   it("a bypass sign-up still requires a verified email", async () => {
     const ws = await setup();
     const { token, id } = await insertInvite(ws);
@@ -280,13 +305,13 @@ describe("invite bypass of the sign-up allowlist", () => {
   it("two bypass sign-ups whose reads both ran first: the later batch fails the CHECK and writes nothing", async () => {
     const ws = await setup();
     const { token, id } = await insertInvite(ws, { maxUses: 1 });
-    // The other sign-up commits between this callback's read (its first batch) and its write (the second).
+    // The other sign-up commits between this callback's read (one statement) and its write (its only batch).
     let batches = 0;
     const racing = new Proxy(env.DB, {
       get(target, prop) {
         if (prop === "batch") {
           return async (stmts: D1PreparedStatement[]) => {
-            if (++batches === 2) await target.prepare("UPDATE invites SET signups = signups + 1 WHERE id = ?").bind(id).run();
+            if (++batches === 1) await target.prepare("UPDATE invites SET signups = signups + 1 WHERE id = ?").bind(id).run();
             return target.batch(stmts);
           };
         }
@@ -298,7 +323,7 @@ describe("invite bypass of the sign-up allowlist", () => {
     const email = `${uid("late")}@elsewhere.example`;
     const r = await oauthSignIn(worker({ ALLOWED_EMAIL_DOMAINS: "allowed.example", DB: racing }), "google", { sub: uid("g"), email, email_verified: true }, token);
     // The read saw a free slot; the write batch failed the CHECK.
-    expect(batches).toBe(2);
+    expect(batches).toBe(1);
     expect(r.error).toBe("signup_not_allowed");
     expect(await usersByEmail(email)).toHaveLength(0);
     expect([await count("user"), await count("session")]).toEqual([users, sessions]);
@@ -468,6 +493,46 @@ describe("invite revocation (review fix round 1)", () => {
     const body = (await (await readInvite(token)).json()) as Record<string, unknown>;
     expect(body.inviterName).toBeNull();
     expect(JSON.stringify(body)).not.toContain("@");
+  });
+
+  it("accept makes one D1 read, one object RPC and one D1 write batch", async () => {
+    // The CPU fix (task invite-cpu): the session, the invite and the D1 membership are one read.
+    const ws = await setup();
+    const { token } = await insertInvite(ws, { role: "member" });
+    const c = uid("c");
+    const cookie = (await signIn(c)).cookie;
+    const d1 = countingD1(env.DB);
+    const objects = countingObjects(env.WORKSPACE);
+    const handler = worker({ DB: d1.db, WORKSPACE: objects.ns });
+    const post = () => handler(new Request(`${ORIGIN}/api/invites/${token}/accept`, { method: "POST", headers: { cookie, origin: ORIGIN } }));
+
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ workspaceId: ws.workspaceId, slug: ws.slug });
+    expect(d1.shape()).toEqual(["read", "write:batch"]);
+    expect(d1.calls[0]).toMatchObject({ kind: "first" });
+    expect(objects.rpcs).toEqual(["addMember"]);
+    expect(await memberRow(ws, c)).toEqual([{ role: "member", name: c }]);
+
+    // Again, already a member: the read and the (idempotent) addMember, nothing written.
+    d1.reset();
+    objects.rpcs.splice(0);
+    expect((await post()).status).toBe(200);
+    expect(d1.shape()).toEqual(["read"]);
+    expect(objects.rpcs).toEqual(["addMember"]);
+  });
+
+  it("accept refuses an expired session, and a session alone does not stand for a token", async () => {
+    const ws = await setup();
+    const { token } = await insertInvite(ws);
+    const c = uid("c");
+    const cookie = (await signIn(c)).cookie;
+    await env.DB.prepare("UPDATE session SET expires_at = ? WHERE user_id = ?").bind(Date.now() - 1, c).run();
+    expect((await accept(token, cookie)).status).toBe(401);
+    expect(await memberRow(ws, c)).toEqual([]);
+    // A malformed session cookie is a 401 before any query; a well-formed but unknown one too.
+    expect((await accept(token, "__Host-filigree_session=x")).status).toBe(401);
+    expect((await accept(token, `__Host-filigree_session=${b64url(crypto.getRandomValues(new Uint8Array(32)))}`)).status).toBe(401);
   });
 
   it("accept repairs a member the object lost while the D1 row stayed", async () => {

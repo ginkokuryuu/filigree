@@ -141,9 +141,6 @@ function clearStateCookie(c: C): void {
   setCookie(c, STATE_COOKIE, "", { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 0 });
 }
 
-/** The invite lookup, run in the same `DB.batch` as `LOOKUP_SQL` when the sign-in carries an invite token. */
-const INVITE_SQL = `SELECT id, ${inviteStateColumns()} FROM invites WHERE token_hash = ?`;
-
 /** The CHECK on `invites` a bypass sign-up fails when another took the last slot first (db/schema.ts). */
 const SIGNUPS_CHECK = /CHECK constraint failed: invites_signups_max\b/;
 
@@ -151,6 +148,16 @@ const SIGNUPS_CHECK = /CHECK constraint failed: invites_signups_max\b/;
 const LOOKUP_SQL =
   "SELECT u.id AS userId, u.email_verified AS emailVerified, 1 AS linked FROM account a JOIN user u ON u.id = a.user_id WHERE a.provider_id = ?1 AND a.account_id = ?2 " +
   "UNION ALL SELECT id, email_verified, 0 FROM user WHERE email = ?3 ORDER BY linked DESC LIMIT 1";
+
+/**
+ * `LOOKUP_SQL` with the invite by its hash (`?4`) folded into the same statement, for a sign-in that carries an
+ * invite token: always one row, whose lookup columns are null when no account or user matched and whose invite
+ * columns are null when no invite has that hash. One statement read like the plain lookup, so a sign-in with an
+ * invite makes the same D1 round trip as one without (task invite-cpu; it was a `DB.batch` of two SELECTs).
+ */
+const LOOKUP_WITH_INVITE_SQL =
+  `SELECT f.userId, f.emailVerified, f.linked, i.id AS inviteId, ${inviteStateColumns("i.")} FROM (SELECT 1) AS one ` +
+  `LEFT JOIN (${LOOKUP_SQL}) AS f ON 1 LEFT JOIN invites i ON i.token_hash = ?4`;
 
 async function callback(c: C, provider: Provider): Promise<Response> {
   // The state cookie is single-use: cleared on every outcome.
@@ -179,23 +186,26 @@ async function callback(c: C, provider: Provider): Promise<Response> {
   const email = id.email === null ? null : normaliseEmail(id.email);
   const emailVerified = id.emailVerified && email !== null;
 
-  // 4. one D1 read: with an invite, the invite lookup goes in the same batch
+  // 4. one D1 read: with an invite, the invite lookup is part of the same statement
   const db = c.env.DB;
   const now = Date.now();
   type Found = { userId: string; emailVerified: number; linked: number };
   let found: Found | null;
   let invite: (InviteState & { id: string }) | null = null;
   try {
-    const lookup = db.prepare(LOOKUP_SQL).bind(provider, id.accountId, email);
     if (inviteToken === null) {
-      found = await lookup.first<Found>();
+      found = await db.prepare(LOOKUP_SQL).bind(provider, id.accountId, email).first<Found>();
     } else {
-      const [accounts, invites] = await db.batch<Found | (InviteState & { id: string })>([
-        lookup,
-        db.prepare(INVITE_SQL).bind(await sha256(inviteToken)),
-      ]);
-      found = (accounts!.results[0] as Found | undefined) ?? null;
-      invite = (invites!.results[0] as (InviteState & { id: string }) | undefined) ?? null;
+      type Row = { [K in keyof Found]: Found[K] | null } & { inviteId: string | null } & InviteState;
+      const row = await db
+        .prepare(LOOKUP_WITH_INVITE_SQL)
+        .bind(provider, id.accountId, email, await sha256(inviteToken))
+        .first<Row>();
+      found = row?.userId == null ? null : { userId: row.userId, emailVerified: row.emailVerified ?? 0, linked: row.linked ?? 0 };
+      if (row?.inviteId != null) {
+        const { expires_at, used_count, max_uses, signups, revoked_at } = row;
+        invite = { id: row.inviteId, expires_at, used_count, max_uses, signups, revoked_at };
+      }
     }
   } catch {
     return refuse(c, "sign_in_failed");

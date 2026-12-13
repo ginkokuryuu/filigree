@@ -6,7 +6,19 @@
 import { inviteRole, type Role } from "@filigree/domain";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { newToken, requireSession, sha256, TOKEN_SHAPE, type SessionVariables } from "../auth/session";
+import {
+  newToken,
+  requireSession,
+  SESSION_COLUMNS,
+  SESSION_FROM,
+  SESSION_WHERE,
+  sessionFromRow,
+  sessionToken,
+  sha256,
+  TOKEN_SHAPE,
+  type SessionRow,
+  type SessionVariables,
+} from "../auth/session";
 import { inviteStateColumns, inviteStatus, type InviteState } from "../db/invites";
 import type { Env } from "../env";
 import { workspaceStub } from "../workspace/cross-project";
@@ -117,55 +129,76 @@ inviteRoutes.get("/invites/:token", async (c) => {
 });
 
 /**
+ * The accept route's one D1 read: the session (under `validateSession`'s rules), the invite by its hash,
+ * its workspace's slug and whether the user is already in the D1 directory. One row while the session is
+ * valid, its invite columns null when no invite has that hash; no row otherwise. `?1` and `?2` are the
+ * session's (session.ts `SESSION_WHERE`), `?3` the invite token's SHA-256.
+ */
+const ACCEPT_READ_SQL = `SELECT ${SESSION_COLUMNS}, i.id AS inviteId, i.workspace_id AS workspaceId, i.role, i.created_by AS createdBy,
+    ${inviteStateColumns("i.")}, w.slug,
+    EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.workspace_id = i.workspace_id AND m.user_id = u.id) AS member
+  FROM ${SESSION_FROM} LEFT JOIN invites i ON i.token_hash = ?3 LEFT JOIN workspaces w ON w.id = i.workspace_id
+  WHERE ${SESSION_WHERE}`;
+type AcceptRead = SessionRow & {
+  inviteId: string | null;
+  workspaceId: string;
+  role: Exclude<Role, "owner">;
+  createdBy: string;
+  slug: string | null;
+  member: number;
+} & InviteState;
+
+/** Counted only when this accept is what adds the membership row (the batch is one transaction). */
+const COUNT_USE_SQL =
+  "UPDATE invites SET used_count = used_count + 1 WHERE id = ? AND NOT EXISTS (SELECT 1 FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?)";
+const JOIN_SQL = "INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING";
+const REVOKE_SQL = "UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?";
+
+/**
  * Joins the workspace. The member is added in the object first (`addMember`, which logs them so other
  * clients see them, and refuses a link whose creator may no longer invite at that role), then the D1
  * membership with the use counted in the same batch: both steps are idempotent, so a retry after a
  * failure in between completes the join. A user already in the D1 directory consumes no use; while the
  * link is valid `addMember` still runs, which repairs a member the object lost. A race on the last use
  * can admit one extra member (accepted).
+ *
+ * CPU (task invite-cpu): the Worker's own work here is a fraction of a millisecond; what costs is each
+ * round trip. So the session check is not the `requireSession` middleware but part of the one D1 read
+ * (`ACCEPT_READ_SQL`), and the route makes three round trips: that read, the RPC, the write batch.
  */
-inviteRoutes.post("/invites/:token/accept", requireSession, async (c) => {
+inviteRoutes.post("/invites/:token/accept", async (c) => {
   c.header("cache-control", "no-store");
+  // The same gates as `requireSession` (401) and then the token's shape (404), both before any query.
+  const cookie = sessionToken(c);
+  if (cookie === undefined || !TOKEN_SHAPE.test(cookie)) return c.json({ error: "unauthenticated" }, 401);
   const token = c.req.param("token");
   if (!TOKEN_SHAPE.test(token)) return c.json({ error: "not_found" }, 404);
-  const user = c.get("user");
   const db = c.env.DB;
-  const invite = await db
-    .prepare(
-      `SELECT i.id, i.workspace_id AS workspaceId, i.role, i.created_by AS createdBy, ${inviteStateColumns("i.")}, w.slug,
-         EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.workspace_id = i.workspace_id AND m.user_id = ?) AS member
-       FROM invites i JOIN workspaces w ON w.id = i.workspace_id WHERE i.token_hash = ?`,
-    )
-    .bind(user.id, await sha256(token))
-    .first<InviteState & { id: string; workspaceId: string; role: Exclude<Role, "owner">; createdBy: string; slug: string; member: number }>();
-  if (!invite) return c.json({ error: "not_found" }, 404);
-  const joined = { workspaceId: invite.workspaceId, slug: invite.slug };
-  const status = inviteStatus(invite, Date.now());
-  if (status !== "valid") return invite.member === 1 ? c.json(joined) : c.json({ error: status }, 410);
+  const [sessionHash, inviteHash] = await Promise.all([sha256(cookie), sha256(token)]);
+  const row = await db.prepare(ACCEPT_READ_SQL).bind(sessionHash, Date.now(), inviteHash).first<AcceptRead>();
+  if (!row) return c.json({ error: "unauthenticated" }, 401);
+  if (row.inviteId === null || row.slug === null) return c.json({ error: "not_found" }, 404);
+  const { user, avatar } = sessionFromRow(row);
+  const joined = { workspaceId: row.workspaceId, slug: row.slug };
+  const status = inviteStatus(row, Date.now());
+  if (status !== "valid") return row.member === 1 ? c.json(joined) : c.json({ error: status }, 410);
 
-  const added = await workspaceStub(c.env, invite.workspaceId).addMember({
+  const added = await workspaceStub(c.env, row.workspaceId).addMember({
     userId: user.id,
     name: user.name ?? user.email,
-    image: profileImage(c.env, user, c.get("avatar")),
-    role: invite.role,
-    invitedBy: invite.createdBy,
+    image: profileImage(c.env, user, avatar),
+    role: row.role,
+    invitedBy: row.createdBy,
   });
   if (added.refused) {
     // The creator was removed or lost the right to invite (a revocation that never landed): close the link.
-    await db.prepare("UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?").bind(Date.now(), invite.id).run();
+    await db.prepare(REVOKE_SQL).bind(Date.now(), row.inviteId).run();
     return c.json({ error: "revoked" }, 410);
   }
-  if (invite.member === 1) return c.json(joined);
+  if (row.member === 1) return c.json(joined);
   await db.batch([
-    // Counted only when this accept is what adds the membership row (the batch is one transaction).
-    db
-      .prepare(
-        "UPDATE invites SET used_count = used_count + 1 WHERE id = ? AND NOT EXISTS (SELECT 1 FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?)",
-      )
-      .bind(invite.id, invite.workspaceId, user.id),
-    db
-      .prepare("INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING")
-      .bind(invite.workspaceId, user.id),
+    db.prepare(COUNT_USE_SQL).bind(row.inviteId, row.workspaceId, user.id),
+    db.prepare(JOIN_SQL).bind(row.workspaceId, user.id),
   ]);
   return c.json(joined);
 });

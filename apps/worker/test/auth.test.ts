@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { signIn } from "./helpers";
+import { countingD1, signIn } from "./helpers";
 import {
   BASE,
   count,
@@ -299,46 +299,12 @@ describe("auth", () => {
   });
 
   describe("callback does one D1 read and one batched write", () => {
-    type Call = { kind: "first" | "all" | "raw" | "run" | "batch"; sql: string[] };
-    let calls: Call[] = [];
-
-    function instrument(stmt: D1PreparedStatement, sql: string): D1PreparedStatement {
-      const s = stmt as unknown as Record<string, (...args: unknown[]) => unknown>;
-      for (const kind of ["first", "all", "raw", "run"] as const) {
-        const original = s[kind]!.bind(stmt);
-        s[kind] = (...args: unknown[]) => {
-          calls.push({ kind, sql: [sql] });
-          return original(...args);
-        };
-      }
-      const bind = s.bind!.bind(stmt);
-      s.bind = (...args: unknown[]) => instrument(bind(...args) as D1PreparedStatement, sql);
-      Object.defineProperty(stmt, "sqlText", { value: sql });
-      return stmt;
-    }
-
-    const countingDb = new Proxy(env.DB, {
-      get(target, prop) {
-        if (prop === "prepare") return (sql: string) => instrument(target.prepare(sql), sql);
-        if (prop === "batch") {
-          return (stmts: D1PreparedStatement[]) => {
-            calls.push({ kind: "batch", sql: stmts.map((s) => (s as unknown as { sqlText: string }).sqlText) });
-            return target.batch(stmts);
-          };
-        }
-        const value = Reflect.get(target, prop) as unknown;
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-
-    /** "read" for a statement read or a batch of SELECTs only, "write" for any other call. */
-    const shape = () =>
-      calls.map((c) =>
-        c.kind !== "run" && c.sql.every((s) => /^\s*SELECT\b/i.test(s)) ? "read" : `write:${c.kind}`,
-      );
+    const d1 = countingD1(env.DB);
+    const { calls, shape } = d1;
+    const countingDb = d1.db;
 
     beforeEach(() => {
-      calls = [];
+      d1.reset();
       resetOutbound();
     });
 
@@ -353,14 +319,14 @@ describe("auth", () => {
 
     it("a returning user: 1 read, 1 write batch", async () => {
       await oauthSignIn(handler, "google", { sub: "g-count2", email: "count2@example.com", email_verified: true });
-      calls = [];
+      d1.reset();
       resetOutbound();
       const r = await oauthSignIn(handler, "google", { sub: "g-count2", email: "count2@example.com", email_verified: true });
       expect(r.status).toBe(302);
       expect(shape()).toEqual(["read", "write:batch"]);
     });
 
-    it("a sign-up with an invite: 1 read (one batch of SELECTs), 1 write batch", async () => {
+    it("a sign-up with an invite: 1 read (one SELECT, the invite folded in), 1 write batch", async () => {
       const owner = "u-invite-count";
       const workspaceId = crypto.randomUUID();
       const token = "a".repeat(43);
@@ -375,19 +341,21 @@ describe("auth", () => {
           "INSERT INTO invites (id, workspace_id, token_hash, role, created_by, created_at, expires_at) VALUES (?, ?, ?, 'member', ?, 0, ?)",
         ).bind(crypto.randomUUID(), workspaceId, hash, owner, Date.now() + 60_000),
       ]);
-      calls = [];
+      d1.reset();
       const listed = worker({ DB: countingDb, ALLOWED_EMAIL_DOMAINS: "allowed.example" });
       const r = await oauthSignIn(listed, "google", { sub: "g-count-inv", email: "count-inv@elsewhere.example", email_verified: true }, token);
       expect(r.status).toBe(302);
       expect(r.location).toBe(`/invite/${token}?signed-in=1`);
       expect(shape()).toEqual(["read", "write:batch"]);
-      expect(calls[0]).toMatchObject({ kind: "batch" });
-      expect(calls[0]!.sql).toHaveLength(2);
+      // The same round trip as a sign-in without an invite: one statement read with `first`, not a batch.
+      expect(calls[0]).toMatchObject({ kind: "first" });
+      expect(calls[0]!.sql).toHaveLength(1);
+      expect(calls[0]!.sql[0]).toMatch(/\bJOIN invites\b/);
     });
 
     it("a new link: 1 read, 1 write batch; GitHub's three requests are the only outbound calls", async () => {
       await oauthSignIn(handler, "google", { sub: "g-count3", email: "count3@example.com", email_verified: true });
-      calls = [];
+      d1.reset();
       resetOutbound();
       const r = await oauthSignIn(handler, "github", { id: 7003, login: "count3", email: "count3@example.com", verified: true });
       expect(r.status).toBe(302);

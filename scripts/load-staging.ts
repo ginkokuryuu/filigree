@@ -1,18 +1,25 @@
 // The measured load of the CPU budget check (Task 1.9), run by CI deploy-staging after each deploy:
 //   DEV_ENDPOINTS_KEY=<key> node scripts/load-staging.ts --url <origin> --workspace <workspaceId> --user <ownerUserId>
 // The workspace is the persistent `loadtest` one (`pnpm seed:load --preset loadtest --slug loadtest` prints
-// both ids). Sessions come from `POST /api/dev/session`, all for the owner, who is in the object's `members`
-// and in D1 `workspace_memberships`.
+// both ids). Sessions come from `POST /api/dev/session`: all for the owner, who is in the object's `members`
+// and in D1 `workspace_memberships`, but one for the invitee (`INVITEE`, a fixed dev user, below).
 //
-// 1. Setup: mints the sessions (excluded from the check).
-// 2. Warm-up: one request per measured route, because the first request after a deploy can exceed 10 ms
-//    (decision 0002). With R2 on, that includes one upload and one download, removed on the warm-up socket.
+// 1. Setup: mints the sessions, and removes the invitee from the workspace if a failed run left them in it
+//    (excluded from the check).
+// 2. Warm-up: one request per measured route but the invite flow's (see 3), because the first request after a
+//    deploy can exceed 10 ms (decision 0002). With R2 on, that includes one upload and one download, removed on
+//    the warm-up socket.
 // 3. Takes the timestamp the check starts from, then the measured load. The routes that write no object
 //    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts) on the exact counts
 //    this script prints (`routeCounts`, below):
 //    - full snapshot walks until at least 100 pages are measured (5 walks of the 21-page loadtest);
 //    - 110 `GET /api/me` on one session;
-//    - 110 `POST /api/auth/sign-out`, each on its own session (then the main session's own sign-out);
+//    - 110 `POST /api/auth/sign-out`, each on its own session (then the invitee's and the main session's own);
+//    - the invite flow (task invite-cpu), once: the owner creates a single-use viewer link, the invitee accepts
+//      it, and the owner removes the invitee again, so the workspace does not grow. Not warmed up: an accept is
+//      rare in real use, so its first run in an isolate is the case to gate (the 10 ms rule alone, as for every
+//      route under 100 invocations). The sign-in callback with an invite needs a real provider and is left to
+//      a manual sign-in.
 //    - one sync socket: `hello`, then 50 one-field edits, each awaiting its ack. Edits stay at 50 (decision
 //      0003's rows-written reserve), so `ws tx` is gated by the 10 ms rule only. Then one bulk edit (Task 2.5):
 //      the bulk bar's largest transaction, `BULK_TX_MAX_ISSUES` issues reassigned to a member other than the
@@ -36,9 +43,11 @@
 // silently measure less than the worst case (delete the workspace and let CI seed it again).
 //
 // Rows written per run: 51 edits (about 7 object rows each); one bulk edit of `BULK_TX_MAX_ISSUES` (20) issues (6 rows each, 1
-// `applied_tx` row and 20 notification rows: 141); 112 sessions created and signed out in D1; with
+// `applied_tx` row and 20 notification rows: 141); 113 sessions created and signed out in D1; with
 // R2 on, 4 uploads (4 object rows and 2 quota rows each), their 4 removals (3 rows and 1 quota row each) and
-// at most 1 download flush: about 41.
+// at most 1 download flush: about 41; the invite flow: in D1 the link, its use and the membership row, then the
+// membership delete (4), in the object the member and its change, then `member.remove`'s 3 (about 5). Each run
+// leaves one used-up link in D1 `invites`; the member rows do not grow.
 import { parseArgs } from "node:util";
 import { BULK_TX_MAX_ISSUES } from "../packages/sync/src/budgets.ts";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../packages/sync/src/constants.ts";
@@ -74,9 +83,19 @@ const ROUTE = {
   downloadTarget: "rpc downloadTarget",
   countRead: "quota rpc countRead",
   removed: "quota rpc removed",
+  createInvite: "POST /api/w/:workspaceId/invites",
+  memberRole: "rpc memberRole",
+  accept: "POST /api/invites/:token/accept",
+  addMember: "rpc addMember",
+  removeMember: "DELETE /api/w/:workspaceId/members/:userId",
+  checkRemoval: "rpc checkRemoval",
 } as const;
 const SESSION_COOKIE = "__Host-filigree_session";
 const WAIT_MS = 30_000;
+/** The dev user who accepts the invite link and is removed again (created by `POST /api/dev/session` if missing). */
+const INVITEE = "loadtest-invitee";
+/** An invite token as the link carries it (32 random bytes, base64url). */
+const INVITE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 const { values } = parseArgs({
   options: {
@@ -106,8 +125,15 @@ const sent = new Map<string, number>();
 const count = (route: string) => sent.set(route, (sent.get(route) ?? 0) + 1);
 const invocations = () => [...sent.values()].reduce((sum, n) => sum + n, 0);
 
-/** One HTTP request to the Worker; `route` is the route mark it gets, and its method is the request's. */
-async function call(route: string, path: string, init: { token?: string; body?: unknown; dev?: boolean } = {}): Promise<Response> {
+/**
+ * One HTTP request to the Worker; `route` is the route mark it gets, and its method is the request's. Fails the
+ * run on a status that is neither ok nor in `allow`.
+ */
+async function call(
+  route: string,
+  path: string,
+  init: { token?: string; body?: unknown; dev?: boolean; allow?: number[] } = {},
+): Promise<Response> {
   const method = route.slice(0, route.indexOf(" "));
   const headers: Record<string, string> = {};
   // requireSameOrigin refuses any non-GET /api/* request without it.
@@ -123,13 +149,40 @@ async function call(route: string, path: string, init: { token?: string; body?: 
     headers,
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
   });
-  if (!res.ok) fail(`${method} ${path} → ${res.status} ${await res.text()}`);
+  if (!res.ok && !init.allow?.includes(res.status)) fail(`${method} ${path} → ${res.status} ${await res.text()}`);
   return res;
 }
 
-async function devSession(): Promise<string> {
-  const res = await call(ROUTE.devSession, "/api/dev/session", { body: { userId }, dev: true });
+async function devSession(user = userId): Promise<string> {
+  const res = await call(ROUTE.devSession, "/api/dev/session", { body: { userId: user }, dev: true });
   return ((await res.json()) as { cookie: string }).cookie;
+}
+
+/** Removes the invitee from the workspace (the owner's `DELETE`); a 404 means they were not in it. */
+async function removeInvitee(ownerToken: string, allowAbsent: boolean): Promise<void> {
+  const res = await call(ROUTE.removeMember, `/api/w/${workspaceId}/members/${INVITEE}`, {
+    token: ownerToken,
+    ...(allowAbsent ? { allow: [404] } : {}),
+  });
+  count(ROUTE.checkRemoval);
+  if (res.ok) count(ROUTE.submit); // `member.remove` through the object's submit; a 404 stops at the dry run
+  await res.body?.cancel();
+}
+
+/**
+ * The invite flow (task invite-cpu): the owner creates a single-use viewer link, the invitee accepts it and is
+ * then removed again. Fails unless the accept joined the invitee to this workspace.
+ */
+async function inviteFlow(ownerToken: string, inviteeToken: string): Promise<void> {
+  const created = await call(ROUTE.createInvite, `/api/w/${workspaceId}/invites`, { token: ownerToken, body: { role: "viewer", maxUses: 1 } });
+  count(ROUTE.memberRole); // the route asks the object for the creator's role
+  const token = new URL(((await created.json()) as { url: string }).url).pathname.split("/").pop() ?? "";
+  if (!INVITE_TOKEN.test(token)) fail("POST /api/w/:workspaceId/invites returned a link without an invite token");
+  const accepted = await call(ROUTE.accept, `/api/invites/${token}/accept`, { token: inviteeToken });
+  count(ROUTE.addMember);
+  const joined = (await accepted.json()) as { workspaceId?: string };
+  if (joined.workspaceId !== workspaceId) fail(`the accept joined ${JSON.stringify(joined)}, not workspace ${workspaceId}`);
+  await removeInvitee(ownerToken, false);
 }
 
 type IssueRef = { id: string; projectId: string; assigneeId: string | null };
@@ -333,7 +386,11 @@ const mainToken = await devSession();
 const warmUpSignOut = await devSession();
 const signOutTokens: string[] = [];
 for (let i = 0; i < SIGN_OUTS; i++) signOutTokens.push(await devSession());
-console.error(`setup: ${invocations()} sessions`);
+const inviteeToken = await devSession(INVITEE);
+// A run that failed between the accept and the removal leaves the invitee in the workspace: the accept would then
+// take its already-a-member path, so take them out first.
+await removeInvitee(mainToken, true);
+console.error(`setup: ${SIGN_OUTS + 3} sessions`);
 
 // 2. Warm-up: one request per route (and one socket message of each kind). `/api/me` also says whether
 // staging has R2 for the attachment load.
@@ -364,6 +421,8 @@ console.error(`snapshot: ${walks} walks, ${pages} pages, ${walk.issues.length} i
 for (let i = 0; i < ME_REQUESTS; i++) await call(ROUTE.me, "/api/me", { token: mainToken });
 for (const token of signOutTokens) await call(ROUTE.signOut, "/api/auth/sign-out", { token });
 console.error(`me: ${ME_REQUESTS}, sign-out: ${SIGN_OUTS}`);
+await inviteFlow(mainToken, inviteeToken);
+console.error("invite: created, accepted, invitee removed");
 const uploaded = attachmentsOn ? await attachmentLoad(mainToken, walk.issues[0]!, stamp) : [];
 if (!attachmentsOn) console.error("attachments: off (no R2)");
 // The bulk edit: the next BULK_TX_MAX_ISSUES issues of the first one's project, all reassigned to a member who
@@ -375,6 +434,7 @@ if (bulkIssues.length < BULK_TX_MAX_ISSUES || bulkAssignee === undefined) fail("
 await syncSession(mainToken, walk, walk.issues.slice(0, EDITS), stamp, uploaded, { issues: bulkIssues, assigneeId: bulkAssignee });
 console.error(`edits: ${EDITS}, bulk edit: ${bulkIssues.length} issues, attachments removed: ${uploaded.length}`);
 // Leave no session behind.
+await call(ROUTE.signOut, "/api/auth/sign-out", { token: inviteeToken });
 await call(ROUTE.signOut, "/api/auth/sign-out", { token: mainToken });
 
 const routeCounts = Object.fromEntries([...sent].filter(([, n]) => n >= P99_MIN_INVOCATIONS));
