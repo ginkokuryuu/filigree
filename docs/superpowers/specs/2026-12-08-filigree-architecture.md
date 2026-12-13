@@ -22,6 +22,8 @@ Build an open-source, local-first issue tracker that anyone deploys to their own
 | Cache and config | Workers KV | Deployment settings that rarely change (Free allows 1,000 KV writes a day) |
 | AI agents | MCP server at /mcp on the same Worker, with OAuth sign-in through Google or GitHub | Coding agents read, change and delete issues with the user's permissions |
 
+*2026-12-13 (user ruling, plan Task 2.3): files go to R2 only through the Worker's `FILES` binding, never through presigned URLs or R2 API tokens, so every upload and download passes Filigree's own limits; R2 stays optional.*
+
 The main trade-off: Durable Objects scale out, not up, so the design shards everything by workspace from day one.
 
 ## Goals and assumptions
@@ -177,8 +179,6 @@ AI agents connect to an MCP server at `/mcp` on the same Worker, sign in through
 - **Prompt injection.** Issue text written by others can contain instructions aimed at the agent. Soft delete, per-tool scopes, rate limits on write and delete tools, and the "via agent" mark limit the damage.
 - **Consent per agent.** Each agent is approved on its own, so one agent can't reuse another's approval. The consent page can't be framed, and the server checks the browser Origin on every request.
 
-*2026-12-13 (user ruling, plan Task 2.3): files go to R2 only through the Worker's `FILES` binding, never through presigned URLs or R2 API tokens, so every upload and download passes Filigree's own limits; R2 stays optional.*
-
 **Later:** personal API keys for headless agents and scripts. Each key is random with a `trk_` prefix, shown once, stored as a hash, scoped (read, write, delete), with an expiry date and a Revoke button.
 
 ## Supporting services
@@ -240,7 +240,7 @@ Each person deploys their own copy to their own Cloudflare account, and the core
 
 **Deploying and upgrading:**
 
-- One Wrangler config declares the Worker, the Durable Object class, the D1 database, the R2 bucket (since 2026-12-13 only when the deployer enables R2: the default config has none, plan Task 2.3) and, until 2026-12-13, the Queue (since then no Queue: see the note under Supporting services). A Deploy to Cloudflare button creates them in the deployer's account.
+- One Wrangler config declares the Worker, the Durable Object classes (since 2026-12-13 also the `QuotaObject` that counts R2 use, plan Task 2.3), the D1 database, the R2 bucket (since 2026-12-13 only when the deployer enables R2: the default config has none, plan Task 2.3) and, until 2026-12-13, the Queue (since then no Queue: see the note under Supporting services). A Deploy to Cloudflare button creates them in the deployer's account.
 - The deployer sets up Google sign-in, GitHub sign-in or both, and the sign-in page shows whichever are set up. Google needs an OAuth client with basic scopes only, set to In production, so any Google account can sign in without Google verification. GitHub needs an OAuth App with the deployment's callback URL (up to 10 per app), asking for the user:email scope so a private email can still be read. Each client ID and secret goes in as a Wrangler secret. Without brand verification, Google's sign-in screen shows the deployment's domain instead of the app's name.
 - Each Durable Object stores its schema version and migrates itself on first start after an upgrade. The D1 database uses Drizzle migrations, run at deploy.
 - Upgrading means deploying a newer release over the old one.
