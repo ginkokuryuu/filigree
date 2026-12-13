@@ -1317,6 +1317,23 @@ describe("a socket refused before it opened", () => {
     expect(onSignedOut).not.toHaveBeenCalled();
     expect(onRemoved).not.toHaveBeenCalled();
   });
+
+  it("an access check that hangs gives up after 10 s and keeps the backoff", async () => {
+    const { store } = await loadedStore();
+    const checkAccess = vi.fn<() => Promise<"signed-out" | "removed" | "member" | "unknown">>(
+      () => new Promise(() => undefined),
+    );
+    const { client, sockets, socket } = newClient(store, undefined, { checkAccess });
+    await client.start();
+
+    socket().serverClose(1006);
+    await flush();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000 + 250);
+    expect(sockets).toHaveLength(2);
+    expect(checkAccess).toHaveBeenCalledOnce();
+  });
 });
 
 describe("after a deploy changed the protocol", () => {
@@ -1408,5 +1425,26 @@ describe("after a deploy changed the protocol", () => {
     expect(sockets).toHaveLength(0);
     expect(store.lastSyncIds[W]).toBeUndefined();
     expect(errors).toHaveBeenCalledWith("filigree: unreadable snapshot page", expect.anything());
+  });
+
+  it("a snapshot answer that is not JSON (a captive portal's page) is retried, not a reload", async () => {
+    const { store } = await newStore();
+    const server = new FakeServer(() => fullSnapshot());
+    const real = server.fetch;
+    let portal = true;
+    Object.defineProperty(server, "fetch", {
+      value: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!portal) return real(input, init);
+        portal = false;
+        return { ok: true, status: 200, json: async () => JSON.parse("<html>portal</html>") as unknown } as Response;
+      }) as typeof fetch,
+    });
+    const { client, sockets, onUpdateRequired } = newClient(store, server);
+    void client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onUpdateRequired).not.toHaveBeenCalled();
+    expect(store.lastSyncIds[W]).toBeDefined();
+    expect(sockets).toHaveLength(1);
   });
 });

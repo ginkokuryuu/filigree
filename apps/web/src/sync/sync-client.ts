@@ -152,6 +152,8 @@ function isFinalPageError(e: unknown): boolean {
 }
 
 const utf8 = new TextEncoder();
+/** How long the access check after a refused upgrade (`GET /api/me`) may take before it counts as `unknown`. */
+const ACCESS_CHECK_TIMEOUT_MS = 10_000;
 
 /** A `?projects=` backfill in flight. */
 interface Backfill {
@@ -366,12 +368,9 @@ export class SyncClient {
     const path = `/api/w/${encodeURIComponent(this.workspaceId)}/snapshot${query === "" ? "" : `?${query}`}`;
     const res = await this.fetchFn(path, { signal, headers: { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) } });
     if (!res.ok) throw new HttpError(res.status);
-    let body: unknown;
-    try {
-      body = await res.json();
-    } catch (e) {
-      throw e instanceof SyntaxError ? new UnreadablePageError(e) : e;
-    }
+    // A body that is not JSON is retried like a network failure: it is most likely not ours (a captive
+    // portal's sign-in page answers 200). Only JSON of the wrong shape means this bundle is outdated.
+    const body: unknown = await res.json();
     const page = snapshotPage.safeParse(body);
     if (!page.success) throw new UnreadablePageError(page.error);
     return page.data;
@@ -439,10 +438,15 @@ export class SyncClient {
     const signal = this.connection.signal;
     this.setStatus("offline");
     let access: AccessCheck;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A hung request must not hold the client offline: give up and keep the backoff.
+    const timeout = new Promise<AccessCheck>((resolve) => (timer = setTimeout(() => resolve("unknown"), ACCESS_CHECK_TIMEOUT_MS)));
     try {
-      access = await check();
+      access = await Promise.race([check(), timeout]);
     } catch {
       access = "unknown";
+    } finally {
+      clearTimeout(timer);
     }
     if (signal.aborted || !this.running) return;
     if (access === "signed-out") this.endSession(CLOSE_SESSION_EXPIRED);
