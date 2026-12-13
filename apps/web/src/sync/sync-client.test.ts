@@ -1,0 +1,813 @@
+import "fake-indexeddb/auto";
+import type { Issue, Member, Project, WorkflowState } from "@filigree/domain";
+import {
+  KEEPALIVE_MS,
+  KEEPALIVE_PING,
+  KEEPALIVE_PONG,
+  type Change,
+  type ClientMessage,
+  type EntityName,
+  type ServerMessage,
+  type SnapshotPage,
+  type Transaction,
+} from "@filigree/sync";
+import { openDB } from "idb";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openPersistence, type Persistence } from "../store/persist";
+import { WorkspaceStore } from "../store/workspace-store";
+import { SyncClient, type WebSocketLike } from "./sync-client";
+
+const W = "w1";
+const ME = "u1";
+
+const member: Member = { userId: ME, role: "member", name: "Ada", image: null, joinedAt: 1 };
+const project = (id: string, key: string): Project => ({
+  id,
+  key,
+  name: key,
+  visibility: "workspace",
+  createdAt: 1,
+  archivedAt: null,
+});
+const state = (id: string, projectId: string): WorkflowState => ({
+  id,
+  projectId,
+  name: "Todo",
+  category: "unstarted",
+  position: 0,
+});
+const issue = (id: string, projectId: string, over: Partial<Issue> = {}): Issue => ({
+  id,
+  projectId,
+  number: 1,
+  title: "Old title",
+  description: "",
+  stateId: `s-${projectId}`,
+  assigneeId: null,
+  creatorId: ME,
+  createdAt: 1,
+  updatedAt: 1,
+  ...over,
+});
+
+type Rows = { entity: EntityName; rows: object[] }[];
+const page = (entities: Rows, over: Partial<SnapshotPage> = {}): SnapshotPage => ({
+  object: null,
+  syncId: null,
+  nextCursor: null,
+  ...over,
+  entities: entities.map((g) => ({ entity: g.entity, rows: g.rows.map((r) => ({ ...r })) })),
+});
+/** The rows of one project, as a snapshot or backfill returns them. */
+const projectRows = (id: string, key: string, issues: Issue[] = [issue(`i-${id}`, id)]): Rows => [
+  { entity: "project", rows: [project(id, key)] },
+  { entity: "workflow_state", rows: [state(`s-${id}`, id)] },
+  { entity: "issue", rows: issues },
+];
+/** One full snapshot page for projects p1 (WEB) and p2 (API), at syncId 10. */
+const fullSnapshot = (syncId = 10): SnapshotPage =>
+  page([{ entity: "member", rows: [member] }, ...projectRows("p1", "WEB"), ...projectRows("p2", "API")], {
+    object: W,
+    syncId,
+  });
+
+const change = (over: Partial<Change> & Pick<Change, "syncId" | "data">): Change => ({
+  txId: `server-${over.syncId}`,
+  actor: { userId: "u2", via: null },
+  entity: "issue",
+  entityId: "i-p1",
+  projectId: "p1",
+  action: "update",
+  ...over,
+});
+
+// --- fake socket ---
+
+class FakeSocket implements WebSocketLike {
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  readonly sent: string[] = [];
+  closedWith: number | null = null;
+
+  constructor(readonly url: string) {}
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+  close(code = 1000): void {
+    this.closedWith = code;
+  }
+
+  open(): void {
+    this.onopen?.(new Event("open"));
+  }
+  receive(msg: ServerMessage | string): void {
+    this.onmessage?.(new MessageEvent("message", { data: typeof msg === "string" ? msg : JSON.stringify(msg) }));
+  }
+  serverClose(code: number): void {
+    this.onclose?.(new CloseEvent("close", { code }));
+  }
+  /** Parsed client messages, keep-alives left out. */
+  messages(): ClientMessage[] {
+    return this.sent.filter((s) => s !== KEEPALIVE_PING).map((s) => JSON.parse(s) as ClientMessage);
+  }
+  txIds(): string[] {
+    return this.messages().flatMap((m) => (m.t === "tx" ? [m.tx.id] : []));
+  }
+}
+
+// --- fake snapshot route ---
+
+type Query = { cursor: string | null; projects: string[] | null };
+/** A page, an HTTP status, or a promise of either (a held request). */
+type Reply = SnapshotPage | number | Promise<SnapshotPage | number>;
+
+class FakeServer {
+  readonly requests: (Query & { path: string })[] = [];
+  constructor(private readonly handler: (q: Query) => Reply) {}
+
+  readonly fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = new URL(String(input), "http://localhost");
+    const projects = url.searchParams.get("projects");
+    const q: Query = { cursor: url.searchParams.get("cursor"), projects: projects === null ? null : projects.split(",") };
+    this.requests.push({ ...q, path: url.pathname });
+    const aborted = new Promise<never>((_, reject) =>
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
+    );
+    const reply = await Promise.race([Promise.resolve(this.handler(q)), aborted]);
+    if (typeof reply === "number") return { ok: false, status: reply, json: async () => ({}) } as Response;
+    return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(reply)) } as Response;
+  }) as typeof fetch;
+}
+
+/** Serves `pages` in order by cursor: page i has nextCursor `c<i+1>`, the last has none. */
+function pagedServer(pages: SnapshotPage[]): FakeServer {
+  const chained = pages.map((p, i) => ({ ...p, nextCursor: i < pages.length - 1 ? `c${i + 1}` : null }));
+  return new FakeServer((q) => chained[q.cursor === null ? 0 : Number(q.cursor.slice(1))] ?? 404);
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+// --- store and client ---
+
+/** Wraps a real persistence so a test can wait for the outbox writes the store started. */
+type Tracked = Persistence & { writes: Promise<void>[] };
+function track(inner: Persistence): Tracked {
+  const writes: Promise<void>[] = [];
+  const record = (p: Promise<void>): Promise<void> => (writes.push(p), p);
+  return {
+    writes,
+    load: () => inner.load(),
+    save: (delta) => record(inner.save(delta)),
+    putOutbox: (tx) => record(inner.putOutbox(tx)),
+    deleteOutbox: (ids) => record(inner.deleteOutbox(ids)),
+    close: () => inner.close(),
+  };
+}
+
+let workspaceId = "";
+let seq = 0;
+const cleanup: (() => void)[] = [];
+
+async function newStore(): Promise<{ store: WorkspaceStore; persistence: Tracked }> {
+  const persistence = track(await openPersistence(workspaceId));
+  cleanup.push(() => persistence.close());
+  const store = new WorkspaceStore(persistence, { userId: ME });
+  await store.load();
+  return { store, persistence };
+}
+
+/** A store that already holds the full snapshot (cursor 10, p1 and p2 loaded). */
+async function loadedStore(): Promise<{ store: WorkspaceStore; persistence: Tracked }> {
+  const s = await newStore();
+  s.store.loadSnapshotPage(fullSnapshot());
+  return s;
+}
+
+function newClient(store: WorkspaceStore, server: FakeServer = new FakeServer(() => 500)) {
+  const sockets: FakeSocket[] = [];
+  const onReject = vi.fn();
+  const onSignedOut = vi.fn();
+  const onRemoved = vi.fn();
+  const client = new SyncClient({
+    workspaceId: W,
+    object: W,
+    store,
+    socketFactory: (url) => {
+      const s = new FakeSocket(url);
+      sockets.push(s);
+      return s;
+    },
+    fetch: server.fetch,
+    onReject,
+    onSignedOut,
+    onRemoved,
+  });
+  cleanup.push(() => client.stop());
+  const socket = (): FakeSocket => sockets[sockets.length - 1]!;
+  return { client, server, sockets, socket, onReject, onSignedOut, onRemoved };
+}
+
+/** Opens the socket and plays the server's side of a hello up to `caught-up` at `syncId`. */
+function goLive(socket: FakeSocket, syncId: number, projectIds = ["p1", "p2"]): void {
+  socket.open();
+  socket.receive({ t: "visibility", projectIds });
+  socket.receive({ t: "changes", changes: [], more: false, upTo: syncId });
+  socket.receive({ t: "caught-up", syncId });
+}
+
+/** Lets the 200 ms debounce fire, then waits for every write the store started. */
+async function settle(persistence: Tracked): Promise<void> {
+  await vi.advanceTimersByTimeAsync(200);
+  await Promise.all(persistence.writes);
+}
+
+/** Lets pending promise chains (fake fetches, page handling) run. */
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+};
+
+async function outboxInDb(): Promise<Transaction[]> {
+  const db = await openDB(`filigree:${workspaceId}`);
+  const outbox = (await db.getAll("outbox")) as Transaction[];
+  db.close();
+  return outbox;
+}
+
+const updateOp = (issueId: string, title: string) => ({ kind: "issue.update" as const, issueId, patch: { title } });
+
+beforeEach(() => {
+  // fake-indexeddb schedules with setImmediate, so only the timers the client and store use are faked.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  workspaceId = `sync-${++seq}`;
+});
+
+afterEach(() => {
+  for (const f of cleanup.splice(0).reverse()) f();
+  vi.useRealTimers();
+});
+
+describe("sync client", () => {
+  it("first start loads snapshot then says hello with its syncId", async () => {
+    const { store } = await newStore();
+    const { client, server, sockets, socket } = newClient(
+      store,
+      pagedServer([
+        page([{ entity: "member", rows: [member] }, ...projectRows("p1", "WEB")], { object: W, syncId: 10 }),
+        page(projectRows("p2", "API")),
+      ]),
+    );
+    expect(client.loadProgress).toEqual({ pages: 0, done: false });
+
+    await client.start();
+
+    expect(server.requests).toEqual([
+      { path: `/api/w/${W}/snapshot`, cursor: null, projects: null },
+      { path: `/api/w/${W}/snapshot`, cursor: "c1", projects: null },
+    ]);
+    expect(client.loadProgress).toEqual({ pages: 2, done: true });
+    expect(store.lastSyncIds).toEqual({ [W]: 10 });
+    expect(store.issues.get("i-p2")).toMatchObject({ key: "API-1" });
+    expect(sockets).toHaveLength(1);
+    expect(socket().url).toMatch(new RegExp(`^ws://[^/]+/api/w/${W}/sync$`));
+    expect(client.status).toBe("connecting");
+
+    socket().open();
+    expect(socket().messages()).toEqual([{ t: "hello", object: W, lastSyncId: 10 }]);
+    expect(client.status).toBe("syncing");
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2"] });
+    socket().receive({ t: "changes", changes: [], more: false, upTo: 10 });
+    socket().receive({ t: "caught-up", syncId: 10 });
+    expect(client.status).toBe("live");
+    // After a first load, the first visibility changes nothing.
+    expect(server.requests).toHaveLength(2);
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2"] });
+  });
+
+  it("snapshot paging continues past an empty page", async () => {
+    const { store } = await newStore();
+    const { client, server } = newClient(
+      store,
+      pagedServer([
+        page([{ entity: "member", rows: [member] }], { object: W, syncId: 7 }),
+        page([]),
+        page(projectRows("p1", "WEB")),
+      ]),
+    );
+
+    await client.start();
+
+    expect(server.requests.map((r) => r.cursor)).toEqual([null, "c1", "c2"]);
+    expect(store.lastSyncIds).toEqual({ [W]: 7 });
+    expect(store.issues.get("i-p1")).toMatchObject({ key: "WEB-1" });
+    expect(client.loadProgress).toEqual({ pages: 3, done: true });
+  });
+
+  it("interrupted snapshot restarts on next start", async () => {
+    const first = await newStore();
+    const held = deferred<SnapshotPage>();
+    const a = newClient(
+      first.store,
+      new FakeServer((q) =>
+        q.cursor === null
+          ? page([{ entity: "member", rows: [member] }, ...projectRows("p2", "API")], { object: W, syncId: 10, nextCursor: "c1" })
+          : held.promise,
+      ),
+    );
+    void a.client.start();
+    await flush();
+    expect(a.client.loadProgress).toEqual({ pages: 1, done: false });
+    a.client.stop(); // the tab closes mid-snapshot
+    await settle(first.persistence);
+
+    const second = await newStore();
+    expect(second.store.lastSyncIds).toEqual({});
+    const b = newClient(
+      second.store,
+      pagedServer([page([{ entity: "member", rows: [member] }], { object: W, syncId: 14 }), page(projectRows("p1", "WEB"))]),
+    );
+    await b.client.start();
+
+    expect(b.server.requests.map((r) => r.cursor)).toEqual([null, "c1"]);
+    expect(second.store.lastSyncIds).toEqual({ [W]: 14 });
+    expect(second.store.loadedProjects).toEqual({ [W]: ["p1"] });
+    // The project the interrupted pages had, and the new snapshot does not, is gone.
+    expect(second.store.projects.has("p2")).toBe(false);
+    expect(second.store.issues.has("i-p2")).toBe(false);
+    b.socket().open();
+    expect(b.socket().messages()).toEqual([{ t: "hello", object: W, lastSyncId: 14 }]);
+  });
+
+  it("unacked tx is resent after reconnect", async () => {
+    const { store } = await loadedStore();
+    const { client, sockets, socket } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+    const txId = client.mutate([updateOp("i-p1", "Mine")]);
+    expect(socket().txIds()).toEqual([txId]);
+
+    socket().serverClose(1006);
+    expect(client.status).toBe("offline");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+
+    socket().open();
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2"] });
+    socket().receive({ t: "changes", changes: [], more: false, upTo: 10 });
+    expect(socket().txIds()).toEqual([]); // not during catch-up
+    socket().receive({ t: "caught-up", syncId: 10 });
+    expect(socket().messages()).toEqual([
+      { t: "hello", object: W, lastSyncId: 10 },
+      { t: "tx", tx: { id: txId, projectId: "p1", ops: [updateOp("i-p1", "Mine")] } },
+    ]);
+  });
+
+  it("mutate during catch-up is sent after caught-up", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    socket().open();
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2"] });
+
+    const first = client.mutate([updateOp("i-p1", "One")]);
+    const second = client.mutate([updateOp("i-p2", "Two")]);
+    expect(store.issues.get("i-p1")).toMatchObject({ title: "One", pending: true });
+    socket().receive({ t: "changes", changes: [], more: false, upTo: 10 });
+    expect(socket().txIds()).toEqual([]);
+
+    socket().receive({ t: "caught-up", syncId: 10 });
+    expect(socket().txIds()).toEqual([first, second]);
+  });
+
+  it("permanent reject rolls back and emits onReject", async () => {
+    const { store } = await loadedStore();
+    const { client, socket, onReject } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+
+    for (const code of ["forbidden", "invalid", "not_found", "conflict"] as const) {
+      const txId = client.mutate([updateOp("i-p1", `Try ${code}`)]);
+      expect(store.issues.get("i-p1")?.title).toBe(`Try ${code}`);
+      socket().receive({ t: "reject", txId, code, message: `no: ${code}` });
+      expect(store.issues.get("i-p1")).toMatchObject({ title: "Old title", pending: false });
+      expect(onReject).toHaveBeenLastCalledWith(code, `no: ${code}`);
+    }
+    expect(store.pendingTransactions()).toEqual([]);
+    expect(onReject).toHaveBeenCalledTimes(4);
+  });
+
+  it("rate_limited reject keeps the tx pending and resends it after backoff", async () => {
+    const { store } = await loadedStore();
+    const { client, socket, onReject } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+    const txId = client.mutate([updateOp("i-p1", "Later")]);
+
+    socket().receive({ t: "reject", txId, code: "rate_limited", message: "slow down" });
+    expect(store.issues.get("i-p1")).toMatchObject({ title: "Later", pending: true });
+    expect(store.pendingTransactions().map((t) => t.id)).toEqual([txId]);
+    expect(onReject).not.toHaveBeenCalled();
+    expect(socket().txIds()).toEqual([txId]);
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(socket().txIds()).toEqual([txId, txId]);
+
+    // Again: the next wait is longer (at most 500 ms).
+    socket().receive({ t: "reject", txId, code: "rate_limited", message: "slow down" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(socket().txIds()).toEqual([txId, txId, txId]);
+
+    socket().receive({ t: "ack", txId, syncId: 11 });
+    expect(store.pendingTransactions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(socket().txIds()).toEqual([txId, txId, txId]);
+  });
+
+  it("resnapshot clears store and reloads", async () => {
+    const { store } = await loadedStore();
+    const { client, server, sockets, socket } = newClient(
+      store,
+      pagedServer([page([{ entity: "member", rows: [member] }, ...projectRows("p1", "WEB")], { object: W, syncId: 20 })]),
+    );
+    await client.start();
+    expect(server.requests).toEqual([]); // the store already had a cursor
+    socket().open();
+    const txId = client.mutate([updateOp("i-p1", "Kept")]);
+
+    socket().receive({ t: "resnapshot" });
+    expect(store.lastSyncIds).toEqual({});
+    expect(store.projects.size).toBe(0);
+    expect(sockets[0]!.closedWith).toBe(1000);
+
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+    expect(server.requests.map((r) => r.cursor)).toEqual([null]);
+    expect(client.loadProgress).toEqual({ pages: 1, done: true });
+    expect(store.lastSyncIds).toEqual({ [W]: 20 });
+    expect(store.issues.has("i-p2")).toBe(false);
+    // The outbox survives a resnapshot.
+    expect(store.issues.get("i-p1")).toMatchObject({ title: "Kept", pending: true });
+    expect(sockets).toHaveLength(2);
+    goLive(socket(), 20, ["p1"]);
+    expect(socket().messages()).toEqual([
+      { t: "hello", object: W, lastSyncId: 20 },
+      { t: "tx", tx: { id: txId, projectId: "p1", ops: [updateOp("i-p1", "Kept")] } },
+    ]);
+  });
+
+  it("4401 calls onSignedOut", async () => {
+    const { store } = await loadedStore();
+    const { client, sockets, socket, onSignedOut, onRemoved } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+
+    socket().serverClose(4401);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onSignedOut).toHaveBeenCalledOnce();
+    expect(onRemoved).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(1); // no reconnect
+    expect(client.status).toBe("offline");
+  });
+
+  it("4403 calls onRemoved", async () => {
+    const { store } = await loadedStore();
+    const { client, sockets, socket, onSignedOut, onRemoved } = newClient(store);
+    await client.start();
+    socket().open();
+
+    socket().serverClose(4403);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onRemoved).toHaveBeenCalledOnce();
+    expect(onSignedOut).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(1);
+    expect(client.status).toBe("offline");
+  });
+
+  it("pulls only on upTo with more", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    socket().open();
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2"] });
+
+    socket().receive({ t: "changes", changes: [change({ syncId: 11, data: { title: "Eleven" } })], more: true, upTo: 260 });
+    expect(socket().messages().slice(1)).toEqual([{ t: "pull", after: 260 }]);
+    expect(store.lastSyncIds).toEqual({ [W]: 260 });
+
+    // The last batch: upTo without more. Its changes were all filtered out, and the cursor still moves.
+    socket().receive({ t: "changes", changes: [], more: false, upTo: 510 });
+    expect(socket().messages().slice(1)).toEqual([{ t: "pull", after: 260 }]);
+    expect(store.lastSyncIds).toEqual({ [W]: 510 });
+    expect(store.issues.get("i-p1")?.title).toBe("Eleven");
+  });
+
+  it("byte-split part without upTo does not pull", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    socket().open();
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2"] });
+
+    socket().receive({
+      t: "changes",
+      changes: [change({ syncId: 11, data: { title: "A" } }), change({ syncId: 12, data: { title: "B" } })],
+      more: true,
+    });
+    expect(socket().messages()).toEqual([{ t: "hello", object: W, lastSyncId: 10 }]);
+    expect(store.lastSyncIds).toEqual({ [W]: 12 });
+
+    socket().receive({ t: "changes", changes: [change({ syncId: 13, data: { title: "C" } })], more: true, upTo: 260 });
+    expect(socket().messages().slice(1)).toEqual([{ t: "pull", after: 260 }]);
+    expect(store.issues.get("i-p1")?.title).toBe("C");
+  });
+
+  it("fan-out advances the cursor to the highest syncId", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+
+    socket().receive({
+      t: "changes",
+      changes: [
+        change({ syncId: 12, data: { title: "Twelve" } }),
+        change({ syncId: 15, entityId: "i-p2", projectId: "p2", data: { title: "Fifteen" } }),
+      ],
+      more: false,
+    });
+
+    expect(store.lastSyncIds).toEqual({ [W]: 15 });
+    expect(store.issues.get("i-p1")?.title).toBe("Twelve");
+    expect(store.issues.get("i-p2")?.title).toBe("Fifteen");
+    expect(socket().messages()).toEqual([{ t: "hello", object: W, lastSyncId: 10 }]);
+  });
+
+  it("ack confirms and drops the tx from the outbox", async () => {
+    const { store, persistence } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+
+    const txId = client.mutate([{ kind: "issue.create", issueId: "i-new", projectId: "p1", title: "Fresh" }]);
+    await settle(persistence);
+    expect((await outboxInDb()).map((t) => t.id)).toEqual([txId]);
+    expect(store.issues.get("i-new")).toMatchObject({ key: null, pending: true });
+
+    socket().receive({ t: "ack", txId, syncId: 11, created: [{ issueId: "i-new", key: "WEB-7" }] });
+
+    expect(store.issues.get("i-new")).toMatchObject({ key: "WEB-7", pending: false });
+    expect(store.pendingTransactions()).toEqual([]);
+    await settle(persistence);
+    expect(await outboxInDb()).toEqual([]);
+  });
+
+  it("mutate throws on mixed projects and nothing is applied", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+
+    expect(() => client.mutate([updateOp("i-p1", "A"), updateOp("i-p2", "B")])).toThrow(/project/);
+    expect(() =>
+      client.mutate([{ kind: "issue.create", issueId: "i-x", projectId: "p1", title: "X" }, updateOp("i-p2", "B")]),
+    ).toThrow(/project/);
+    // An update of an issue the store does not have.
+    expect(() => client.mutate([updateOp("nope", "A")])).toThrow(/nope/);
+    // A frame over TX_MAX_BYTES: 4 descriptions of 100,000 two-byte characters (400,000 UTF-16 units).
+    const description = "é".repeat(100_000);
+    expect(() =>
+      client.mutate([1, 2, 3, 4].map(() => ({ kind: "issue.update" as const, issueId: "i-p1", patch: { description } }))),
+    ).toThrow(/bytes/);
+
+    expect(store.pendingTransactions()).toEqual([]);
+    expect(store.issues.get("i-p1")).toMatchObject({ title: "Old title", description: "", pending: false });
+    expect(store.issues.get("i-p2")?.title).toBe("Old title");
+    expect(store.issues.has("i-x")).toBe(false);
+    expect(socket().txIds()).toEqual([]);
+  });
+
+  it("visibility with a new project backfills it", async () => {
+    const { store } = await loadedStore();
+    const backfill = [
+      page(projectRows("p3", "OPS", []), { object: W, syncId: 12, nextCursor: "b1" }),
+      page([{ entity: "issue", rows: [issue("i-p3", "p3", { number: 4 })] }]),
+    ];
+    const { client, server, socket } = newClient(
+      store,
+      new FakeServer((q) => (q.cursor === null ? backfill[0]! : backfill[1]!)),
+    );
+    await client.start();
+    goLive(socket(), 12);
+
+    // p5's row does not come back (the snapshot route ignores a project the caller cannot see yet).
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3", "p5"] });
+    await flush();
+
+    expect(server.requests).toEqual([
+      { path: `/api/w/${W}/snapshot`, cursor: null, projects: ["p3", "p5"] },
+      { path: `/api/w/${W}/snapshot`, cursor: "b1", projects: ["p3", "p5"] },
+    ]);
+    expect(store.issues.get("i-p3")).toMatchObject({ key: "OPS-4" });
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2", "p3"] });
+    expect(store.lastSyncIds).toEqual({ [W]: 12 });
+    expect(client.status).toBe("live");
+  });
+
+  it("changes during a backfill are applied after its pages", async () => {
+    const { store } = await loadedStore();
+    const pageOne = deferred<SnapshotPage>();
+    const { client, socket } = newClient(
+      store,
+      new FakeServer((q) =>
+        q.cursor === null
+          ? pageOne.promise
+          : page([{ entity: "issue", rows: [issue("i-p3", "p3", { title: "Thirteen" })] }]),
+      ),
+    );
+    await client.start();
+    goLive(socket(), 10);
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+
+    socket().receive({
+      t: "changes",
+      changes: [
+        change({ syncId: 11, entityId: "i-p3", projectId: "p3", data: { title: "Eleven" } }),
+        change({ syncId: 12, data: { title: "P1 now" } }),
+        change({ syncId: 14, entityId: "i-p3", projectId: "p3", data: { description: "Fourteen" } }),
+      ],
+      more: false,
+    });
+    // Other projects' changes apply at once; the cursor advances past the buffered ones too.
+    expect(store.issues.get("i-p1")?.title).toBe("P1 now");
+    expect(store.issues.has("i-p3")).toBe(false);
+    expect(store.lastSyncIds).toEqual({ [W]: 14 });
+
+    pageOne.resolve(page(projectRows("p3", "OPS", []), { object: W, syncId: 13, nextCursor: "b1" }));
+    await flush();
+
+    // 11 is older than the pages (syncId 13) and is not replayed over them; 14 is.
+    expect(store.issues.get("i-p3")).toMatchObject({ title: "Thirteen", description: "Fourteen" });
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2", "p3"] });
+    expect(store.lastSyncIds).toEqual({ [W]: 14 });
+  });
+
+  it("catch-up below a finished backfill's syncId is dropped", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(
+      store,
+      new FakeServer(() =>
+        page(projectRows("p3", "OPS", [issue("i-p3", "p3", { title: "Thirteen" })]), { object: W, syncId: 13 }),
+      ),
+    );
+    await client.start();
+    socket().open();
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+    await flush(); // the backfill finishes while catch-up is still at 10
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2", "p3"] });
+
+    socket().receive({
+      t: "changes",
+      changes: [
+        change({ syncId: 12, entityId: "i-p3", projectId: "p3", data: { title: "Twelve" } }),
+        change({ syncId: 14, entityId: "i-p3", projectId: "p3", data: { description: "Fourteen" } }),
+      ],
+      more: false,
+      upTo: 14,
+    });
+
+    expect(store.issues.get("i-p3")).toMatchObject({ title: "Thirteen", description: "Fourteen" });
+  });
+
+  it("interrupted backfill restarts after reconnect", async () => {
+    const { store } = await loadedStore();
+    const pageTwo = deferred<SnapshotPage>();
+    let attempt = 0;
+    const { client, server, sockets, socket } = newClient(
+      store,
+      new FakeServer((q) => {
+        if (q.cursor === null) {
+          attempt++;
+          // The restarted backfill's first request fails once and is retried on the backoff.
+          if (attempt === 2) return 503;
+          return page(projectRows("p3", "OPS", []), { object: W, syncId: 12, nextCursor: "b1" });
+        }
+        return attempt === 1 ? pageTwo.promise : page([{ entity: "issue", rows: [issue("i-p3", "p3")] }]);
+      }),
+    );
+    await client.start();
+    goLive(socket(), 12);
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+    await flush();
+    expect(server.requests.map((r) => r.cursor)).toEqual([null, "b1"]);
+
+    socket().serverClose(1006);
+    pageTwo.resolve(page([{ entity: "issue", rows: [issue("i-p3", "p3", { title: "Too late" })] }]));
+    await flush();
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2"] });
+    expect(store.issues.has("i-p3")).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+    goLive(socket(), 12, ["p1", "p2", "p3"]);
+    await flush();
+    expect(server.requests.map((r) => r.cursor)).toEqual([null, "b1", null]);
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+
+    expect(server.requests.map((r) => r.cursor)).toEqual([null, "b1", null, null, "b1"]);
+    expect(store.issues.get("i-p3")).toMatchObject({ title: "Old title", key: "OPS-1" });
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2", "p3"] });
+  });
+
+  it("visibility without a project drops its rows", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+    client.mutate([updateOp("i-p2", "Never sent")]);
+    const kept = client.mutate([updateOp("i-p1", "Kept")]);
+
+    socket().receive({ t: "visibility", projectIds: ["p1"] });
+
+    expect(store.projects.has("p2")).toBe(false);
+    expect(store.issues.has("i-p2")).toBe(false);
+    expect(store.workflowStates.has("s-p2")).toBe(false);
+    expect(store.loadedProjects).toEqual({ [W]: ["p1"] });
+    expect(store.pendingTransactions().map((t) => t.id)).toEqual([kept]);
+    expect(store.issues.get("i-p1")?.title).toBe("Kept");
+  });
+
+  it("visibility during a backfill", async () => {
+    const { store } = await loadedStore();
+    const pageTwo = deferred<SnapshotPage>();
+    const { client, server, socket } = newClient(
+      store,
+      new FakeServer((q) =>
+        q.cursor === null
+          ? page(
+              [
+                { entity: "project", rows: [project("p3", "OPS"), project("p4", "DOC")] },
+                { entity: "workflow_state", rows: [state("s-p3", "p3"), state("s-p4", "p4")] },
+              ],
+              { object: W, syncId: 12, nextCursor: "b1" },
+            )
+          : q.cursor === "b1"
+            ? pageTwo.promise
+            : page([{ entity: "issue", rows: [issue("i-p3b", "p3", { number: 2 })] }]),
+      ),
+    );
+    await client.start();
+    goLive(socket(), 12);
+
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3", "p4"] });
+    await flush();
+    expect(store.projects.has("p4")).toBe(true);
+    // The same set again: the backfill already covers p3 and p4.
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3", "p4"] });
+    await flush();
+    expect(server.requests).toHaveLength(2);
+
+    // p4 is removed while its backfill is in flight.
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+    expect(store.projects.has("p4")).toBe(false);
+    expect(store.workflowStates.has("s-p4")).toBe(false);
+
+    // The in-flight page still carries p4 rows; they are not kept. Later pages ask for p3 only.
+    pageTwo.resolve(
+      page([{ entity: "issue", rows: [issue("i-p3", "p3"), issue("i-p4", "p4")] }], { nextCursor: "b2" }),
+    );
+    await flush();
+    expect(server.requests.map((r) => [r.cursor, r.projects])).toEqual([
+      [null, ["p3", "p4"]],
+      ["b1", ["p3", "p4"]],
+      ["b2", ["p3"]],
+    ]);
+    expect(store.issues.has("i-p4")).toBe(false);
+    expect(store.issues.get("i-p3b")).toMatchObject({ key: "OPS-2" });
+    expect(store.loadedProjects).toEqual({ [W]: ["p1", "p2", "p3"] });
+  });
+
+  it("keep-alive pings every KEEPALIVE_MS and ignores the pong", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    goLive(socket(), 10);
+
+    await vi.advanceTimersByTimeAsync(KEEPALIVE_MS);
+    expect(socket().sent.filter((s) => s === KEEPALIVE_PING)).toHaveLength(1);
+    socket().receive(KEEPALIVE_PONG);
+    await vi.advanceTimersByTimeAsync(KEEPALIVE_MS);
+    expect(socket().sent.filter((s) => s === KEEPALIVE_PING)).toHaveLength(2);
+
+    expect(client.status).toBe("live");
+    expect(socket().closedWith).toBeNull();
+  });
+});
