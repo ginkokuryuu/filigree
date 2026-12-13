@@ -76,8 +76,8 @@ export const BACKOFF_MAX_MS = 10_000;
 const CLOSE_SESSION_EXPIRED = 4401;
 const CLOSE_NOT_A_MEMBER = 4403;
 
-/** Rejects that resending cannot fix. `rate_limited` is the one temporary code. */
-const PERMANENT_REJECTS: ReadonlySet<RejectCode> = new Set(["forbidden", "invalid", "not_found", "conflict"]);
+/** Rejects that resending cannot fix (`internal` included: a resend would fail the same way). `rate_limited` is the one temporary code. */
+const PERMANENT_REJECTS: ReadonlySet<RejectCode> = new Set(["forbidden", "invalid", "not_found", "conflict", "internal"]);
 
 /** The wait before retry `attempt` (from 0): between half and all of min(250 ms · 2^attempt, 10 s). */
 function backoffDelay(attempt: number): number {

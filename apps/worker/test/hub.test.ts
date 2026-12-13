@@ -16,7 +16,7 @@ import {
   type ServerMessage,
   type Transaction,
 } from "@filigree/sync";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MirrorRow } from "../src/workspace/apply";
 import { workspaceStub } from "../src/workspace/cross-project";
 import type { WorkspaceObject } from "../src/workspace/object";
@@ -24,6 +24,7 @@ import {
   createWorkspace,
   ensureUser,
   okSubmit,
+  submit,
   openSocket,
   signIn,
   syncUpgrade,
@@ -208,6 +209,31 @@ describe("hub", () => {
     const later = tx(ws.projectId, [createOp(ws.projectId)]);
     await okSubmit(ws.stub, as(ws.owner), later);
     expect(entityIds(await a.next())).toEqual(issueIds(later));
+  });
+
+  it("an unexpected apply error is answered with reject internal", async () => {
+    const ws = await setup();
+    const a = await connected(ws, ws.ownerCookie);
+    // A project with no counters row makes issue.create throw a plain Error, not a Reject.
+    await runInDurableObject(ws.stub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM counters WHERE project_id = ?", ws.projectId);
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const t = tx(ws.projectId, [createOp(ws.projectId)]);
+      a.send({ t: "tx", tx: t });
+      expect(await a.next()).toEqual({ t: "reject", txId: t.id, code: "internal", message: "internal error" });
+      // The submit RPC shares the path.
+      const rpc = tx(ws.projectId, [createOp(ws.projectId)]);
+      expect(await submit(ws.stub, as(ws.owner), rpc)).toEqual({ ok: false, code: "internal", message: "internal error" });
+      expect(logged).toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+    }
+    // Nothing was written, and the socket stays open for the next transaction.
+    expect(await current(ws)).toBe(7);
+    a.sendRaw(KEEPALIVE_PING);
+    expect(await a.nextRaw()).toBe(KEEPALIVE_PONG);
   });
 
   it("a submit RPC reaches open sockets", async () => {

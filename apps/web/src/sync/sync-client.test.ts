@@ -409,7 +409,7 @@ describe("sync client", () => {
     await client.start();
     await goLive(socket(), 10);
 
-    for (const code of ["forbidden", "invalid", "not_found", "conflict"] as const) {
+    for (const code of ["forbidden", "invalid", "not_found", "conflict", "internal"] as const) {
       const txId = client.mutate([updateOp("i-p1", `Try ${code}`)]);
       expect(store.issues.get("i-p1")?.title).toBe(`Try ${code}`);
       socket().receive({ t: "reject", txId, code, message: `no: ${code}` });
@@ -417,7 +417,7 @@ describe("sync client", () => {
       expect(onReject).toHaveBeenLastCalledWith(code, `no: ${code}`);
     }
     expect(store.pendingTransactions()).toEqual([]);
-    expect(onReject).toHaveBeenCalledTimes(4);
+    expect(onReject).toHaveBeenCalledTimes(5);
   });
 
   it("rate_limited reject keeps the tx pending and resends it after backoff", async () => {

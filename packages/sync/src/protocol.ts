@@ -102,7 +102,11 @@ export const clientMessage = z.discriminatedUnion("t", [
 ]);
 export type ClientMessage = z.infer<typeof clientMessage>;
 
-export const rejectCode = z.enum(["forbidden", "invalid", "not_found", "conflict", "rate_limited"]);
+/**
+ * `rate_limited` is the one temporary code. `internal`: the server failed unexpectedly while applying;
+ * permanent, so the client rolls back instead of resending the same transaction forever.
+ */
+export const rejectCode = z.enum(["forbidden", "invalid", "not_found", "conflict", "rate_limited", "internal"]);
 export type RejectCode = z.infer<typeof rejectCode>;
 
 export const serverMessage = z.discriminatedUnion("t", [

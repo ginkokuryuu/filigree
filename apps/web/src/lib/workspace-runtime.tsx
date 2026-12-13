@@ -58,6 +58,8 @@ export function rejectMessage(code: RejectCode, message: string): string {
       return "That issue no longer exists, so the change was undone";
     case "conflict":
       return "Your change conflicted with another one and was undone";
+    case "internal":
+      return "Something went wrong saving that change";
     default:
       return `The change was undone: ${message}`;
   }

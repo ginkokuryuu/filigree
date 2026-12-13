@@ -17,6 +17,7 @@ import {
   installSessionListener,
   loadMe,
   openWorkspace,
+  rejectMessage,
   signOut,
   startSession,
   type RuntimeDeps,
@@ -298,5 +299,11 @@ describe("session and local data", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("rejectMessage", () => {
+  it("says plainly that an internal failure lost the change", () => {
+    expect(rejectMessage("internal", "internal error")).toBe("Something went wrong saving that change");
   });
 });

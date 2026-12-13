@@ -158,7 +158,15 @@ export class Hub {
   commit(actor: Actor, tx: Transaction): ApplyResult {
     // Deferred to after the commit, so a rejected (rolled back) transaction never changes visibility.
     const mirrored: MirrorRow[] = [];
-    const result = applyTransaction(this.ctx.storage, actor, tx, Date.now(), (rows) => mirrored.push(...rows));
+    let result: ApplyResult;
+    try {
+      result = applyTransaction(this.ctx.storage, actor, tx, Date.now(), (rows) => mirrored.push(...rows));
+    } catch (e) {
+      // Not a reject (a bug, a constraint failure): the transaction rolled back. Answer it anyway, as a
+      // permanent reject, or the client would wait out its answer deadline and resend it forever.
+      console.error("filigree: applying a transaction failed", tx.id, e);
+      return { ok: false, code: "internal", message: "internal error" };
+    }
     if (result.ok) {
       if (mirrored.length > 0) this.onMirrorChanged(mirrored);
       this.broadcast(result.changes);
