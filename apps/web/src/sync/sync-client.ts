@@ -66,7 +66,17 @@ export interface SyncClientOptions {
   onSignedOut?: () => void;
   /** The user is no longer a workspace member (close code 4403, or HTTP 403): leave the workspace. */
   onRemoved?: () => void;
+  /**
+   * Asked once when a socket closes before it ever opened: a browser reports a refused upgrade (HTTP 401
+   * or 403) only as close code 1006, so without this a session that ended while the tab was away would
+   * reconnect forever. `signed-out` and `removed` end the session as 4401 and 4403 do; anything else, or
+   * a rejection, keeps the normal backoff. The app backs it with `GET /api/me`.
+   */
+  checkAccess?: () => Promise<AccessCheck>;
 }
+
+/** What `checkAccess` found. `member` and `unknown` (a network error, an unexpected answer) both keep reconnecting. */
+export type AccessCheck = "signed-out" | "removed" | "member" | "unknown";
 
 /** Reconnect and retry backoff: 250 ms, doubling to at most 10 s, with jitter. */
 export const BACKOFF_MIN_MS = 250;
@@ -147,6 +157,7 @@ export class SyncClient {
   private readonly onReject: ((code: RejectCode, message: string) => void) | undefined;
   private readonly onSignedOut: (() => void) | undefined;
   private readonly onRemoved: (() => void) | undefined;
+  private readonly checkAccess: (() => Promise<AccessCheck>) | undefined;
 
   private running = false;
   /** The current socket. Events from any other socket are ignored. */
@@ -180,6 +191,7 @@ export class SyncClient {
     this.onReject = opts.onReject;
     this.onSignedOut = opts.onSignedOut;
     this.onRemoved = opts.onRemoved;
+    this.checkAccess = opts.checkAccess;
     makeObservable<SyncClient, "currentStatus" | "progress">(this, {
       currentStatus: observableRef,
       progress: observableRef,
@@ -331,14 +343,16 @@ export class SyncClient {
       `${protocol === "https:" ? "wss:" : "ws:"}//${host}/api/w/${encodeURIComponent(this.workspaceId)}/sync`,
     );
     this.ws = ws;
+    let everOpened = false;
     ws.onopen = () => {
+      everOpened = true;
       if (this.ws === ws) this.opened();
     };
     ws.onmessage = (ev) => {
       if (this.ws === ws) this.received(ev.data);
     };
     ws.onclose = (ev) => {
-      if (this.ws === ws) this.closed(ev.code);
+      if (this.ws === ws) this.closed(ev.code, everOpened);
     };
   }
 
@@ -357,13 +371,38 @@ export class SyncClient {
     }, KEEPALIVE_MS);
   }
 
-  private closed(code: number): void {
+  private closed(code: number, everOpened: boolean): void {
     if (code === CLOSE_SESSION_EXPIRED || code === CLOSE_NOT_A_MEMBER) {
       this.endSession(code);
       return;
     }
+    // Never opened: the upgrade may have been refused (401/403 read as 1006). Ask before the next attempt.
+    if (!everOpened && this.checkAccess !== undefined) {
+      this.teardown();
+      void this.recheckAccess(this.checkAccess);
+      return;
+    }
     // Network failures need no code: unacked transactions are resent after the next `caught-up`.
     this.restart();
+  }
+
+  /**
+   * One access check for a socket closed before it opened, then the session ends or the backoff goes on.
+   * Its result is dropped if anything started another connection meanwhile (the `online` event, `stop`).
+   */
+  private async recheckAccess(check: () => Promise<AccessCheck>): Promise<void> {
+    const signal = this.connection.signal;
+    this.setStatus("offline");
+    let access: AccessCheck;
+    try {
+      access = await check();
+    } catch {
+      access = "unknown";
+    }
+    if (signal.aborted || !this.running) return;
+    if (access === "signed-out") this.endSession(CLOSE_SESSION_EXPIRED);
+    else if (access === "removed") this.endSession(CLOSE_NOT_A_MEMBER);
+    else this.scheduleReconnect();
   }
 
   /** 4401 (or HTTP 401): signed out. 4403 (or HTTP 403): removed from the object. No reconnect. */

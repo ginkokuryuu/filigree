@@ -16,7 +16,7 @@ import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { databaseName, openPersistence, type Persistence } from "../store/persist";
 import { WorkspaceStore } from "../store/workspace-store";
-import { SyncClient, uuidv7, type WebSocketLike } from "./sync-client";
+import { SyncClient, uuidv7, type SyncClientOptions, type WebSocketLike } from "./sync-client";
 
 const W = "w1";
 const ME = "u1";
@@ -199,7 +199,7 @@ async function loadedStore(): Promise<{ store: WorkspaceStore; persistence: Trac
   return s;
 }
 
-function newClient(store: WorkspaceStore, server: FakeServer = new FakeServer(() => 500)) {
+function newClient(store: WorkspaceStore, server: FakeServer = new FakeServer(() => 500), extra: Partial<SyncClientOptions> = {}) {
   const sockets: FakeSocket[] = [];
   const onReject = vi.fn();
   const onSignedOut = vi.fn();
@@ -217,6 +217,7 @@ function newClient(store: WorkspaceStore, server: FakeServer = new FakeServer(()
     onReject,
     onSignedOut,
     onRemoved,
+    ...extra,
   });
   cleanup.push(() => client.stop());
   const socket = (): FakeSocket => sockets[sockets.length - 1]!;
@@ -1238,5 +1239,74 @@ describe("sync client", () => {
     await goLive(socket(), 10);
     expect(socket().txIds()).toEqual([txId]);
     expect((await outboxInDb()).map((t) => t.id)).toEqual([txId]);
+  });
+});
+
+describe("a socket refused before it opened", () => {
+  // A browser reports a refused upgrade (HTTP 401 or 403) only as close code 1006, before any `open`.
+  it("checks access, and a signed-out answer ends the session with no further socket", async () => {
+    const { store } = await loadedStore();
+    const checkAccess = vi.fn(async () => "signed-out" as const);
+    const { client, sockets, socket, onSignedOut, onRemoved } = newClient(store, undefined, { checkAccess });
+    await client.start();
+
+    socket().serverClose(1006);
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(checkAccess).toHaveBeenCalledOnce();
+    expect(onSignedOut).toHaveBeenCalledOnce();
+    expect(onRemoved).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(1);
+    expect(client.status).toBe("offline");
+  });
+
+  it("a removed answer leaves the workspace", async () => {
+    const { store } = await loadedStore();
+    const checkAccess = vi.fn(async () => "removed" as const);
+    const { client, sockets, socket, onSignedOut, onRemoved } = newClient(store, undefined, { checkAccess });
+    await client.start();
+
+    socket().serverClose(1006);
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(onRemoved).toHaveBeenCalledOnce();
+    expect(onSignedOut).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("an unknown answer or a failed check keeps the backoff, one check per attempt", async () => {
+    const { store } = await loadedStore();
+    const checkAccess = vi
+      .fn<() => Promise<"signed-out" | "removed" | "member" | "unknown">>()
+      .mockResolvedValueOnce("unknown")
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue("member");
+    const { client, sockets, socket, onSignedOut, onRemoved } = newClient(store, undefined, { checkAccess });
+    await client.start();
+
+    socket().serverClose(1006);
+    await flush();
+    expect(checkAccess).toHaveBeenCalledTimes(1);
+    expect(client.status).toBe("offline");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+
+    socket().serverClose(1006);
+    await flush();
+    expect(checkAccess).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sockets).toHaveLength(3);
+
+    // A socket that opened and then dropped is a network failure: no check, just the backoff.
+    await goLive(socket(), 10);
+    socket().serverClose(1006);
+    await flush();
+    expect(checkAccess).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(4);
+    expect(onSignedOut).not.toHaveBeenCalled();
+    expect(onRemoved).not.toHaveBeenCalled();
   });
 });

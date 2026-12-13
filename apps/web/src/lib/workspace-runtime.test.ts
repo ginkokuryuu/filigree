@@ -18,6 +18,7 @@ import {
   loadMe,
   openWorkspace,
   rejectMessage,
+  sessionChangedElsewhere,
   signOut,
   startSession,
   type RuntimeDeps,
@@ -69,28 +70,32 @@ function stubFetch(meAnswer: Me | number | Promise<Response>) {
   return fetchMock;
 }
 
-/** The sync client's network, recorded: every socket it opens and every snapshot request it makes. */
-function network() {
-  const sockets: { url: string; sent: string[] }[] = [];
+/**
+ * The sync client's network, recorded: every socket it opens and every snapshot request it makes. The
+ * snapshot never answers unless `snapshot` is given (most tests only ask whether the client started);
+ * with it, every snapshot request gets that page.
+ */
+function network(opts: { snapshot?: object } = {}) {
+  const sockets: { url: string; sent: string[]; ws: WebSocketLike }[] = [];
   const snapshotRequests: string[] = [];
   const deps: RuntimeDeps = {
     socketFactory: (url) => {
-      const socket = { url, sent: [] as string[] };
-      sockets.push(socket);
+      const sent: string[] = [];
       const ws: WebSocketLike = {
         onopen: null,
         onmessage: null,
         onclose: null,
         onerror: null,
-        send: (data) => void socket.sent.push(data),
+        send: (data) => void sent.push(data),
         close: () => undefined,
       };
+      sockets.push({ url, sent, ws });
       return ws;
     },
-    // The snapshot never answers: these tests only ask whether the client started.
     fetch: (input) => {
       snapshotRequests.push(String(input));
-      return new Promise<Response>(() => undefined);
+      if (opts.snapshot === undefined) return new Promise<Response>(() => undefined);
+      return Promise.resolve(new Response(JSON.stringify(opts.snapshot), { status: 200 }));
     },
   };
   return { sockets, snapshotRequests, deps };
@@ -305,5 +310,101 @@ describe("session and local data", () => {
 describe("rejectMessage", () => {
   it("says plainly that an internal failure lost the change", () => {
     expect(rejectMessage("internal", "internal error")).toBe("Something went wrong saving that change");
+  });
+});
+
+describe("a stale /api/me answer", () => {
+  it("an answer to a request made before this tab's session ended is dropped", async () => {
+    setMe(meOf("x"));
+    let answer: (r: Response) => void = () => undefined;
+    stubFetch(new Promise<Response>((resolve) => (answer = resolve)));
+    const asking = loadMe(true);
+    await flush();
+
+    await endLocalSession();
+    answer(new Response(JSON.stringify(meOf("x")), { status: 200 }));
+    await asking;
+    await flush();
+
+    expect(me()).toBeNull();
+    expect(localStorage.getItem(CACHE_KEY)).toBeNull();
+  });
+
+  it("an answer to a request made before another tab ended the session is dropped", async () => {
+    setMe(meOf("x"));
+    let answer: (r: Response) => void = () => undefined;
+    stubFetch(new Promise<Response>((resolve) => (answer = resolve)));
+    const asking = loadMe(true);
+    await flush();
+
+    // The other tab signed out: it removed the cache, and this tab hears of it.
+    localStorage.removeItem(CACHE_KEY);
+    expect(sessionChangedElsewhere(new StorageEvent("storage", { key: CACHE_KEY, newValue: null }))).toBe(true);
+    answer(new Response(JSON.stringify(meOf("x")), { status: 200 }));
+    await asking;
+    await flush();
+
+    expect(me()).toBeNull();
+    expect(meConfirmed()).toBe(false);
+    expect(localStorage.getItem(CACHE_KEY)).toBeNull();
+  });
+});
+
+describe("a sync socket refused before it opened", () => {
+  const page = { object: "w1", syncId: 0, entities: [], nextCursor: null };
+
+  /** Opens w1 for x with sync running, then has its socket close before it opened, as a refused upgrade does. */
+  async function refusedUpgrade(meFetch: () => Promise<Response>) {
+    setMe(meOf("x"));
+    const onSignedOut = vi.fn();
+    const onRemoved = vi.fn();
+    const net = network({ snapshot: page });
+    await openWorkspace(W1, meOf("x").user, { onSignedOut, onRemoved }, net.deps);
+    await flush();
+    expect(net.sockets).toHaveLength(1);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/me") return meFetch();
+      throw new Error(`unexpected fetch ${String(input)}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    net.sockets[0]!.ws.onclose?.(new CloseEvent("close", { code: 1006 }));
+    await flush();
+    return { net, onSignedOut, onRemoved, fetchMock };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("/api/me 401 signs out, and no further socket opens", async () => {
+    const { net, onSignedOut, onRemoved, fetchMock } = await refusedUpgrade(async () => new Response(null, { status: 401 }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(onSignedOut).toHaveBeenCalledOnce();
+    expect(onRemoved).not.toHaveBeenCalled();
+    expect(net.sockets).toHaveLength(1);
+  });
+
+  it("a signed-in answer without the workspace leaves it", async () => {
+    const removed = { ...meOf("x"), workspaces: [] };
+    const { net, onSignedOut, onRemoved } = await refusedUpgrade(async () => new Response(JSON.stringify(removed), { status: 200 }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onRemoved).toHaveBeenCalledExactlyOnceWith(W1);
+    expect(onSignedOut).not.toHaveBeenCalled();
+    expect(net.sockets).toHaveLength(1);
+  });
+
+  it("a network error keeps the backoff going", async () => {
+    const { net, onSignedOut, onRemoved, fetchMock } = await refusedUpgrade(async () => {
+      throw new TypeError("network down");
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(net.sockets).toHaveLength(2);
+    expect(onSignedOut).not.toHaveBeenCalled();
+    expect(onRemoved).not.toHaveBeenCalled();
   });
 });

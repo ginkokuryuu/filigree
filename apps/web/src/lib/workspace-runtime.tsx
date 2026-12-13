@@ -14,7 +14,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { toast } from "sonner";
 import { deleteLocalDatabases, openPersistence, type Persistence } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
-import { SyncClient, type SyncClientOptions } from "@/sync/sync-client";
+import { SyncClient, type AccessCheck, type SyncClientOptions } from "@/sync/sync-client";
 import {
   CACHE_KEY,
   currentUserId,
@@ -97,6 +97,19 @@ export function startSession(): Promise<void> {
   return freshSignIn ? wipeLocalDatabases() : pendingWipe;
 }
 
+/**
+ * The sync client's access check after a refused upgrade (`GET /api/me`): 401, or another user now signed
+ * in on this browser, is `signed-out`; signed in without the workspace is `removed`; a failed request or
+ * any other status is `unknown`, so the client keeps its backoff. Changes no session state: the
+ * `onSignedOut` and `onRemoved` handlers do that.
+ */
+async function checkAccess(userId: string, workspaceId: string): Promise<AccessCheck> {
+  const answer = await fetchMe();
+  if (answer === "error") return "unknown";
+  if (answer === null || answer.user.id !== userId) return "signed-out";
+  return answer.workspaces.some((w) => w.id === workspaceId) ? "member" : "removed";
+}
+
 async function open(
   workspace: WorkspaceSummary,
   user: SessionUser,
@@ -114,6 +127,7 @@ async function open(
     onReject: (code, message) => toast.error(rejectMessage(code, message)),
     onSignedOut: handlers.onSignedOut,
     onRemoved: () => handlers.onRemoved(workspace),
+    checkAccess: () => checkAccess(user.id, workspace.id),
     ...(deps.socketFactory ? { socketFactory: deps.socketFactory } : {}),
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });
@@ -159,11 +173,20 @@ export async function closeWorkspace(): Promise<void> {
 // --- session ---
 
 /**
+ * Bumped whenever this tab's session ends (`endLocalSession`, `sessionChangedElsewhere`). A `/api/me`
+ * answer to a request made under an older value is dropped: it describes a session that is over, and
+ * acting on it could re-cache the previous user, whose next sign-in would then wipe the new user's
+ * database, outbox included.
+ */
+let sessionGeneration = 0;
+
+/**
  * The session is over on this browser (signed out, or the server said 401 or named another user):
  * closes the open workspace, deletes every local database (rows and outbox) and forgets the cached
  * user.
  */
 export async function endLocalSession(): Promise<void> {
+  sessionGeneration++;
   stopMeRetry();
   await closeWorkspace();
   await wipeLocalDatabases();
@@ -203,6 +226,7 @@ export function sessionChangedElsewhere(event: StorageEvent): boolean {
   if (mine === undefined) return false;
   const next = event.key === null ? undefined : parseCache(event.newValue);
   if (next?.user.id === mine) return false;
+  sessionGeneration++;
   stopMeRetry();
   void closeWorkspace();
   forgetMe();
@@ -247,13 +271,16 @@ function stopMeRetry(): void {
  * is being asked; `force` asks again. Until it answers, the cached user (if any) still renders from
  * the local store, but nothing syncs (see `open`). A 401, or another user than the cached one, ends
  * the local session first (every local database is deleted). A failed request (network, or any
- * other status) keeps the cached user unconfirmed and is retried on a backoff.
+ * other status) keeps the cached user unconfirmed and is retried on a backoff. An answer that arrives
+ * after this tab's session ended is dropped (`sessionGeneration`).
  */
 export function loadMe(force = false): Promise<void> {
   if (inflight !== null) return force ? inflight.then(() => loadMe(true)) : inflight;
   if (!force && meConfirmed()) return Promise.resolve();
   const request = (async () => {
+    const generation = sessionGeneration;
     const next = await fetchMe();
+    if (generation !== sessionGeneration) return;
     if (next === "error") {
       if (me() === undefined) setMe("error");
       scheduleMeRetry();
