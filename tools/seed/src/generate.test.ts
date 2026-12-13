@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateWorkspace, type SeedOptions } from "./generate.ts";
+import { generateWorkspace, PRESETS, type SeedOptions } from "./generate.ts";
 
 const small: SeedOptions = {
   seed: 7,
@@ -81,5 +81,14 @@ describe("seed", () => {
         expect(issue.updated_at).toBeGreaterThanOrEqual(a.created_at);
       }
     }
+  });
+
+  it("the loadtest preset is large's members and first project", () => {
+    // Decision 0002 measured large's first project (WEB); Task 1.9's staging check relies on the same data.
+    expect(PRESETS.loadtest).toEqual({ ...PRESETS.large, projects: 1 });
+    const d = generateWorkspace({ ...PRESETS.loadtest, commentsPerIssue: [0, 0], activityPerIssue: [0, 0] });
+    expect(d.projects.map((p) => p.key)).toEqual(["WEB"]);
+    expect(d.issues).toHaveLength(5000);
+    expect(d.members).toHaveLength(40);
   });
 });

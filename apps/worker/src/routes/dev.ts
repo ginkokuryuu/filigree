@@ -1,9 +1,12 @@
 // /api/dev/*: endpoints that write data or mint sessions for tests, e2e and staging. All of them sit
-// behind `requireDevEndpoints`, so they are off unless explicitly enabled. The dev seed posts one
-// batch per request (generating or loading a whole workspace in one request is far over 10 ms of CPU).
+// behind `requireDevEndpoints`, which app.ts registers on /api/dev/* ahead of every route mount, so
+// they are off unless explicitly enabled (and a route added here can never be reached unguarded).
+// The dev seed posts one batch per request (generating or loading a whole workspace in one request is
+// far over 10 ms of CPU).
 import type { MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
+import { createDevSession } from "../auth/session";
 import type { Env } from "../env";
 import { workspaceStub } from "../workspace/cross-project";
 import { SEED_ROWS_MAX, SEED_TABLES, role, seedRowSchemas } from "../workspace/dev-seed";
@@ -31,9 +34,21 @@ export const requireDevEndpoints: MiddlewareHandler<{ Bindings: Env }> = async (
   await next();
 };
 
-devRoutes.use("*", requireDevEndpoints);
-
 const id = z.string().min(1);
+
+const sessionBody = z.object({ userId: id.max(200) });
+
+/**
+ * A new session for `userId` (a verified user `<userId>@dev.invalid` is created if missing), for scripts
+ * that drive a deployed Worker (`scripts/load-staging.ts`). `cookie` is the session token only: callers
+ * send it as `__Host-filigree_session=<cookie>`.
+ */
+devRoutes.post("/session", async (c) => {
+  const body = sessionBody.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: "invalid", message: body.error.issues[0]?.message ?? "invalid" }, 400);
+  const { token } = await createDevSession(c.env.DB, body.data.userId);
+  return c.json({ cookie: token }, 201);
+});
 
 const workspaceExists = async (env: Env, workspaceId: string) =>
   (await env.DB.prepare("SELECT 1 AS x FROM workspaces WHERE id = ?").bind(workspaceId).first()) !== null;

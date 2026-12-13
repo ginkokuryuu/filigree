@@ -1,0 +1,203 @@
+// The measured load of the CPU budget check (Task 1.9), run by CI deploy-staging after each deploy:
+//   DEV_ENDPOINTS_KEY=<key> node scripts/load-staging.ts --url <origin> --workspace <workspaceId> --user <ownerUserId>
+// The workspace is the persistent `loadtest` one (`pnpm seed:load --preset loadtest --slug loadtest` prints
+// both ids). Sessions come from `POST /api/dev/session`, all for the owner, who is in the object's `members`
+// and in D1 `workspace_memberships`.
+//
+// 1. Setup: mints the sessions (excluded from the check).
+// 2. Warm-up: one request per measured route, because the first request after a deploy can exceed 10 ms
+//    (decision 0002).
+// 3. Takes the timestamp the check starts from, then the measured load: the full snapshot walk, 50
+//    `GET /api/me` on one session, 50 `POST /api/auth/sign-out` each on its own session, and one sync
+//    socket (`hello`, then 50 one-field edits, each awaiting its ack).
+//
+// Prints `{"since":"<iso>","requests":<n>}` on stdout: `since` is the timestamp for
+// `check-cpu-budget.ts --since`, and `requests` the number of measured HTTP requests (each is at least one
+// Worker invocation), for its `--min-invocations`. Progress goes to stderr.
+//
+// Rows written per run: 51 edits (about 7 object rows each) and 52 sessions plus 51 sign-outs in D1.
+import { parseArgs } from "node:util";
+
+const EDITS = 50;
+const ME_REQUESTS = 50;
+const SIGN_OUTS = 50;
+const SESSION_COOKIE = "__Host-filigree_session";
+const WAIT_MS = 30_000;
+
+const { values } = parseArgs({
+  options: {
+    url: { type: "string" },
+    workspace: { type: "string" },
+    user: { type: "string" },
+  },
+});
+
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+if (!values.url || !values.workspace || !values.user) {
+  fail("Usage: DEV_ENDPOINTS_KEY=<key> node scripts/load-staging.ts --url <origin> --workspace <workspaceId> --user <ownerUserId>");
+}
+const devKey = process.env.DEV_ENDPOINTS_KEY;
+if (!devKey) fail("DEV_ENDPOINTS_KEY is not set");
+
+const origin = new URL(values.url).origin;
+const workspaceId = values.workspace;
+const userId = values.user;
+
+/** Measured HTTP requests sent so far (reset after the warm-up). */
+let requests = 0;
+
+async function call(path: string, init: { method?: string; token?: string; body?: unknown; dev?: boolean } = {}): Promise<Response> {
+  const method = init.method ?? "GET";
+  const headers: Record<string, string> = {};
+  // requireSameOrigin refuses any non-GET /api/* request without it.
+  if (method !== "GET") headers.origin = origin;
+  if (init.token !== undefined) headers.cookie = `${SESSION_COOKIE}=${init.token}`;
+  if (init.dev) headers["x-filigree-dev-key"] = devKey!;
+  if (init.body !== undefined) headers["content-type"] = "application/json";
+  requests++;
+  const res = await fetch(`${origin}${path}`, {
+    method,
+    headers,
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  });
+  if (!res.ok) fail(`${method} ${path} → ${res.status} ${await res.text()}`);
+  return res;
+}
+
+async function devSession(): Promise<string> {
+  const res = await call("/api/dev/session", { method: "POST", body: { userId }, dev: true });
+  return ((await res.json()) as { cookie: string }).cookie;
+}
+
+type IssueRef = { id: string; projectId: string };
+type SnapshotPage = {
+  object: string | null;
+  syncId: number | null;
+  entities: { entity: string; rows: Record<string, unknown>[] }[];
+  nextCursor: string | null;
+};
+
+type Walk = { object: string; syncId: number; issues: IssueRef[]; pages: number };
+
+/** Snapshot pages from the first, `maxPages` of them (all when omitted): page 1's `object` and `syncId`, and the issues seen. */
+async function walkSnapshot(token: string, maxPages = Infinity): Promise<Walk> {
+  let cursor: string | null = null;
+  let object = "";
+  let syncId = 0;
+  const issues: IssueRef[] = [];
+  let pages = 0;
+  do {
+    const query: string = cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`;
+    const page = (await (await call(`/api/w/${workspaceId}/snapshot${query}`, { token })).json()) as SnapshotPage;
+    if (pages === 0) {
+      object = page.object ?? "";
+      syncId = page.syncId ?? 0;
+    }
+    pages++;
+    for (const group of page.entities) {
+      if (group.entity !== "issue") continue;
+      for (const row of group.rows) issues.push({ id: String(row.id), projectId: String(row.projectId) });
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== null && pages < maxPages);
+  return { object, syncId, issues, pages };
+}
+
+type ServerMessage = { t: string; txId?: string; code?: string; message?: string };
+
+/** One sync socket: `hello`, then `edits` one-field issue updates, each awaiting its ack; then a clean close. */
+async function syncSession(token: string, walk: Walk, edits: IssueRef[], stamp: string): Promise<void> {
+  const url = new URL(`/api/w/${workspaceId}/sync`, origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  requests++;
+  // Node's WebSocket (undici) takes headers; the upgrade's Origin must equal the Worker's own.
+  const ws = new WebSocket(url, { headers: { cookie: `${SESSION_COOKIE}=${token}`, origin } });
+  const inbox: ServerMessage[] = [];
+  let waiter: (() => void) | null = null;
+  let closed = false;
+  ws.addEventListener("message", (e) => {
+    inbox.push(JSON.parse(String(e.data)) as ServerMessage);
+    waiter?.();
+  });
+  ws.addEventListener("close", () => {
+    closed = true;
+    waiter?.();
+  });
+  ws.addEventListener("error", () => fail("sync socket error"));
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener("open", () => resolve(), { once: true });
+    ws.addEventListener("close", (e) => reject(new Error(`sync socket closed before open: ${e.code} ${e.reason}`)), { once: true });
+  });
+
+  /** The next message matching `match`, skipping others. */
+  async function next(match: (m: ServerMessage) => boolean, what: string): Promise<ServerMessage> {
+    const deadline = Date.now() + WAIT_MS;
+    for (;;) {
+      const i = inbox.findIndex(match);
+      if (i >= 0) {
+        const [m] = inbox.splice(0, i + 1).slice(-1);
+        return m!;
+      }
+      if (closed) fail(`sync socket closed while waiting for ${what}`);
+      const left = deadline - Date.now();
+      if (left <= 0) fail(`timed out waiting for ${what}`);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, left);
+        waiter = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      waiter = null;
+    }
+  }
+
+  ws.send(JSON.stringify({ t: "hello", object: walk.object, lastSyncId: walk.syncId }));
+  // `resnapshot` (the log moved past the catch-up limit) is fine here: transactions need no hello.
+  await next((m) => m.t === "caught-up" || m.t === "resnapshot", "caught-up");
+  for (const [i, issue] of edits.entries()) {
+    const txId = crypto.randomUUID();
+    const patch = { title: `Load test ${stamp} edit ${i + 1}` };
+    ws.send(JSON.stringify({ t: "tx", tx: { id: txId, projectId: issue.projectId, ops: [{ kind: "issue.update", issueId: issue.id, patch }] } }));
+    const reply = await next((m) => (m.t === "ack" || m.t === "reject") && m.txId === txId, `ack of ${txId}`);
+    if (reply.t === "reject") fail(`edit ${i + 1} rejected: ${reply.code} ${reply.message}`);
+  }
+  ws.close(1000, "done");
+  await new Promise<void>((resolve) => (closed ? resolve() : ws.addEventListener("close", () => resolve(), { once: true })));
+}
+
+const stamp = new Date().toISOString();
+
+// 1. Setup.
+const mainToken = await devSession();
+const warmUpSignOut = await devSession();
+const signOutTokens: string[] = [];
+for (let i = 0; i < SIGN_OUTS; i++) signOutTokens.push(await devSession());
+console.error(`setup: ${requests} sessions`);
+
+// 2. Warm-up: one request per route (and one socket message of each kind).
+await call("/api/me", { token: mainToken });
+await call("/api/auth/sign-out", { method: "POST", token: warmUpSignOut });
+const first = await walkSnapshot(mainToken, 1);
+const warmUpIssue = first.issues[0];
+if (!warmUpIssue) fail("the workspace's first snapshot page has no issues: was it seeded with --preset loadtest?");
+await syncSession(mainToken, first, [warmUpIssue], `${stamp} warm-up`);
+console.error("warm-up: done");
+
+// 3. Measured load, from here.
+const since = new Date().toISOString();
+requests = 0;
+const walk = await walkSnapshot(mainToken);
+console.error(`snapshot: ${walk.pages} pages, ${walk.issues.length} issues`);
+if (walk.issues.length < EDITS) fail(`only ${walk.issues.length} issues; need ${EDITS}`);
+for (let i = 0; i < ME_REQUESTS; i++) await call("/api/me", { token: mainToken });
+for (const token of signOutTokens) await call("/api/auth/sign-out", { method: "POST", token });
+console.error(`me: ${ME_REQUESTS}, sign-out: ${SIGN_OUTS}`);
+await syncSession(mainToken, walk, walk.issues.slice(0, EDITS), stamp);
+console.error(`edits: ${EDITS}`);
+
+console.log(JSON.stringify({ since, requests }));

@@ -37,6 +37,9 @@
   // Bindings and vars are NOT inherited by environments, so staging repeats them.
   // Staging deliberately has no R2 binding (R2 needs a payment-method subscription), so FILES is absent there.
   // compatibility_*, main, assets, migrations (DO) and observability ARE inherited.
+  // tail_consumers is NOT inherited either (wrangler marks it notInheritable), and the top level has none:
+  // only staging is tailed, by filigree-staging-tail (wrangler.tail.jsonc, deployed first), for the CI
+  // CPU budget check (Task 1.9). A self-hosted deploy uses the top level and gets no Tail Worker.
   "env": {
     "staging": {
       "account_id": "f0f44e6c65a1566581cdd413e87cb650",
@@ -63,7 +66,8 @@
       ],
       "analytics_engine_datasets": [
         { "binding": "METRICS", "dataset": "filigree_staging_metrics" }
-      ]
+      ],
+      "tail_consumers": [{ "service": "filigree-staging-tail" }]
     }
   }
 }

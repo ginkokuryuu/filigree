@@ -62,12 +62,14 @@ jobs:
     needs: check
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Deploys, then the CPU budget check, which can wait 5.5 minutes for Analytics Engine points.
+    timeout-minutes: 20
     concurrency:
       group: deploy-staging
       cancel-in-progress: false
     env:
       WRANGLER_SEND_METRICS: false
+      STAGING_ORIGIN: https://filigree-staging.nmh-habib-y.workers.dev
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -79,6 +81,14 @@ jobs:
       # The Worker serves ../web/dist as static assets, so build the web app first.
       - name: Build web app
         run: pnpm --filter @filigree/web build
+      # The Tail Worker goes first: the main Worker's staging config names it in tail_consumers, so a
+      # fresh account's first deploy needs it to exist already.
+      - name: Deploy Tail Worker (staging)
+        working-directory: apps/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy --config wrangler.tail.jsonc
       - name: Apply D1 migrations (staging)
         working-directory: apps/worker
         env:
@@ -93,6 +103,43 @@ jobs:
         run: pnpm exec wrangler deploy --env staging
       - name: Post-deploy health check
         run: |
-          body="$(curl -fsS --retry 5 --retry-delay 3 --retry-all-errors https://filigree-staging.nmh-habib-y.workers.dev/api/health)"
+          body="$(curl -fsS --retry 5 --retry-delay 3 --retry-all-errors "$STAGING_ORIGIN/api/health")"
           echo "health body: $body"
           test "$body" = '{"ok":true}'
+
+      # CPU budget check (Task 1.9). The load-test workspace is persistent: the loader seeds it once
+      # (about 30,000 rows written, first run only) and afterwards only prints its ids (created: false).
+      # Never seed per push: that does not fit the Free plan's 100,000 rows written a day.
+      - name: Ensure load-test workspace (staging)
+        id: seed
+        env:
+          DEV_ENDPOINTS_KEY: ${{ secrets.DEV_ENDPOINTS_KEY }}
+        run: |
+          out="$(pnpm seed:load --url "$STAGING_ORIGIN" --preset loadtest --slug loadtest)"
+          # The loader's JSON is the last line; pnpm's script banners come before it.
+          ids="$(printf '%s\n' "$out" | tail -n 1)"
+          echo "loader: $ids"
+          echo "workspace=$(jq -er .workspaceId <<< "$ids")" >> "$GITHUB_OUTPUT"
+          echo "owner=$(jq -er .ownerUserId <<< "$ids")" >> "$GITHUB_OUTPUT"
+      # Warm-ups, then the measured load (snapshot walk, sign-in routes, 50 edits). Prints the timestamp
+      # taken after the warm-ups and the number of measured requests.
+      - name: Load (staging)
+        id: load
+        env:
+          DEV_ENDPOINTS_KEY: ${{ secrets.DEV_ENDPOINTS_KEY }}
+          WORKSPACE_ID: ${{ steps.seed.outputs.workspace }}
+          OWNER_USER_ID: ${{ steps.seed.outputs.owner }}
+        run: |
+          out="$(node scripts/load-staging.ts --url "$STAGING_ORIGIN" --workspace "$WORKSPACE_ID" --user "$OWNER_USER_ID")"
+          echo "load: $out"
+          echo "since=$(jq -er .since <<< "$out")" >> "$GITHUB_OUTPUT"
+          echo "requests=$(jq -er .requests <<< "$out")" >> "$GITHUB_OUTPUT"
+      # The Analytics Engine SQL API needs Account Analytics Read: set CLOUDFLARE_ANALYTICS_TOKEN when
+      # the deploy token lacks it.
+      - name: CPU budget check (staging)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SINCE: ${{ steps.load.outputs.since }}
+          REQUESTS: ${{ steps.load.outputs.requests }}
+        run: node scripts/check-cpu-budget.ts --since "$SINCE" --min-invocations "$REQUESTS"

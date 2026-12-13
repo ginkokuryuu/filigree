@@ -61,6 +61,9 @@ const seedMember = (userId: string, role: string) => ({
 
 type SeedWorkspace = { workspaceId: string; ownerUserId: string; projectId: string; created: boolean };
 
+const sessionCount = async (userId: string): Promise<number> =>
+  (await env.DB.prepare("SELECT COUNT(*) AS n FROM session WHERE user_id = ?").bind(userId).first<{ n: number }>())!.n;
+
 const objectRows = (workspaceId: string, query: string, ...bindings: unknown[]) =>
   runInDurableObject(workspaceStub(env, workspaceId), (_instance, state) => state.storage.sql.exec(query, ...bindings).toArray());
 
@@ -103,6 +106,53 @@ describe("dev endpoints", () => {
     const d1 = await env.DB.prepare("SELECT 1 FROM workspace_memberships WHERE user_id = ?").bind(user).first();
     expect(d1).toBeNull();
     expect(await objectRows(ws.workspaceId, "SELECT 1 FROM members WHERE user_id = ?", user)).toEqual([]);
+  });
+
+  it("dev session is 404 unless enabled", async () => {
+    const cases: { name: string; opts: CallOptions }[] = [
+      { name: "DEV_ENDPOINTS_KEY unset", opts: { config: { DEV_ENDPOINTS_KEY: undefined } } },
+      { name: "DEV_ENDPOINTS_KEY empty", opts: { config: { DEV_ENDPOINTS_KEY: "" }, key: "" } },
+      { name: "production, key and header match", opts: { config: { ENVIRONMENT: "production" } } },
+    ];
+    for (const { name, opts } of cases) {
+      const userId = uid("s");
+      const res = await dev("session", { userId }, opts);
+      expect(res.status, name).toBe(404);
+      expect(await sessionCount(userId), name).toBe(0);
+    }
+  });
+
+  it("dev session is 404 without the right key header", async () => {
+    const cases: { name: string; opts: CallOptions }[] = [
+      { name: "header missing", opts: { key: null } },
+      { name: "header wrong", opts: { key: `${KEY}x` } },
+      { name: "header wrong, same length", opts: { key: KEY.replace(/.$/, (c) => (c === "a" ? "b" : "a")) } },
+    ];
+    for (const { name, opts } of cases) {
+      const userId = uid("s");
+      const res = await dev("session", { userId }, opts);
+      expect(res.status, name).toBe(404);
+      expect(await sessionCount(userId), name).toBe(0);
+    }
+  });
+
+  it("dev session mints a working session when enabled", async () => {
+    const userId = uid("s");
+    const res = await dev("session", { userId });
+    expect(res.ok).toBe(true);
+    const { cookie } = await res.json<{ cookie: string }>();
+    expect(cookie).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await sessionCount(userId)).toBe(1);
+
+    const me = await app.fetch(
+      new Request(`${ORIGIN}/api/me`, { headers: { cookie: `__Host-filigree_session=${cookie}` } }),
+      devEnv(),
+    );
+    expect(me.status).toBe(200);
+    expect(await me.json()).toMatchObject({ user: { id: userId, email: `${userId}@dev.invalid` } });
+
+    expect((await dev("session", {})).status).toBe(400);
+    expect((await dev("session", { userId: "" })).status).toBe(400);
   });
 
   it("an unknown /api/dev route is 404 even when enabled", async () => {

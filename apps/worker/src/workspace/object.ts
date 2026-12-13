@@ -2,6 +2,7 @@ import { DEFAULT_WORKFLOW_STATES, isValidProjectKey, type Member, type Project, 
 import { transaction, type Actor, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
+import { markRoute } from "../tail/trace";
 import { CountingSql, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
@@ -33,10 +34,12 @@ export class WorkspaceObject extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname.endsWith("/snapshot")) {
+      markRoute("object GET /api/w/:workspaceId/snapshot");
       const actor = parseActorHeader(request.headers.get(ACTOR_HEADER));
       if (!actor) return Response.json({ error: "bad_actor" }, { status: 400 });
       return snapshotResponse(this.ctx.storage.sql, actor.userId, url);
     }
+    markRoute("object GET /api/w/:workspaceId/sync");
     return this.hub.accept(request);
   }
 
@@ -58,6 +61,7 @@ export class WorkspaceObject extends DurableObject<Env> {
    * same serialized path as a socket `tx`. The transaction is validated here, at the object's boundary.
    */
   async submit(actor: Actor, tx: Transaction): Promise<ApplyResult> {
+    markRoute("rpc submit", typeof tx?.id === "string" ? tx.id : undefined);
     const parsed = transaction.safeParse(tx);
     if (!parsed.success) return { ok: false, code: "invalid", message: parsed.error.issues[0]?.message ?? "invalid" };
     return this.hub.commit(actor, parsed.data);

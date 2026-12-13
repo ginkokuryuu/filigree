@@ -17,6 +17,7 @@ import {
   type ServerMessage,
   type Transaction,
 } from "@filigree/sync";
+import { markRoute } from "../tail/trace";
 import { applyTransaction, type ApplyResult, type MirrorRow } from "./apply";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
@@ -105,9 +106,12 @@ export class Hub {
       if (typeof raw !== "string") throw new Error("binary frame");
       msg = parseClientMessage(raw);
     } catch {
+      markRoute("ws invalid");
       close(ws, CLOSE_INVALID_FRAME, "invalid frame");
       return;
     }
+    // The Tail Worker's label for this invocation (tail/trace.ts).
+    markRoute(`ws ${msg.t}`, msg.t === "tx" ? msg.tx.id : undefined);
     const att = attachmentOf(ws);
     if (Date.now() >= att.sessionExpiresAt) {
       close(ws, CLOSE_SESSION_EXPIRED, "session expired");

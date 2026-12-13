@@ -66,9 +66,13 @@ export type SeedData = {
   activity: ActivityRow[];
 };
 
-export const PRESETS: Record<"large" | "small", SeedOptions> = {
+export const PRESETS: Record<"large" | "small" | "loadtest", SeedOptions> = {
   large: { seed: 1, projects: 8, issuesPerProject: 5000, commentsPerIssue: [0, 12], activityPerIssue: [2, 20], members: 40 },
   small: { seed: 1, projects: 2, issuesPerProject: 50, commentsPerIssue: [0, 3], activityPerIssue: [1, 3], members: 5 },
+  // The persistent staging workspace of the CPU budget check (Task 1.9): 1 project x 5,000 issues + 40 members,
+  // about 30,000 rows written, loaded once. With large's seed and ranges it is exactly large's members and its
+  // first project (WEB), the data decision 0002 measured.
+  loadtest: { seed: 1, projects: 1, issuesPerProject: 5000, commentsPerIssue: [0, 12], activityPerIssue: [2, 20], members: 40 },
 };
 
 const BASE_EPOCH = Date.UTC(2026, 0, 1);
