@@ -17,7 +17,7 @@ Build an open-source, local-first issue tracker that anyone deploys to their own
 | Primary data | SQLite inside each workspace Durable Object | Shards by workspace; unlimited objects on the Free plan, where D1 allows only 10 databases |
 | Cross-workspace data | One small D1 database for user accounts, sessions and the workspace directory | Small and rarely written; fits easily in D1's 500 MB Free limit |
 | Search | JQL-style grammar → syntax tree → SQL + FTS5 on the server, local filter on the client | Structured filters plus full text in one query |
-| Files | R2 | Attachments and avatars |
+| Files | R2 (optional), reached only through the Worker's binding | Attachments and avatars; switched off when the deployer has not enabled R2 |
 | Jobs | Queues and Workflows | Imports, webhooks, reindexing (in-app notifications: see the 2026-12-13 note under Supporting services) |
 | Cache and config | Workers KV | Deployment settings that rarely change (Free allows 1,000 KV writes a day) |
 | AI agents | MCP server at /mcp on the same Worker, with OAuth sign-in through Google or GitHub | Coding agents read, change and delete issues with the user's permissions |
@@ -177,6 +177,8 @@ AI agents connect to an MCP server at `/mcp` on the same Worker, sign in through
 - **Prompt injection.** Issue text written by others can contain instructions aimed at the agent. Soft delete, per-tool scopes, rate limits on write and delete tools, and the "via agent" mark limit the damage.
 - **Consent per agent.** Each agent is approved on its own, so one agent can't reuse another's approval. The consent page can't be framed, and the server checks the browser Origin on every request.
 
+*2026-12-13 (user ruling, plan Task 2.3): files go to R2 only through the Worker's `FILES` binding, never through presigned URLs or R2 API tokens, so every upload and download passes Filigree's own limits; R2 stays optional.*
+
 **Later:** personal API keys for headless agents and scripts. Each key is random with a `trk_` prefix, shown once, stored as a hash, scoped (read, write, delete), with an expiry date and a Revoke button.
 
 ## Supporting services
@@ -186,7 +188,7 @@ Everything around the core also runs on Cloudflare, with no outside services.
 | Need | Service | Notes |
 |---|---|---|
 | Authentication | Sign in with Google, GitHub or both (OAuth) using our own small OAuth code (WebCrypto and `fetch`, no library), with our own sessions stored in D1 (decision 0005). No passwords or password hashes are stored | Collaborators join by invite link with a Google or GitHub account. Two sign-ins are linked to one account only when both providers report the same verified email. Sign-in is a short exchange with the provider, so it fits the Free plan's 10 ms of CPU |
-| Attachments and avatars | R2 | Upload with presigned URLs straight from the browser |
+| Attachments and avatars | R2 (optional) | Uploads and downloads go through the Worker's R2 binding, which checks access and enforces size, file type, storage and monthly caps; the bucket stays private |
 | Background jobs | Queues | Outgoing webhooks, search reindexing; Free keeps messages for 24 hours. Not in-app notifications (note below) |
 | Long multi-step jobs | Workflows | Jira and YouTrack imports, bulk edits, exports, in small steps (10 ms of CPU per step on Free) |
 | Config and routing | Workers KV | Deployment settings; each workspace's Durable Object is found by name, so routing needs no KV writes |
@@ -196,6 +198,8 @@ Everything around the core also runs on Cloudflare, with no outside services.
 | Email | Cloudflare Email Service (beta), to addresses verified in the deployer's account only | Sending to anyone else needs the Paid plan, so the design doesn't rely on email |
 
 *2026-12-13 (user ruling, plan Task 2.4): in-app notifications do not use Queues. The Durable Object that commits a change writes the notification rows itself, after the commit (after a project split, the workspace object writes them from the host's outbox), because at one Queue message per change the 10,000 Queue operations a day run out at about 3,333 changes, below the planned 5,000 edits a day. The Wrangler config therefore declares no Queue.*
+
+*2026-12-13 (user ruling, plan Task 2.3): attachments no longer use presigned URLs straight from the browser. R2 has no blocking spend limit and budget alerts only send email, so the Worker streams every file through its binding and stops at its own caps (decision 0006).*
 
 ## Limits, scaling and risks
 
@@ -212,7 +216,7 @@ The design holds up as long as each workspace stays a self-contained shard. Most
 | Search relevance beyond FTS5 | Weak typo tolerance and ranking | Orama on the client; Vectorize with Workers AI embeddings later |
 | Cloudflare lock-in | Hard to move hosting | Keep business logic in plain TypeScript modules; Durable Object code is a thin shell |
 
-**Costs to watch:** none on the Free plan. Going over a limit makes requests fail instead of adding charges, so the limits below decide how far one deployment goes.
+**Costs to watch:** none on the Free plan. Going over a limit makes requests fail instead of adding charges, so the limits below decide how far one deployment goes. R2 is the exception: once enabled it bills past its free tier, so Filigree enforces its own caps below that tier. *(2026-12-13, plan Task 2.3.)*
 
 ## Self-hosting on the Free plan
 
@@ -227,14 +231,16 @@ Each person deploys their own copy to their own Cloudflare account, and the core
 | SQLite rows written (Durable Objects and D1, each) | 100,000 a day | Keep indexes few; batch bulk edits |
 | D1 | 500 MB per database, 10 databases | One small D1 database for accounts and sessions only |
 | KV writes | 1,000 a day | KV only for settings and MCP OAuth tokens; an agent refreshing its token hourly writes a few dozen times a day |
-| R2 | 10 GB stored | Attachments and avatars |
+| R2 (optional; needs a card on file) | 10 GB-month stored, 1M Class A and 10M Class B operations a month | Attachments and avatars only; the Worker caps itself at 8 GB stored and half the monthly operations, with per-user and daily upload limits |
 | Queues | 10,000 operations a day, messages kept 24 hours | Webhooks only (not notifications, 2026-12-13 note above) |
 | Cron Triggers | 5 per account | One scheduled Worker runs all housekeeping |
 | Email Service | Verified addresses only | Owner alerts only; collaborators join by invite link |
 
+*2026-12-13 (user ruling, plan Task 2.3): the R2 row now states the operation limits as well as storage, and the caps Filigree enforces below them, because R2 can bill once enabled.*
+
 **Deploying and upgrading:**
 
-- One Wrangler config declares the Worker, the Durable Object class, the D1 database, the R2 bucket and, until 2026-12-13, the Queue (since then no Queue: see the note under Supporting services). A Deploy to Cloudflare button creates them in the deployer's account.
+- One Wrangler config declares the Worker, the Durable Object class, the D1 database, the R2 bucket (since 2026-12-13 only when the deployer enables R2: the default config has none, plan Task 2.3) and, until 2026-12-13, the Queue (since then no Queue: see the note under Supporting services). A Deploy to Cloudflare button creates them in the deployer's account.
 - The deployer sets up Google sign-in, GitHub sign-in or both, and the sign-in page shows whichever are set up. Google needs an OAuth client with basic scopes only, set to In production, so any Google account can sign in without Google verification. GitHub needs an OAuth App with the deployment's callback URL (up to 10 per app), asking for the user:email scope so a private email can still be read. Each client ID and secret goes in as a Wrangler secret. Without brand verification, Google's sign-in screen shows the deployment's domain instead of the app's name.
 - Each Durable Object stores its schema version and migrates itself on first start after an upgrade. The D1 database uses Drizzle migrations, run at deploy.
 - Upgrading means deploying a newer release over the old one.
