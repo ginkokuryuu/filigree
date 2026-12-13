@@ -1,19 +1,33 @@
 // Loads a generated seed workspace into a running Filigree Worker through its dev endpoints (Task 1.8):
 //   DEV_ENDPOINTS_KEY=<key> pnpm seed:load --url <origin> --preset <name> --slug <slug>
-// Generates the preset locally, posts `seed/workspace`, then (unless the slug already existed) posts
-// the rows table by table, one batch per request. Prints `{ workspaceId, ownerUserId }` as JSON.
-// Comments and activity are skipped until their tables exist.
+//     [--tables <t1,t2,…>] [--comments-per-issue <n>] [--activity-per-issue <n>]
+// Generates the preset locally and posts `seed/workspace`. A new workspace then gets the rows of
+// `--tables` (default: members, projects, workflow_states, issues), table by table, one batch per request.
+// An existing one (the slug already taken) gets only the tables `--tables` names: a top-up, such as
+// comments for the staging `loadtest` workspace (Task 2.1), against the same generated issue ids.
+// `--comments-per-issue` and `--activity-per-issue` keep at most that many of each issue's rows, so a
+// top-up fits the Free plan's 100,000 rows written a day (a comment writes 2 rows: the row and its
+// index; an activity row 1). Prints `{ workspaceId, ownerUserId }` as JSON.
 import { parseArgs } from "node:util";
-import { generateWorkspace, PRESETS, type SeedOptions } from "./generate.ts";
+import { generateWorkspace, PRESETS, type SeedData, type SeedOptions } from "./generate.ts";
 
 /** At most 100 rows per request (decision 0002: 100 issues ≈ 5 ms object CPU, 600 rows written). */
 const BATCH = 100;
+
+/** The dev seed's tables, in load order (`seedRowSchemas` in the worker's dev-seed.ts). */
+const TABLES = ["members", "projects", "workflow_states", "issues", "comments", "activity"] as const;
+type Table = (typeof TABLES)[number];
+/** What a new workspace gets without `--tables`: comments and activity of a large preset are far over a day's rows. */
+const DEFAULT_TABLES: readonly Table[] = ["members", "projects", "workflow_states", "issues"];
 
 const { values } = parseArgs({
   options: {
     url: { type: "string" },
     preset: { type: "string" },
     slug: { type: "string" },
+    tables: { type: "string" },
+    "comments-per-issue": { type: "string" },
+    "activity-per-issue": { type: "string" },
   },
 });
 
@@ -23,12 +37,44 @@ function fail(message: string): never {
 }
 
 if (!values.url || !values.preset || !values.slug) {
-  fail("Usage: DEV_ENDPOINTS_KEY=<key> pnpm seed:load --url <origin> --preset <name> --slug <slug>");
+  fail(
+    "Usage: DEV_ENDPOINTS_KEY=<key> pnpm seed:load --url <origin> --preset <name> --slug <slug> " +
+      "[--tables <t1,t2,…>] [--comments-per-issue <n>] [--activity-per-issue <n>]",
+  );
 }
 const preset = (PRESETS as Record<string, SeedOptions | undefined>)[values.preset];
 if (!preset) fail(`Unknown preset "${values.preset}". Available: ${Object.keys(PRESETS).join(", ")}`);
 const devKey = process.env.DEV_ENDPOINTS_KEY;
 if (!devKey) fail("DEV_ENDPOINTS_KEY is not set");
+
+let named: Table[] | null = null;
+if (values.tables !== undefined) {
+  const list = values.tables.split(",").map((t) => t.trim()).filter((t) => t !== "");
+  const unknown = list.filter((t) => !(TABLES as readonly string[]).includes(t));
+  if (unknown.length > 0 || list.length === 0) fail(`--tables takes a list of: ${TABLES.join(", ")}`);
+  named = TABLES.filter((t) => list.includes(t)); // load order
+}
+
+function perIssue(flag: "comments-per-issue" | "activity-per-issue"): number {
+  const raw = values[flag];
+  if (raw === undefined) return Infinity;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) fail(`--${flag} must be a whole number, got "${raw}"`);
+  return n;
+}
+const commentsPerIssue = perIssue("comments-per-issue");
+const activityPerIssue = perIssue("activity-per-issue");
+
+/** At most `max` rows per issue, the first ones generated. */
+function capPerIssue<T extends { issue_id: string }>(rows: readonly T[], max: number): T[] {
+  if (max === Infinity) return [...rows];
+  const seen = new Map<string, number>();
+  return rows.filter((row) => {
+    const n = seen.get(row.issue_id) ?? 0;
+    seen.set(row.issue_id, n + 1);
+    return n < max;
+  });
+}
 
 const origin = new URL(values.url).origin;
 
@@ -42,7 +88,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return (await res.json()) as T;
 }
 
-const data = generateWorkspace(preset);
+const data: SeedData = generateWorkspace(preset);
 const seedProject = data.projects[0];
 if (!seedProject) fail(`preset "${values.preset}" has no projects`);
 
@@ -51,21 +97,25 @@ const ws = await post<{ workspaceId: string; ownerUserId: string; projectId: str
   { slug: values.slug, members: data.members, firstProject: { key: seedProject.key, name: seedProject.name } },
 );
 
-if (ws.created) {
-  // The seed's first project becomes the one `init` made.
-  const projectId = (id: string) => (id === seedProject.id ? ws.projectId : id);
-  const tables: [string, Record<string, unknown>[]][] = [
-    ["members", data.members],
-    ["projects", data.projects.map((p) => ({ ...p, id: projectId(p.id) }))],
-    ["workflow_states", data.workflowStates.map((s) => ({ ...s, project_id: projectId(s.project_id) }))],
-    ["issues", data.issues.map((i) => ({ ...i, project_id: projectId(i.project_id) }))],
-  ];
-  for (const [table, rows] of tables) {
-    for (let i = 0; i < rows.length; i += BATCH) {
-      await post("seed/rows", { workspaceId: ws.workspaceId, table, rows: rows.slice(i, i + BATCH) });
-    }
-    console.error(`${table}: ${rows.length}`);
+const tables = named ?? (ws.created ? DEFAULT_TABLES : []);
+if (!ws.created && tables.length > 0) console.error(`${values.slug} exists: topping up ${tables.join(", ")}`);
+
+// The seed's first project is the one `init` made.
+const projectId = (id: string) => (id === seedProject.id ? ws.projectId : id);
+const rowsOf: Record<Table, () => Record<string, unknown>[]> = {
+  members: () => data.members,
+  projects: () => data.projects.map((p) => ({ ...p, id: projectId(p.id) })),
+  workflow_states: () => data.workflowStates.map((s) => ({ ...s, project_id: projectId(s.project_id) })),
+  issues: () => data.issues.map((i) => ({ ...i, project_id: projectId(i.project_id) })),
+  comments: () => capPerIssue(data.comments, commentsPerIssue).map((c) => ({ ...c, project_id: projectId(c.project_id) })),
+  activity: () => capPerIssue(data.activity, activityPerIssue).map((a) => ({ ...a, project_id: projectId(a.project_id) })),
+};
+for (const table of tables) {
+  const rows = rowsOf[table]();
+  for (let i = 0; i < rows.length; i += BATCH) {
+    await post("seed/rows", { workspaceId: ws.workspaceId, table, rows: rows.slice(i, i + BATCH) });
   }
+  console.error(`${table}: ${rows.length}`);
 }
 
 console.log(JSON.stringify({ workspaceId: ws.workspaceId, ownerUserId: ws.ownerUserId }));

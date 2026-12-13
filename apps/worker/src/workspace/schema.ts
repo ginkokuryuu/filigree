@@ -11,6 +11,10 @@ export const TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">
   sync_log: "object",
   applied_tx: "object",
   meta: "object",
+  labels: "workspace",
+  issue_labels: "project",
+  comments: "project",
+  activity: "project",
 };
 
 // `meta` rows (`workspace_id`, `role`, `pruned_floor`) are written by init, not here, because
@@ -44,6 +48,28 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
         tx_id TEXT PRIMARY KEY, project_id TEXT, sync_id INTEGER, result TEXT, created_at INTEGER
       ) WITHOUT ROWID`);
       sql.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)");
+    },
+  },
+  {
+    // Task 2.1: priorities, labels, comments, activity (shapes from decisions 0003 and 0004).
+    version: 2,
+    up: (sql) => {
+      // 0 none, 1 urgent, 2 high, 3 medium, 4 low. Not indexed: a priority change costs no index row.
+      sql.exec("ALTER TABLE issues ADD COLUMN priority INTEGER NOT NULL DEFAULT 0");
+      // Workspace-wide (L1); a mirrored table after a split. Rows: the row and its `id` autoindex.
+      sql.exec("CREATE TABLE labels (id TEXT PRIMARY KEY, name TEXT, color TEXT, archived_at INTEGER)");
+      sql.exec(`CREATE TABLE issue_labels (
+        issue_id TEXT, label_id TEXT, project_id TEXT NOT NULL, PRIMARY KEY (issue_id, label_id)) WITHOUT ROWID`);
+      // `via`: the agent's client name, null for a person. Not in any key, so it costs no row.
+      sql.exec(`CREATE TABLE comments (
+        id TEXT PRIMARY KEY, issue_id TEXT, project_id TEXT NOT NULL, author_id TEXT, via TEXT, body TEXT,
+        created_at INTEGER, updated_at INTEGER) WITHOUT ROWID`);
+      // The issue page and Task 4.1's "latest 20 comments".
+      sql.exec("CREATE INDEX comments_issue_created ON comments (issue_id, created_at)");
+      // Clustered on (issue_id, created_at, id) instead of an `id` key plus an index: 1 row written per line, not 3.
+      sql.exec(`CREATE TABLE activity (
+        id TEXT, issue_id TEXT, project_id TEXT NOT NULL, actor TEXT, field TEXT, from_value TEXT, to_value TEXT,
+        created_at INTEGER, PRIMARY KEY (issue_id, created_at, id)) WITHOUT ROWID`);
     },
   },
 ];

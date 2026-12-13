@@ -1,7 +1,17 @@
 // The one mapping between the SQLite columns (snake_case, Task 1.5) and the domain entity fields
 // (camelCase, Task 1.1), in both directions. Apply stores `sync_log.data` already mapped, so
 // catch-up sends it as is; the snapshot (1.8) maps table rows with `rowToEntity`.
-import type { Issue, Member, Project, ProjectMember, WorkflowState } from "@filigree/domain";
+import type {
+  Activity,
+  Comment,
+  Issue,
+  IssueLabel,
+  Label,
+  Member,
+  Project,
+  ProjectMember,
+  WorkflowState,
+} from "@filigree/domain";
 import type { EntityName } from "@filigree/sync";
 
 export type EntityRows = {
@@ -10,6 +20,10 @@ export type EntityRows = {
   member: Member;
   workflow_state: WorkflowState;
   project_member: ProjectMember;
+  label: Label;
+  issue_label: IssueLabel;
+  comment: Comment;
+  activity: Activity;
 };
 
 export type ColumnRow = Record<string, SqlStorageValue>;
@@ -20,6 +34,10 @@ export const ENTITY_TABLE = {
   member: "members",
   workflow_state: "workflow_states",
   project_member: "project_members",
+  label: "labels",
+  issue_label: "issue_labels",
+  comment: "comments",
+  activity: "activity",
 } as const satisfies Record<EntityName, string>;
 
 /** field -> column, for every field of every entity. */
@@ -43,10 +61,33 @@ export const ENTITY_COLUMNS: { readonly [E in EntityName]: { readonly [F in keyo
     creatorId: "creator_id",
     createdAt: "created_at",
     updatedAt: "updated_at",
+    priority: "priority",
   },
   member: { userId: "user_id", role: "role", name: "name", image: "image", joinedAt: "joined_at" },
   workflow_state: { id: "id", projectId: "project_id", name: "name", category: "category", position: "position" },
   project_member: { projectId: "project_id", userId: "user_id" },
+  label: { id: "id", name: "name", color: "color", archivedAt: "archived_at" },
+  issue_label: { issueId: "issue_id", labelId: "label_id", projectId: "project_id" },
+  comment: {
+    id: "id",
+    issueId: "issue_id",
+    projectId: "project_id",
+    authorId: "author_id",
+    via: "via",
+    body: "body",
+    createdAt: "created_at",
+    updatedAt: "updated_at",
+  },
+  activity: {
+    id: "id",
+    issueId: "issue_id",
+    projectId: "project_id",
+    actor: "actor",
+    field: "field",
+    fromValue: "from_value",
+    toValue: "to_value",
+    createdAt: "created_at",
+  },
 };
 
 /** A full table row -> the domain entity. Throws on a missing column (schema drift). */
@@ -82,19 +123,28 @@ export function entityId<E extends EntityName>(entity: E, row: EntityRows[E]): s
       const pm = row as ProjectMember;
       return `${pm.projectId}\u0000${pm.userId}`;
     }
+    case "issue_label": {
+      const link = row as IssueLabel;
+      return `${link.issueId}\u0000${link.labelId}`;
+    }
+    case "activity": {
+      const a = row as Activity;
+      return `${a.issueId}\u0000${a.createdAt}\u0000${a.id}`;
+    }
     default:
-      return (row as Project | Issue | WorkflowState).id;
+      return (row as Project | Issue | WorkflowState | Label | Comment).id;
   }
 }
 
-/** `Change.projectId`: the row's project, a project's own id, null for a member. */
+/** `Change.projectId`: the row's project, a project's own id, null for a member or a label (workspace-wide). */
 export function changeProjectId<E extends EntityName>(entity: E, row: EntityRows[E]): string | null {
   switch (entity) {
     case "member":
+    case "label":
       return null;
     case "project":
       return (row as Project).id;
     default:
-      return (row as Issue | WorkflowState | ProjectMember).projectId;
+      return (row as Issue | WorkflowState | ProjectMember | IssueLabel | Comment | Activity).projectId;
   }
 }

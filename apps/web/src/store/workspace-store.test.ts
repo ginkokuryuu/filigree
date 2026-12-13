@@ -1,9 +1,9 @@
 import "fake-indexeddb/auto";
-import type { Issue, Member, Project, ProjectMember, WorkflowState } from "@filigree/domain";
+import type { Activity, Issue, Label, Member, Project, ProjectMember, WorkflowState } from "@filigree/domain";
 import type { AckMessage, Change, EntityName, SnapshotPage, Transaction } from "@filigree/sync";
 import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DB_VERSION, databaseName, openPersistence, type Persistence } from "./persist";
+import { DB_VERSION, STORE_SCHEMA_VERSION, databaseName, openPersistence, type Persistence } from "./persist";
 import { WorkspaceStore } from "./workspace-store";
 
 const W = "w1";
@@ -26,9 +26,12 @@ const issue = (over: Partial<Issue> & Pick<Issue, "id">): Issue => ({
   creatorId: ME,
   createdAt: 1,
   updatedAt: 1,
+  priority: 0,
   ...over,
 });
 const i1 = issue({ id: "i1" });
+const bug: Label = { id: "l1", name: "Bug", color: "red", archivedAt: null };
+const docs: Label = { id: "l2", name: "Docs", color: "grey", archivedAt: null };
 const i2 = issue({ id: "i2", projectId: "p2", number: 1, stateId: "s3" });
 
 type Rows = { entity: EntityName; rows: Record<string, unknown>[] }[];
@@ -623,4 +626,162 @@ describe("workspace store", () => {
     await settle(persistence);
     expect(await outboxInDb()).toEqual([tx2]);
   });
+  it("the snapshot carries activity, and the store derives lines for later field and label changes", async () => {
+    const { store, persistence } = await newStore();
+    const actor = JSON.stringify({ userId: "u2", via: null });
+    const snapshotLine: Activity = {
+      id: "a1",
+      issueId: "i1",
+      projectId: "p1",
+      actor,
+      field: "stateId",
+      fromValue: JSON.stringify("s1"),
+      toValue: JSON.stringify("s2"),
+      createdAt: 5,
+    };
+    const snap = fullSnapshot();
+    snap.entities.push(
+      { entity: "label", rows: [{ ...bug }, { ...docs }] },
+      { entity: "issue_label", rows: [{ issueId: "i1", labelId: "l1", projectId: "p1" }] },
+      { entity: "activity", rows: [{ ...snapshotLine }] },
+    );
+    store.loadSnapshotPage(snap);
+    const key = (a: Pick<Activity, "issueId" | "createdAt" | "id">) => `${a.issueId}\u0000${a.createdAt}\u0000${a.id}`;
+    expect([...store.activity.values()]).toEqual([snapshotLine]);
+
+    const via = { userId: "u3", via: "Claude Code" };
+    store.applyChanges(W, [
+      // `description` is set to its current value: no line for it. `updatedAt` never gives one.
+      change({ syncId: 11, action: "update", data: { title: "New title", priority: 2, description: "Old description", updatedAt: 50 } }),
+      // addLabel: the issue's updatedAt, then the link.
+      change({ syncId: 12, action: "update", data: { updatedAt: 60 }, actor: via }),
+      change({
+        syncId: 13,
+        action: "insert",
+        entity: "issue_label",
+        entityId: "i1\u0000l2",
+        data: { issueId: "i1", labelId: "l2", projectId: "p1" },
+        actor: via,
+      }),
+      // removeLabel.
+      change({ syncId: 14, action: "update", data: { updatedAt: 70 } }),
+      change({ syncId: 15, action: "delete", entity: "issue_label", entityId: "i1\u0000l1", data: {} }),
+    ]);
+    const line = (over: Partial<Activity> & Pick<Activity, "id" | "field" | "createdAt">): Activity => ({
+      issueId: "i1",
+      projectId: "p1",
+      actor,
+      fromValue: null,
+      toValue: null,
+      ...over,
+    });
+    const expected = [
+      snapshotLine,
+      line({ id: "11:priority", field: "priority", fromValue: "0", toValue: "2", createdAt: 50 }),
+      line({ id: "11:title", field: "title", fromValue: JSON.stringify("Old title"), toValue: JSON.stringify("New title"), createdAt: 50 }),
+      line({ id: "13:labels", field: "labels", fromValue: "[]", toValue: JSON.stringify(["l2"]), createdAt: 60, actor: JSON.stringify(via) }),
+      line({ id: "15:labels", field: "labels", fromValue: JSON.stringify(["l1"]), toValue: "[]", createdAt: 70 }),
+    ];
+    const lines = [...store.activity.values()].sort((a, b) => a.createdAt - b.createdAt || a.field.localeCompare(b.field));
+    expect(lines).toEqual(expected);
+    expect([...store.activity.keys()].sort()).toEqual(expected.map(key).sort());
+    expect(store.labelIds.get("i1")).toEqual(new Set(["l2"]));
+
+    // Derived lines are stored like rows: they survive a reload...
+    await settle(persistence);
+    const reloaded = await newStore();
+    expect([...reloaded.store.activity.keys()].sort()).toEqual(expected.map(key).sort());
+    // ...and a resnapshot drops them with the rows.
+    store.clearObject(W);
+    expect(store.activity.size).toBe(0);
+    expect(store.labelIds.size).toBe(0);
+  });
+
+  it("labelIds indexes each issue's labels, pending adds and removes included", async () => {
+    const { store } = await newStore();
+    const snap = fullSnapshot();
+    snap.entities.push(
+      { entity: "label", rows: [{ ...bug }, { ...docs }] },
+      { entity: "issue_label", rows: [{ issueId: "i1", labelId: "l1", projectId: "p1" }] },
+    );
+    store.loadSnapshotPage(snap);
+    expect(store.labelIds.get("i1")).toEqual(new Set(["l1"]));
+    expect(store.labelIds.has("i2")).toBe(false);
+
+    const add: Transaction = { id: "tx-add", projectId: "p1", ops: [{ kind: "issue.addLabel", issueId: "i1", labelId: "l2" }] };
+    store.applyLocal(add);
+    expect(store.labelIds.get("i1")).toEqual(new Set(["l1", "l2"]));
+    expect(store.issueLabels.get("i1\u0000l2")).toEqual({ issueId: "i1", labelId: "l2", projectId: "p1" });
+    store.rollback("tx-add");
+    expect(store.labelIds.get("i1")).toEqual(new Set(["l1"]));
+
+    store.applyLocal({ id: "tx-rm", projectId: "p1", ops: [{ kind: "issue.removeLabel", issueId: "i1", labelId: "l1" }] });
+    expect(store.labelIds.has("i1")).toBe(false);
+    // Removing a label the issue does not have changes nothing.
+    store.applyLocal({ id: "tx-rm2", projectId: "p2", ops: [{ kind: "issue.removeLabel", issueId: "i2", labelId: "l1" }] });
+    expect(store.labelIds.has("i2")).toBe(false);
+  });
+
+  it("comments and labels show at once, as the server would apply them", async () => {
+    const { store } = await newStore();
+    const snap = fullSnapshot();
+    snap.entities.push(
+      { entity: "label", rows: [{ ...bug }] },
+      {
+        entity: "comment",
+        rows: [{ id: "c-other", issueId: "i1", projectId: "p1", authorId: "u2", via: null, body: "Theirs", createdAt: 1, updatedAt: 1 }],
+      },
+    );
+    store.loadSnapshotPage(snap);
+
+    store.applyLocal({ id: "tx-c", projectId: "p1", ops: [{ kind: "comment.create", commentId: "c1", issueId: "i1", body: "Mine" }] });
+    expect(store.comments.get("c1")).toMatchObject({ issueId: "i1", projectId: "p1", authorId: ME, via: null, body: "Mine" });
+    store.applyLocal({ id: "tx-e", projectId: "p1", ops: [{ kind: "comment.update", commentId: "c1", body: "Mine, edited" }] });
+    expect(store.comments.get("c1")?.body).toBe("Mine, edited");
+    // Only the author edits a comment.
+    store.applyLocal({ id: "tx-e2", projectId: "p1", ops: [{ kind: "comment.update", commentId: "c-other", body: "Hijacked" }] });
+    expect(store.comments.get("c-other")?.body).toBe("Theirs");
+
+    store.applyLocal({ id: "tx-l", projectId: null, ops: [{ kind: "label.create", labelId: "l9", name: "New", color: "teal" }] });
+    expect(store.labels.get("l9")).toEqual({ id: "l9", name: "New", color: "teal", archivedAt: null });
+    store.applyLocal({ id: "tx-l2", projectId: null, ops: [{ kind: "label.update", labelId: "l1", patch: { color: "blue" } }] });
+    expect(store.labels.get("l1")).toEqual({ ...bug, color: "blue" });
+    store.applyLocal(update("i1", { priority: 1 }, "tx-p"));
+    expect(store.issues.get("i1")).toMatchObject({ priority: 1, pending: true });
+  });
+
+  it("a store written by the previous schema resnapshots and keeps its outbox", async () => {
+    const tx1 = update("i1", { title: "Unsent" }, "tx-unsent");
+    // A Phase 1 database: IndexedDB version 2, rows without `priority`, no store schema version.
+    const old = await openDB(databaseName(ME, workspaceId), DB_VERSION, {
+      upgrade(db) {
+        db.createObjectStore("entities", { keyPath: ["entity", "id"] });
+        db.createObjectStore("meta");
+        db.createObjectStore("outbox", { autoIncrement: true }).createIndex("id", "id", { unique: true });
+      },
+    });
+    const phase1Issue: Record<string, unknown> = { ...i1 };
+    delete phase1Issue.priority;
+    await old.put("entities", { entity: "issue", id: "i1", object: W, row: phase1Issue });
+    await old.put("meta", 10, `lastSyncId:${W}`);
+    await old.put("meta", ["p1"], `loadedProjects:${W}`);
+    await old.add("outbox", tx1);
+    old.close();
+
+    const { store, persistence } = await newStore();
+    expect(store.lastSyncIds).toEqual({});
+    expect(store.loadedProjects).toEqual({});
+    expect(store.issues.size).toBe(0);
+    expect(store.pendingTransactions()).toEqual([tx1]);
+    expect(await outboxInDb()).toEqual([tx1]);
+    expect(STORE_SCHEMA_VERSION).toBe(2);
+
+    // The resnapshot it now needs; the next start keeps what it loads.
+    store.loadSnapshotPage(fullSnapshot());
+    await settle(persistence);
+    const next = await newStore();
+    expect(next.store.lastSyncIds).toEqual({ [W]: 10 });
+    expect(next.store.issues.get("i1")).toMatchObject({ priority: 0, title: "Unsent", pending: true });
+  });
+
 });

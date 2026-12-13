@@ -1,6 +1,6 @@
 // Dev-only writes behind the dev-endpoint guard (routes/dev.ts): seed rows and members added
 // directly. None of them logs `sync_log` changes (rule 9's dev seed exemption, Task 1.6).
-import { isValidProjectKey, type Role } from "@filigree/domain";
+import { ACTIVITY_FIELDS, isValidProjectKey, LABEL_COLORS, PRIORITIES, type Role } from "@filigree/domain";
 import { z } from "zod";
 
 const ROLES = ["owner", "admin", "member", "viewer"] as const satisfies readonly Role[];
@@ -12,7 +12,7 @@ const ms = z.number().int();
 
 /**
  * The seed's row shapes (`tools/seed` `SeedData`, snake_case) for each table the dev seed accepts.
- * Keys outside a schema are stripped (so `issues.priority` is dropped until Task 2.1).
+ * Keys outside a schema are stripped. `activity` holds JSON text as apply writes it (`Activity`).
  */
 export const seedRowSchemas = {
   members: z.object({ user_id: id, role, name: z.string(), image: z.string().nullable(), joined_at: ms }),
@@ -43,13 +43,40 @@ export const seedRowSchemas = {
     creator_id: id,
     created_at: ms,
     updated_at: ms,
+    // Optional for rows written before Task 2.1 (e2e specs, older seed files).
+    priority: z.literal(PRIORITIES).default(0),
+  }),
+  labels: z.object({ id, name: z.string().min(1).max(50), color: z.enum(LABEL_COLORS), archived_at: ms.nullable() }),
+  issue_labels: z.object({ issue_id: id, label_id: id, project_id: id }),
+  comments: z.object({
+    id,
+    issue_id: id,
+    project_id: id,
+    author_id: id,
+    via: z.string().nullable().default(null),
+    body: z.string().max(100_000),
+    created_at: ms,
+    updated_at: ms,
+  }),
+  activity: z.object({
+    id,
+    issue_id: id,
+    project_id: id,
+    actor: z.string().max(1000),
+    field: z.enum(ACTIVITY_FIELDS),
+    from_value: z.string().max(10_000).nullable(),
+    to_value: z.string().max(10_000).nullable(),
+    created_at: ms,
   }),
 };
 export type SeedTable = keyof typeof seedRowSchemas;
 export const SEED_TABLES = Object.keys(seedRowSchemas) as [SeedTable, ...SeedTable[]];
 export type SeedRow<T extends SeedTable> = z.infer<(typeof seedRowSchemas)[T]>;
 
-/** Most rows per `POST /api/dev/seed/rows` (100 issues: at most 5 ms object CPU, 600 rows written; decision 0002). */
+/**
+ * Most rows per `POST /api/dev/seed/rows` (100 issues: at most 5 ms object CPU, 600 rows written;
+ * decision 0002). 100 comments write 200 rows (the row and its index), 100 activity rows 100.
+ */
 export const SEED_ROWS_MAX = 100;
 
 /** One fixed upsert by primary key per table. Never built from a table name or row keys. */
@@ -73,13 +100,36 @@ const UPSERTS: { [T in SeedTable]: { sql: string; columns: readonly (keyof SeedR
     columns: ["id", "project_id", "name", "category", "position"],
   },
   issues: {
-    sql: `INSERT INTO issues (id, project_id, number, title, description, state_id, assignee_id, creator_id, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    sql: `INSERT INTO issues (id, project_id, number, title, description, state_id, assignee_id, creator_id, created_at, updated_at, priority)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (id) DO UPDATE SET project_id = excluded.project_id, number = excluded.number,
           title = excluded.title, description = excluded.description, state_id = excluded.state_id,
           assignee_id = excluded.assignee_id, creator_id = excluded.creator_id, created_at = excluded.created_at,
+          updated_at = excluded.updated_at, priority = excluded.priority`,
+    columns: ["id", "project_id", "number", "title", "description", "state_id", "assignee_id", "creator_id", "created_at", "updated_at", "priority"],
+  },
+  labels: {
+    sql: `INSERT INTO labels (id, name, color, archived_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (id) DO UPDATE SET name = excluded.name, color = excluded.color, archived_at = excluded.archived_at`,
+    columns: ["id", "name", "color", "archived_at"],
+  },
+  issue_labels: {
+    sql: `INSERT INTO issue_labels (issue_id, label_id, project_id) VALUES (?, ?, ?)
+          ON CONFLICT (issue_id, label_id) DO UPDATE SET project_id = excluded.project_id`,
+    columns: ["issue_id", "label_id", "project_id"],
+  },
+  comments: {
+    sql: `INSERT INTO comments (id, issue_id, project_id, author_id, via, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (id) DO UPDATE SET issue_id = excluded.issue_id, project_id = excluded.project_id,
+          author_id = excluded.author_id, via = excluded.via, body = excluded.body, created_at = excluded.created_at,
           updated_at = excluded.updated_at`,
-    columns: ["id", "project_id", "number", "title", "description", "state_id", "assignee_id", "creator_id", "created_at", "updated_at"],
+    columns: ["id", "issue_id", "project_id", "author_id", "via", "body", "created_at", "updated_at"],
+  },
+  activity: {
+    sql: `INSERT INTO activity (id, issue_id, project_id, actor, field, from_value, to_value, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (issue_id, created_at, id) DO UPDATE SET project_id = excluded.project_id, actor = excluded.actor,
+          field = excluded.field, from_value = excluded.from_value, to_value = excluded.to_value`,
+    columns: ["id", "issue_id", "project_id", "actor", "field", "from_value", "to_value", "created_at"],
   },
 };
 

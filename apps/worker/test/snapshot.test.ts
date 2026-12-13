@@ -12,7 +12,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
 import { entityId, type EntityRows } from "../src/workspace/rows";
-import { ISSUE_PAGE_SQL, buildSnapshotPage } from "../src/workspace/snapshot";
+import { ISSUE_PAGE_SQL, PAGE_SQL, buildSnapshotPage } from "../src/workspace/snapshot";
 import { ORIGIN, addIssues, addMember, addProject, createWorkspace, ensureUser, signIn } from "./helpers";
 
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
@@ -218,6 +218,61 @@ describe("snapshot", () => {
     );
     expect(plan.some((d) => /^SEARCH issues USING .*\(id>\?\)$/.test(d))).toBe(true);
     expect(plan.join("\n")).not.toContain("TEMP B-TREE");
+  });
+
+  it("activity pages by its composite key, every row exactly once", async () => {
+    const ws = await setup();
+    const issues = await addIssues(ws.workspaceId, ws.projectId, 7);
+    // 7 issues x 60 lines, many sharing a created_at (one transaction's fields), with times of
+    // different lengths so a text comparison of created_at would misorder them.
+    const expected = await runInDurableObject(workspaceStub(env, ws.workspaceId), (_instance, state) => {
+      const keys: string[] = [];
+      for (const issueId of issues) {
+        for (let i = 0; i < 60; i++) {
+          const id = crypto.randomUUID();
+          const createdAt = [9, 10, 99, 100, 1_000][i % 5]! * (1 + Math.floor(i / 10));
+          state.storage.sql.exec(
+            `INSERT INTO activity (id, issue_id, project_id, actor, field, from_value, to_value, created_at)
+             VALUES (?, ?, ?, '{"userId":"u","via":null}', 'priority', '0', '1', ?)`,
+            id,
+            issueId,
+            ws.projectId,
+            createdAt,
+          );
+          keys.push(`${issueId}\u0000${createdAt}\u0000${id}`);
+        }
+      }
+      return keys;
+    });
+    const pages = await walk(ws.workspaceId, ws.ownerCookie);
+    const got = rowsOf(pages, "activity").map((a) => entityId("activity", a));
+    expect(got).toHaveLength(expected.length);
+    expect(sorted(got)).toEqual(sorted(expected));
+  });
+
+  it("every entity's page query stays on its primary key", async () => {
+    const ws = await setup();
+    const plans = await runInDurableObject(workspaceStub(env, ws.workspaceId), (_instance, state) =>
+      Object.fromEntries(
+        Object.entries(PAGE_SQL).map(([entity, sql]) => {
+          const keys = (sql.match(/\?/g) ?? []).length - 1;
+          const bindings = [...Array.from({ length: keys }, () => ""), SNAPSHOT_PAGE_SIZE];
+          const plan = state.storage.sql
+            .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings)
+            .toArray()
+            .map((r) => r.detail);
+          return [entity, plan.join("\n")];
+        }),
+      ),
+    );
+    expect(Object.keys(plans).sort()).toEqual(
+      ["activity", "comment", "issue", "issue_label", "label", "member", "project", "project_member", "workflow_state"].sort(),
+    );
+    for (const [entity, plan] of Object.entries(plans)) {
+      // One range search on the table's key: its primary key, or the autoindex of a rowid table's TEXT key.
+      expect(plan, entity).toMatch(/^SEARCH \w+ USING (PRIMARY KEY|(COVERING )?INDEX sqlite_autoindex_\w+) \(.*>.*\)$/);
+      expect(plan, entity).not.toContain("TEMP B-TREE");
+    }
   });
 
   it("a page scans at most SNAPSHOT_PAGE_SIZE issue rows", async () => {

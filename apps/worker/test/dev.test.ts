@@ -233,7 +233,7 @@ describe("dev endpoints", () => {
       creator_id: owner,
       created_at: 10,
       updated_at: 20,
-      priority: 3, // not a 1.5 column: ignored
+      ...(n === 3 ? {} : { priority: n }), // optional: rows from before Task 2.1 default to 0
     }));
     expect((await upload("issues", issues)).status).toBe(200);
     // Upserts: a second post of the same rows changes nothing.
@@ -242,7 +242,7 @@ describe("dev endpoints", () => {
     const got = await runInDurableObject(workspaceStub(env, workspaceId), (_instance, s) => {
       const sql = s.storage.sql;
       return {
-        issues: sql.exec("SELECT id, number, assignee_id FROM issues ORDER BY number").toArray(),
+        issues: sql.exec("SELECT id, number, assignee_id, priority FROM issues ORDER BY number").toArray(),
         counter: sql.exec("SELECT issue_counter FROM counters WHERE project_id = ?", projectId).one().issue_counter,
         project: sql.exec("SELECT name FROM projects WHERE id = ?", projectId).one().name,
         members: sql.exec("SELECT user_id, role, name FROM members ORDER BY user_id").toArray(),
@@ -250,7 +250,7 @@ describe("dev endpoints", () => {
         syncLog: sql.exec("SELECT COUNT(*) AS n FROM sync_log").one().n,
       };
     });
-    expect(got.issues).toEqual(issues.map((i) => ({ id: i.id, number: i.number, assignee_id: i.assignee_id })));
+    expect(got.issues).toEqual(issues.map((i) => ({ id: i.id, number: i.number, assignee_id: i.assignee_id, priority: i.priority ?? 0 })));
     expect(got.counter).toBe(42);
     expect(got.project).toBe("Web (seeded)");
     expect(got.members).toEqual(
@@ -259,6 +259,43 @@ describe("dev endpoints", () => {
     expect(got.state).toEqual([{ name: "Todo" }]);
     // init's 7 inserts only: seeded rows write no sync_log.
     expect(got.syncLog).toBe(7);
+
+    // Task 2.1's tables.
+    const issueId = issues[0]!.id;
+    const label = { id: crypto.randomUUID(), name: "Bug", color: "red", archived_at: null };
+    const comment = { id: crypto.randomUUID(), issue_id: issueId, project_id: projectId, author_id: owner, body: "Hi", created_at: 11, updated_at: 12 };
+    const activity = {
+      id: crypto.randomUUID(),
+      issue_id: issueId,
+      project_id: projectId,
+      actor: JSON.stringify({ userId: owner, via: null }),
+      field: "priority",
+      from_value: "0",
+      to_value: "1",
+      created_at: 13,
+    };
+    expect((await upload("labels", [label])).status).toBe(200);
+    expect((await upload("issue_labels", [{ issue_id: issueId, label_id: label.id, project_id: projectId }])).status).toBe(200);
+    expect((await upload("comments", [comment])).status).toBe(200);
+    expect((await upload("activity", [activity])).status).toBe(200);
+    expect((await upload("activity", [activity])).status).toBe(200); // an upsert
+    expect((await upload("labels", [{ ...label, color: "#ff0000" }])).status).toBe(400);
+    expect((await upload("activity", [{ ...activity, field: "state_id" }])).status).toBe(400);
+    const v2 = await runInDurableObject(workspaceStub(env, workspaceId), (_instance, s) => {
+      const sql = s.storage.sql;
+      return {
+        labels: sql.exec("SELECT id, name, color, archived_at FROM labels").toArray(),
+        links: sql.exec("SELECT issue_id, label_id FROM issue_labels").toArray(),
+        comments: sql.exec("SELECT id, via, body FROM comments").toArray(),
+        activity: sql.exec("SELECT id, field, to_value FROM activity").toArray(),
+      };
+    });
+    expect(v2).toEqual({
+      labels: [label],
+      links: [{ issue_id: issueId, label_id: label.id }],
+      comments: [{ id: comment.id, via: null, body: "Hi" }],
+      activity: [{ id: activity.id, field: "priority", to_value: "1" }],
+    });
 
     const unknown = await upload("sync_log", [{ sync_id: 1 }]);
     expect(unknown.status).toBe(400);

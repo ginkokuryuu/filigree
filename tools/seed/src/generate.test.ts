@@ -74,7 +74,8 @@ describe("seed", () => {
       for (const c of cs) {
         expect(c.created_at).toBeGreaterThanOrEqual(issue.created_at);
         expect(c.updated_at).toBeGreaterThanOrEqual(c.created_at);
-        expect(issue.updated_at).toBeGreaterThanOrEqual(c.created_at);
+        expect(issue.updated_at).toBeGreaterThanOrEqual(c.updated_at);
+        expect(c.via).toBeNull();
       }
       for (const a of as) {
         expect(a.created_at).toBeGreaterThanOrEqual(issue.created_at);
@@ -90,5 +91,39 @@ describe("seed", () => {
     expect(d.projects.map((p) => p.key)).toEqual(["WEB"]);
     expect(d.issues).toHaveLength(5000);
     expect(d.members).toHaveLength(40);
+  });
+
+  it("generated ids are unique", () => {
+    // The large preset: every id of every table, 700,000-odd of them.
+    const d = generateWorkspace(PRESETS.large);
+    const ids = [
+      ...d.members.map((m) => m.user_id),
+      ...d.projects.map((p) => p.id),
+      ...d.workflowStates.map((s) => s.id),
+      ...d.issues.map((i) => i.id),
+      ...d.comments.map((c) => c.id),
+      ...d.activity.map((a) => a.id),
+    ];
+    expect(ids.length).toBeGreaterThan(700_000);
+    expect(new Set(ids).size).toBe(ids.length);
+  }, 60_000); // about 4 s alone, slower beside the other test projects
+
+  it("activity follows apply's format", () => {
+    const d = generateWorkspace(small);
+    const members = new Set(d.members.map((m) => m.user_id));
+    const states = new Set(d.workflowStates.map((s) => s.id));
+    for (const a of d.activity) {
+      expect(["stateId", "assigneeId", "priority", "title"]).toContain(a.field);
+      const actor = JSON.parse(a.actor) as { userId: string; via: string | null };
+      expect(actor).toEqual({ userId: expect.any(String), via: null });
+      expect(members.has(actor.userId)).toBe(true);
+      const from: unknown = JSON.parse(a.from_value!);
+      const to: unknown = JSON.parse(a.to_value!);
+      expect(to).not.toEqual(from);
+      if (a.field === "stateId") expect(states.has(from as string) && states.has(to as string)).toBe(true);
+      if (a.field === "assigneeId") expect((from === null || members.has(from as string)) && members.has(to as string)).toBe(true);
+      if (a.field === "priority") expect([from, to].every((v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 4)).toBe(true);
+      if (a.field === "title") expect(typeof from === "string" && typeof to === "string").toBe(true);
+    }
   });
 });

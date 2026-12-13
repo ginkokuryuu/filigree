@@ -16,13 +16,19 @@ export function readVersion(sql: SqlStorage): number {
 
 /**
  * Runs every pending migration and the version write in one transaction, so a failure leaves the
- * version and every table as they were. `migrations` must be ascending by version, and version 1
- * must create `meta`.
+ * version and every table as they were. `migrations` must be strictly ascending by version (checked:
+ * a duplicate or out-of-order version throws before anything runs), and version 1 must create `meta`.
  */
 export function migrate(
   storage: DurableObjectStorage,
   migrations: readonly Migration[],
 ): { from: number; to: number } {
+  migrations.forEach((m, i) => {
+    const previous = migrations[i - 1];
+    if (previous !== undefined && m.version <= previous.version) {
+      throw new Error(`migrations must be strictly ascending: version ${m.version} follows ${previous.version}`);
+    }
+  });
   const sql = storage.sql;
   const from = readVersion(sql);
   const pending = migrations.filter((m) => m.version > from);

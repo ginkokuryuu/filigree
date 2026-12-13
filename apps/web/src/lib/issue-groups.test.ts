@@ -31,6 +31,7 @@ function issue(id: string, projectId: string, stateId: string, createdAt = 0): I
     creatorId: "u1",
     createdAt,
     updatedAt: createdAt,
+    priority: 0,
   };
 }
 

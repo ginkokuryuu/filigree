@@ -1,8 +1,10 @@
-// The legend's colour keys. Task 2.1 mirrors this list as `LABEL_COLORS` in @filigree/domain; each
-// key has a `--label-<key>` token (light and dark) in index.css.
-export const LABEL_KEYS = ["grey", "red", "orange", "amber", "olive", "green", "teal", "blue", "brown", "rose"] as const;
+// The legend's colour keys: `LABEL_COLORS` from @filigree/domain, the one list a label's `color` is
+// validated against. Each key has a `--label-<key>` token (light and dark) in index.css.
+import { LABEL_COLORS, type LabelColor } from "@filigree/domain";
 
-export type LabelKey = (typeof LABEL_KEYS)[number];
+export const LABEL_KEYS = LABEL_COLORS;
+
+export type LabelKey = LabelColor;
 
 /** Swatches a project can take: every key but grey, which reads as "no colour" in the sidebar. */
 const PROJECT_KEYS = LABEL_KEYS.filter((k) => k !== "grey");

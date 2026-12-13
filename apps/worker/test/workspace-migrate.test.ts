@@ -7,7 +7,6 @@ const latest = WORKSPACE_MIGRATIONS.at(-1)!.version;
 let n = 0;
 const fresh = () => env.WORKSPACE.getByName(`migrate-test-${Date.now()}-${n++}`);
 
-const userVersion = readVersion;
 const tableNames = (sql: SqlStorage) =>
   sql
     .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -27,7 +26,7 @@ describe("workspace migrations", () => {
   it("a fresh object is at the latest version with every table", async () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
-      expect(userVersion(sql)).toBe(latest);
+      expect(readVersion(sql)).toBe(latest);
       expect(tableNames(sql)).toEqual(
         expect.arrayContaining([
           "projects",
@@ -39,6 +38,10 @@ describe("workspace migrations", () => {
           "sync_log",
           "applied_tx",
           "meta",
+          "labels",
+          "issue_labels",
+          "comments",
+          "activity",
         ]),
       );
       expect(tableNames(sql)).not.toContain("sqlite_sequence");
@@ -48,6 +51,45 @@ describe("workspace migrations", () => {
         )
         .toArray();
       expect(indexes).toHaveLength(3);
+      // comments(issue_id, created_at) is the only other index; activity is clustered on its key.
+      const others = sql
+        .exec<{ name: string; tbl_name: string }>(
+          "SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND tbl_name <> 'issues' AND name NOT LIKE 'sqlite_%'",
+        )
+        .toArray();
+      expect(others).toEqual([{ name: "comments_issue_created", tbl_name: "comments" }]);
+      expect(sql.exec("SELECT name FROM pragma_table_info('issues') WHERE name = 'priority'").toArray()).toHaveLength(1);
+    });
+  });
+
+  it("migrate asserts strictly ascending versions", async () => {
+    await runInDurableObject(fresh(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      const next = (version: number): Migration => ({ version, up: (s) => void s.exec(`CREATE TABLE extra_${version}_${n++} (id TEXT)`) });
+      const before = tableNames(sql);
+      for (const bad of [
+        [...WORKSPACE_MIGRATIONS, next(latest + 2), next(latest + 1)],
+        [...WORKSPACE_MIGRATIONS, next(latest + 1), next(latest + 1)],
+      ]) {
+        expect(() => migrate(state.storage, bad)).toThrow(/strictly ascending/);
+      }
+      expect(readVersion(sql)).toBe(latest);
+      expect(tableNames(sql)).toEqual(before);
+    });
+  });
+
+  it("an object at version 1 migrates to version 2 and keeps its issues", async () => {
+    await runInDurableObject(fresh(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      // Back to the version 1 shape: no v2 tables, no priority column.
+      for (const t of ["labels", "issue_labels", "comments", "activity"]) sql.exec(`DROP TABLE ${t}`);
+      sql.exec("ALTER TABLE issues DROP COLUMN priority");
+      sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
+      sql.exec("INSERT INTO issues (id, project_id, number, title) VALUES ('i1', 'p1', 1, 't')");
+
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 1, to: 2 });
+      expect(sql.exec("SELECT id, priority FROM issues").toArray()).toEqual([{ id: "i1", priority: 0 }]);
+      expect(tableNames(sql)).toEqual(expect.arrayContaining(["labels", "issue_labels", "comments", "activity"]));
     });
   });
 
@@ -63,7 +105,7 @@ describe("workspace migrations", () => {
       };
       expect(migrate(state.storage, [...WORKSPACE_MIGRATIONS, v2])).toEqual({ from: latest, to: latest + 1 });
       expect(sql.exec<{ c: number }>("SELECT count(*) AS c FROM issues").one().c).toBe(3);
-      expect(userVersion(sql)).toBe(latest + 1);
+      expect(readVersion(sql)).toBe(latest + 1);
       expect(migrate(state.storage, [...WORKSPACE_MIGRATIONS, v2])).toEqual({
         from: latest + 1,
         to: latest + 1,
@@ -71,7 +113,7 @@ describe("workspace migrations", () => {
     });
   });
 
-  it("a migration that throws leaves user_version unchanged", async () => {
+  it("a migration that throws leaves the schema version unchanged", async () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
       const before = tableNames(sql);
@@ -86,7 +128,7 @@ describe("workspace migrations", () => {
         },
       };
       expect(() => migrate(state.storage, [...WORKSPACE_MIGRATIONS, ok, bad])).toThrow("boom");
-      expect(userVersion(sql)).toBe(latest);
+      expect(readVersion(sql)).toBe(latest);
       expect(tableNames(sql)).toEqual(before);
     });
   });

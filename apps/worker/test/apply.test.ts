@@ -195,7 +195,7 @@ describe("apply", () => {
     const logged = await count(stub, "sync_log");
     const second = await okSubmit(stub, as(OWNER), t);
     expect(first.replay).toBe(false);
-    expect(second).toMatchObject({ replay: true, syncId: first.syncId, created: first.created, changes: [] });
+    expect(second).toMatchObject({ replay: true, syncId: first.syncId, created: first.created, changes: [], rowsWritten: 0 });
     expect(await count(stub, "sync_log")).toBe(logged);
     expect(await count(stub, "issues")).toBe(1);
   });
@@ -234,22 +234,6 @@ describe("apply", () => {
       state.storage.sql.exec("INSERT INTO project_members (project_id, user_id) VALUES (?, 'u-m')", projectId);
     });
     await okSubmit(stub, as("u-m"), tx(projectId, create(projectId)));
-  });
-
-  it("a workspace-scope transaction is invalid in Phase 1", async () => {
-    const { stub, projectId } = await setup();
-    const before = await dump(stub);
-    const t = tx(null, create(projectId));
-    expect(await submit(stub, as(OWNER), t)).toMatchObject({ ok: false, code: "invalid" });
-    // Past the RPC boundary's parse, apply itself rejects it too.
-    await runInDurableObject(stub, async (_instance, state) => {
-      expect(applyTransaction(state.storage, as(OWNER), t, Date.now())).toEqual({
-        ok: false,
-        code: "invalid",
-        message: "no workspace-scope ops yet",
-      });
-    });
-    expect(await dump(stub)).toEqual(before);
   });
 
   it("client-chosen ids must be UUIDs", async () => {
@@ -399,7 +383,7 @@ describe("apply", () => {
     expect(await dump(stub, workspaceTables)).toEqual(before);
   });
 
-  it("replaying sync_log rebuilds issues", async () => {
+  it("replaying sync_log rebuilds issues, comments and label links", async () => {
     const { stub, projectId, states } = await setup();
     const other = await addProject(stub, "API");
     await addMember(stub, "u-m", "member");
@@ -408,6 +392,12 @@ describe("apply", () => {
       { projectId: other.projectId, states: [other.unstarted, other.started] },
     ];
     const assignees = [null, OWNER, "u-m"];
+    const labelIds = ["Bug", "Feature", "Docs"].map((name) => {
+      const labelId = crypto.randomUUID();
+      return { labelId, op: { kind: "label.create", labelId, name, color: "red" } as Op };
+    });
+    await okSubmit(stub, as(OWNER), tx(null, ...labelIds.map((l) => l.op)));
+    const labels = labelIds.map((l) => l.labelId);
     // Deterministic PRNG (mulberry32) so a failure reproduces.
     let seed = 0x5eed;
     const rand = () => {
@@ -421,62 +411,103 @@ describe("apply", () => {
       [projectId, []],
       [other.projectId, []],
     ]);
+    /** Comments by project, with their author. */
+    const commentsBy = new Map<string, { id: string; author: string }[]>([
+      [projectId, []],
+      [other.projectId, []],
+    ]);
     let rejected = 0;
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 120; i++) {
       const p = pick(projects);
+      const actor = pick([OWNER, "u-m"]);
       const ops: Op[] = [];
       const fresh: string[] = [];
+      const freshComments: { id: string; author: string }[] = [];
       for (let k = 1 + Math.floor(rand() * 3); k > 0; k--) {
         const known = [...issuesBy.get(p.projectId)!, ...fresh];
         const roll = rand();
-        if (roll < 0.4 || known.length === 0) {
+        if (roll < 0.3 || known.length === 0) {
           const op = create(p.projectId, {
             title: `issue ${i}.${k}`,
             ...(rand() < 0.5 ? { stateId: pick(p.states) } : {}),
             ...(rand() < 0.5 ? { assigneeId: pick(assignees) } : {}),
             ...(rand() < 0.5 ? { description: `desc ${i}` } : {}),
+            ...(rand() < 0.3 ? { priority: pick([1, 2, 3, 4] as const) } : {}),
           }) as Extract<Op, { kind: "issue.create" }>;
           fresh.push(op.issueId);
           ops.push(op);
-        } else if (roll < 0.95) {
-          const patch: Record<string, string | null> = {};
+        } else if (roll < 0.55) {
+          const patch: Extract<Op, { kind: "issue.update" }>["patch"] = {};
           if (rand() < 0.5) patch.title = `title ${i}.${k}`;
           if (rand() < 0.3) patch.description = `description ${i}.${k}`;
           if (rand() < 0.5) patch.stateId = pick(p.states);
+          if (rand() < 0.3) patch.priority = pick([0, 1, 2, 3, 4] as const);
           if (rand() < 0.4 || Object.keys(patch).length === 0) patch.assigneeId = pick(assignees);
           ops.push(update(pick(known), patch));
+        } else if (roll < 0.7) {
+          ops.push({ kind: "issue.addLabel", issueId: pick(known), labelId: pick(labels) });
+        } else if (roll < 0.78) {
+          ops.push({ kind: "issue.removeLabel", issueId: pick(known), labelId: pick(labels) });
+        } else if (roll < 0.88) {
+          const commentId = crypto.randomUUID();
+          freshComments.push({ id: commentId, author: actor });
+          ops.push({ kind: "comment.create", commentId, issueId: pick(known), body: `comment ${i}.${k}` });
+        } else if (roll < 0.96) {
+          const mine = [...commentsBy.get(p.projectId)!, ...freshComments].filter((c) => c.author === actor || rand() < 0.1);
+          if (mine.length === 0) continue;
+          ops.push({ kind: "comment.update", commentId: pick(mine).id, body: `edited ${i}.${k}` });
         } else {
           ops.push(update("no-such-issue", { title: "x" }));
         }
       }
-      const r = await submit(stub, as(pick([OWNER, "u-m"])), tx(p.projectId, ...ops));
-      if (r.ok) issuesBy.get(p.projectId)!.push(...fresh);
-      else rejected++;
+      if (ops.length === 0) continue;
+      const r = await submit(stub, as(actor), tx(p.projectId, ...ops));
+      if (r.ok) {
+        issuesBy.get(p.projectId)!.push(...fresh);
+        commentsBy.get(p.projectId)!.push(...freshComments);
+      } else rejected++;
     }
     expect(rejected).toBeGreaterThan(0);
 
     await runInDurableObject(stub, async (_instance, state) => {
       const sql = state.storage.sql;
-      const log = sql
-        .exec<{ entity_id: string; project_id: string; action: string; data: string }>(
-          "SELECT entity_id, project_id, action, data FROM sync_log WHERE entity = 'issue' ORDER BY sync_id",
-        )
-        .toArray();
-      // Rule 10: insert upserts; update and delete apply only when the projectId matches the stored row's.
-      const rebuilt = new Map<string, Record<string, SqlStorageValue>>();
-      for (const ch of log) {
-        const cols = entityToRow("issue", JSON.parse(ch.data));
-        const stored = rebuilt.get(ch.entity_id);
-        if (ch.action === "insert") rebuilt.set(ch.entity_id, cols);
-        else if (stored && stored.project_id === ch.project_id) {
-          if (ch.action === "update") rebuilt.set(ch.entity_id, { ...stored, ...cols });
-          else rebuilt.delete(ch.entity_id);
+      /** Rule 10 over the log of `entity`: insert upserts; update and delete apply only when the projectId matches the stored row's. */
+      const replay = (entity: "issue" | "comment" | "issue_label") => {
+        const log = sql
+          .exec<{ entity_id: string; project_id: string; action: string; data: string }>(
+            "SELECT entity_id, project_id, action, data FROM sync_log WHERE entity = ? ORDER BY sync_id",
+            entity,
+          )
+          .toArray();
+        const rebuilt = new Map<string, Record<string, SqlStorageValue>>();
+        for (const ch of log) {
+          const cols = entityToRow(entity, JSON.parse(ch.data));
+          const stored = rebuilt.get(ch.entity_id);
+          if (ch.action === "insert") rebuilt.set(ch.entity_id, cols);
+          else if (stored && stored.project_id === ch.project_id) {
+            if (ch.action === "update") rebuilt.set(ch.entity_id, { ...stored, ...cols });
+            else rebuilt.delete(ch.entity_id);
+          }
         }
-      }
-      const table = sql.exec("SELECT * FROM issues ORDER BY id").toArray();
-      expect(table.length).toBeGreaterThan(20);
-      const sorted = [...rebuilt.values()].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1));
-      expect(sorted).toEqual(table);
+        return [...rebuilt.values()].map((r) => JSON.stringify(Object.entries(r).sort())).sort();
+      };
+      const tableOf = (query: string) =>
+        sql
+          .exec(query)
+          .toArray()
+          .map((r) => JSON.stringify(Object.entries(r).sort()))
+          .sort();
+      const issues = tableOf("SELECT * FROM issues");
+      const comments = tableOf("SELECT * FROM comments");
+      const links = tableOf("SELECT * FROM issue_labels");
+      expect(issues.length).toBeGreaterThan(20);
+      expect(comments.length).toBeGreaterThan(5);
+      expect(links.length).toBeGreaterThan(3);
+      expect(replay("issue")).toEqual(issues);
+      expect(replay("comment")).toEqual(comments);
+      expect(replay("issue_label")).toEqual(links);
+      // Some links were removed again, so the log holds deletes the replay had to honour.
+      expect(sql.exec("SELECT COUNT(*) AS n FROM sync_log WHERE entity = 'issue_label' AND action = 'delete'").one().n).toBeGreaterThan(0);
     });
   });
 });

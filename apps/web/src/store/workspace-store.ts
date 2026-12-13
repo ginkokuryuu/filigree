@@ -5,7 +5,12 @@
 // changes are applied, it leaves the queue, which covers both rejects and server-assigned keys.
 import {
   formatIssueKey,
+  type Activity,
+  type ActivityField,
+  type Comment,
   type Issue,
+  type IssueLabel,
+  type Label,
   type Member,
   type Project,
   type ProjectMember,
@@ -34,6 +39,10 @@ type VisibleRows = {
   member: Member;
   workflow_state: WorkflowState;
   project_member: ProjectMember;
+  label: Label;
+  issue_label: IssueLabel;
+  comment: Comment;
+  activity: Activity;
 };
 
 type Row = Record<string, unknown>;
@@ -53,33 +62,47 @@ interface PendingTx {
 }
 
 /** Rebuild order: projects before issues (keys), workflow states before issues (default state). */
-const ENTITIES: readonly EntityName[] = ["member", "project", "project_member", "workflow_state", "issue"];
-const PROJECT_ENTITIES: readonly EntityName[] = ["project", "project_member", "workflow_state", "issue"];
+const ENTITIES = [
+  "member",
+  "label",
+  "project",
+  "project_member",
+  "workflow_state",
+  "issue",
+  "issue_label",
+  "comment",
+  "activity",
+] as const satisfies readonly EntityName[];
+/** Every entity but the workspace-wide `member` and `label`. */
+const PROJECT_ENTITIES: readonly EntityName[] = ["project", "project_member", "workflow_state", "issue", "issue_label", "comment", "activity"];
 
 type EntitySets = Record<EntityName, Set<string>>;
-const entitySets = (): EntitySets => ({
-  member: new Set(),
-  project: new Set(),
-  project_member: new Set(),
-  workflow_state: new Set(),
-  issue: new Set(),
-});
+const entitySets = (): EntitySets => Object.fromEntries(ENTITIES.map((e) => [e, new Set<string>()])) as EntitySets;
 
-/** Entity identity (1.2): `userId` for a member, `<projectId>\u0000<userId>` for a project member, else `id`. */
+/** The issue fields `activity` records from an issue `update` change; `labels` comes from label links. */
+const FIELD_LINES: readonly ActivityField[] = ["stateId", "assigneeId", "priority", "title", "description"];
+
+/** Entity identity (1.2): see `Change` in @filigree/sync. */
 function identityOf(entity: EntityName, row: Row): string {
   switch (entity) {
     case "member":
       return String(row.userId);
     case "project_member":
       return `${String(row.projectId)}\u0000${String(row.userId)}`;
+    case "issue_label":
+      return linkId(String(row.issueId), String(row.labelId));
+    case "activity":
+      return `${String(row.issueId)}\u0000${String(row.createdAt)}\u0000${String(row.id)}`;
     default:
       return String(row.id);
   }
 }
 
+const linkId = (issueId: string, labelId: string): string => `${issueId}\u0000${labelId}`;
+
 /**
  * The project a row belongs to, as `Change.projectId` names it: a project's own id, the `projectId`
- * of another project entity, null for a workspace entity (a member).
+ * of another project entity, null for a workspace entity (a member, a label).
  */
 export function projectOfRow(entity: EntityName, row: Row): string | null {
   if (!PROJECT_ENTITIES.includes(entity)) return null;
@@ -87,12 +110,21 @@ export function projectOfRow(entity: EntityName, row: Row): string | null {
 }
 const projectOf = projectOfRow;
 
-/** The entities an op writes. */
+/** The entities an op writes optimistically. The issue's `updatedAt` bump of a comment or label op waits for the server. */
 function targetsOf(op: Op): [EntityName, string][] {
   switch (op.kind) {
     case "issue.create":
     case "issue.update":
       return [["issue", op.issueId]];
+    case "issue.addLabel":
+    case "issue.removeLabel":
+      return [["issue_label", linkId(op.issueId, op.labelId)]];
+    case "comment.create":
+    case "comment.update":
+      return [["comment", op.commentId]];
+    case "label.create":
+    case "label.update":
+      return [["label", op.labelId]];
   }
 }
 
@@ -133,7 +165,7 @@ class Pass {
 }
 
 export interface WorkspaceStoreOptions {
-  /** The signed-in user: the `creatorId` of an optimistic create. */
+  /** The signed-in user: the `creatorId` of an optimistic create, the author of an optimistic comment. */
   userId?: string;
 }
 
@@ -149,21 +181,16 @@ export class WorkspaceStore {
   private readonly persisted = new Set<TxId>();
   /** Outbox writes in flight. */
   private readonly writing = new Set<TxId>();
-  private readonly confirmed: Record<EntityName, Map<string, ConfirmedRow>> = {
-    member: new Map(),
-    project: new Map(),
-    project_member: new Map(),
-    workflow_state: new Map(),
-    issue: new Map(),
-  };
+  private readonly confirmed = Object.fromEntries(ENTITIES.map((e) => [e, new Map<string, ConfirmedRow>()])) as Record<
+    EntityName,
+    Map<string, ConfirmedRow>
+  >;
   // Shallow: rows are replaced whole, never mutated, so they stay plain (and cloneable) objects.
-  private readonly visible: { [E in EntityName]: ObservableMap<string, VisibleRows[E]> } = {
-    member: observable.map(undefined, { deep: false }),
-    project: observable.map(undefined, { deep: false }),
-    project_member: observable.map(undefined, { deep: false }),
-    workflow_state: observable.map(undefined, { deep: false }),
-    issue: observable.map(undefined, { deep: false }),
-  };
+  private readonly visible = Object.fromEntries(
+    ENTITIES.map((e) => [e, observable.map(undefined, { deep: false })]),
+  ) as unknown as { [E in EntityName]: ObservableMap<string, VisibleRows[E]> };
+  /** Per issue, the IDs of its visible labels; each set is replaced whole on a change. */
+  private readonly labelIndex: ObservableMap<string, ReadonlySet<string>> = observable.map(undefined, { deep: false });
   private readonly userId: string;
 
   constructor(
@@ -213,6 +240,30 @@ export class WorkspaceStore {
   get workflowStates(): ReadonlyMap<string, WorkflowState> {
     return this.visible.workflow_state;
   }
+  get labels(): ReadonlyMap<string, Label> {
+    return this.visible.label;
+  }
+  /** Keyed `${issueId}\u0000${labelId}`. Per issue, see `labelIds`. */
+  get issueLabels(): ReadonlyMap<string, IssueLabel> {
+    return this.visible.issue_label;
+  }
+  get comments(): ReadonlyMap<string, Comment> {
+    return this.visible.comment;
+  }
+  /**
+   * The issues' activity lines (keyed by `Activity` identity): the snapshot's rows, plus the lines this
+   * store derived from the changes it applied since (`applyChanges`).
+   */
+  get activity(): ReadonlyMap<string, Activity> {
+    return this.visible.activity;
+  }
+  /**
+   * Per issue, the IDs of its labels, pending adds and removes included (Task 3.3's predicate takes
+   * `IssueView & { labelIds }`; Task 2.5 groups by label from it). An issue with no label has no entry.
+   */
+  get labelIds(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.labelIndex;
+  }
 
   /** Restores the persisted state. Call once, before anything else. */
   async load(): Promise<void> {
@@ -221,7 +272,10 @@ export class WorkspaceStore {
     runInAction(() => {
       const pass = new Pass();
       for (const e of state.entities) {
-        this.confirmed[e.entity].set(e.id, { object: e.object, row: e.row });
+        // An entity this bundle does not know cannot be stored: the store schema version (persist.ts) changes with the entities.
+        const confirmed = this.confirmed[e.entity];
+        if (confirmed === undefined) continue;
+        confirmed.set(e.id, { object: e.object, row: e.row });
         pass.touch(e.entity, e.id);
       }
       this.cursors = state.lastSyncIds;
@@ -294,8 +348,8 @@ export class WorkspaceStore {
   }
 
   /**
-   * The project left this user's view: removes its rows (issues, project members, workflow states
-   * and the project) and its pending transactions, which the server would reject `forbidden`.
+   * The project left this user's view: removes its rows (every project entity, and the project) and
+   * its pending transactions, which the server would reject `forbidden`.
    */
   dropProject(object: ObjectName, projectId: string): void {
     const pass = new Pass();
@@ -312,9 +366,9 @@ export class WorkspaceStore {
   }
 
   /**
-   * Removes the confirmed rows of these projects that `object` owns (issues, project members,
-   * workflow states and the project), so a restarted backfill drops rows that left a project between
-   * its attempts. Pending transactions, the outbox and `loadedProjects` are left alone.
+   * Removes the confirmed rows of these projects that `object` owns (every project entity, and the
+   * project), so a restarted backfill drops rows that left a project between its attempts. Pending
+   * transactions, the outbox and `loadedProjects` are left alone.
    */
   clearProjects(object: ObjectName, projectIds: readonly string[]): void {
     const pass = new Pass();
@@ -339,6 +393,11 @@ export class WorkspaceStore {
    * only when the change's `projectId` equals the stored row's; an `insert` upserts (and so moves an
    * entity to its new project).
    *
+   * `activity` is never logged, so the store derives its lines from the changes it applies: one per
+   * field an issue `update` changes (`updatedAt` aside; the old value is the confirmed row's before
+   * the change, the time `data.updatedAt`), and one `labels` line per label link added or removed (at
+   * the issue's `updatedAt`, which the op's issue change, logged just before it, has set).
+   *
    * Throws while `object` has an unfinished snapshot: the cursor must never pass a snapshot that has
    * not set it yet. The sync client sends `hello` only after the last page, so it never calls this then.
    */
@@ -350,10 +409,20 @@ export class WorkspaceStore {
     for (const c of changes) {
       const current = this.confirmed[c.entity].get(c.entityId);
       if (c.action === "insert") {
+        if (c.entity === "issue_label" && current === undefined) {
+          this.deriveLabelLine(pass, object, c, { from: [], to: [String(c.data.labelId)] }, String(c.data.issueId));
+        }
         this.putRow(pass, object, c.entity, c.entityId, { ...c.data });
       } else if (current !== undefined && projectOf(c.entity, current.row) === c.projectId) {
-        if (c.action === "update") this.putRow(pass, current.object, c.entity, c.entityId, { ...current.row, ...c.data });
-        else this.removeRow(pass, c.entity, c.entityId);
+        if (c.action === "update") {
+          if (c.entity === "issue") this.deriveFieldLines(pass, current.object, c, current.row);
+          this.putRow(pass, current.object, c.entity, c.entityId, { ...current.row, ...c.data });
+        } else {
+          if (c.entity === "issue_label") {
+            this.deriveLabelLine(pass, current.object, c, { from: [String(current.row.labelId)], to: [] }, String(current.row.issueId));
+          }
+          this.removeRow(pass, c.entity, c.entityId);
+        }
       }
       upTo = Math.max(upTo, c.syncId);
     }
@@ -416,7 +485,7 @@ export class WorkspaceStore {
     this.finish(pass);
   }
 
-  /** For `resnapshot`: clears only the rows `object` owns, its cursor and its `loadedProjects`. */
+  /** For `resnapshot`: clears only the rows `object` owns (derived activity lines too), its cursor and its `loadedProjects`. */
   clearObject(object: ObjectName): void {
     const pass = new Pass();
     this.clearObjectIn(pass, object);
@@ -467,6 +536,50 @@ export class WorkspaceStore {
     if (!this.confirmed[entity].delete(id)) return;
     pass.dirty[entity].add(id);
     pass.touch(entity, id);
+  }
+
+  /** One derived activity line (a confirmed row of `object`, so a resnapshot drops it with the rest). */
+  private putLine(pass: Pass, object: ObjectName, line: Activity): void {
+    this.putRow(pass, object, "activity", identityOf("activity", line as unknown as Row), line as unknown as Row);
+  }
+
+  /** The lines of an issue `update` change: one per field whose value it changes. */
+  private deriveFieldLines(pass: Pass, object: ObjectName, c: Change, before: Row): void {
+    const at = c.data.updatedAt;
+    if (typeof at !== "number" || c.projectId === null) return;
+    for (const field of FIELD_LINES) {
+      if (!Object.hasOwn(c.data, field)) continue;
+      const next = c.data[field];
+      const old = before[field] ?? null;
+      if (old === next) continue;
+      const text = field !== "description";
+      this.putLine(pass, object, {
+        id: `${c.syncId}:${field}`,
+        issueId: c.entityId,
+        projectId: c.projectId,
+        actor: JSON.stringify(c.actor),
+        field,
+        fromValue: text ? JSON.stringify(old) : null,
+        toValue: text ? JSON.stringify(next) : null,
+        createdAt: at,
+      });
+    }
+  }
+
+  /** The `labels` line of a label link added (`to`) or removed (`from`). Label IDs, never names (rule 7). */
+  private deriveLabelLine(pass: Pass, object: ObjectName, c: Change, labels: { from: string[]; to: string[] }, issueId: string): void {
+    const at = this.confirmed.issue.get(issueId)?.row.updatedAt;
+    if (typeof at !== "number" || c.projectId === null) return;
+    this.putLine(pass, object, {
+      id: `${c.syncId}:labels`,
+      issueId,
+      projectId: c.projectId,
+      actor: JSON.stringify(c.actor),
+      field: "labels",
+      fromValue: JSON.stringify(labels.from),
+      toValue: JSON.stringify(labels.to),
+      createdAt: at,
+    });
   }
 
   private removeProjectRows(pass: Pass, object: ObjectName, projectIds: ReadonlySet<string>): void {
@@ -543,9 +656,23 @@ export class WorkspaceStore {
   private rebuildRow(entity: Exclude<EntityName, "issue">, id: string, rekeyed: Set<string>): void {
     const { row } = this.replay(entity, id);
     const map = this.visible[entity] as unknown as ObservableMap<string, Row>;
-    if (entity === "project" && map.get(id)?.key !== row?.key) rekeyed.add(id);
+    const before = map.get(id);
+    if (entity === "project" && before?.key !== row?.key) rekeyed.add(id);
+    if (entity === "issue_label") this.indexLink(before, row);
     if (row === undefined) map.delete(id);
     else map.set(id, row);
+  }
+
+  /** Keeps `labelIds` in step with one visible label link going (`before`) or coming (`after`). */
+  private indexLink(before: Row | undefined, after: Row | undefined): void {
+    if ((before === undefined) === (after === undefined)) return; // the link stays (or stays away)
+    const link = (after ?? before)!;
+    const issueId = String(link.issueId);
+    const labels = new Set(this.labelIndex.get(issueId));
+    if (after === undefined) labels.delete(String(link.labelId));
+    else labels.add(String(link.labelId));
+    if (labels.size === 0) this.labelIndex.delete(issueId);
+    else this.labelIndex.set(issueId, labels);
   }
 
   private rebuildIssue(id: string): void {
@@ -593,6 +720,7 @@ export class WorkspaceStore {
           creatorId: this.userId,
           createdAt: p.at,
           updatedAt: p.at,
+          priority: op.priority ?? 0,
         };
         return issue;
       }
@@ -602,6 +730,44 @@ export class WorkspaceStore {
         const patch: Row = {};
         for (const [field, value] of Object.entries(op.patch)) if (value !== undefined) patch[field] = value;
         return { ...row, ...patch, updatedAt: p.at };
+      }
+      case "issue.addLabel": {
+        // Already on the issue: a no-op, as on the server.
+        if (row !== undefined || p.tx.projectId === null) return row;
+        const link: IssueLabel = { issueId: op.issueId, labelId: op.labelId, projectId: p.tx.projectId };
+        return { ...link };
+      }
+      case "issue.removeLabel":
+        // Not on the issue: a no-op.
+        return row === undefined || row.projectId !== p.tx.projectId ? row : undefined;
+      case "comment.create": {
+        if (row !== undefined || p.tx.projectId === null) return row;
+        const comment: Comment = {
+          id: op.commentId,
+          issueId: op.issueId,
+          projectId: p.tx.projectId,
+          authorId: this.userId,
+          via: null,
+          body: op.body,
+          createdAt: p.at,
+          updatedAt: p.at,
+        };
+        return { ...comment };
+      }
+      case "comment.update":
+        // Only the author edits a comment; the server rejects anyone else.
+        if (row === undefined || row.projectId !== p.tx.projectId || row.authorId !== this.userId) return row;
+        return { ...row, body: op.body, updatedAt: p.at };
+      case "label.create": {
+        if (row !== undefined) return row;
+        const label: Label = { id: op.labelId, name: op.name, color: op.color, archivedAt: null };
+        return { ...label };
+      }
+      case "label.update": {
+        if (row === undefined) return row;
+        const patch: Row = {};
+        for (const [field, value] of Object.entries(op.patch)) if (value !== undefined) patch[field] = value;
+        return { ...row, ...patch };
       }
     }
   }

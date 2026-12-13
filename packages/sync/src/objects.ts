@@ -21,4 +21,10 @@ export function projectObjectName(workspaceId: string, projectId: string): Objec
 export const OP_SCOPE: Record<Op["kind"], "project" | "workspace"> = {
   "issue.create": "project",
   "issue.update": "project",
+  "issue.addLabel": "project",
+  "issue.removeLabel": "project",
+  "comment.create": "project",
+  "comment.update": "project",
+  "label.create": "workspace",
+  "label.update": "workspace",
 };

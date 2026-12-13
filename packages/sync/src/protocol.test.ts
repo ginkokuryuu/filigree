@@ -1,18 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 import {
+  ISSUE_UPDATE_ALL_FIELDS_BUDGET,
   OP_SCOPE,
   PROTOCOL_VERSION,
   ROWS_WRITTEN_BUDGET,
   TX_MAX_BYTES,
+  describeZodError,
   isOutdatedHello,
+  op,
   parseClientMessage,
   parseServerMessage,
   projectObjectName,
+  rejectableTxId,
   snapshotPage,
   workspaceObjectName,
   type ClientMessage,
   type Change,
+  type Op,
   type ServerMessage,
   type SnapshotPage,
   type Transaction,
@@ -190,7 +195,130 @@ describe("objects and budgets", () => {
     expect(projectObjectName("w1", "p1")).toBe("w1:p1");
   });
   it("scopes and budgets every op kind", () => {
-    expect(Object.keys(OP_SCOPE).sort()).toEqual(["issue.create", "issue.update"]);
-    expect(Object.keys(ROWS_WRITTEN_BUDGET).sort()).toEqual(["issue.create", "issue.update"]);
+    const kinds = op.options.map((o) => o.shape.kind.value).sort();
+    expect(kinds).toEqual([
+      "comment.create",
+      "comment.update",
+      "issue.addLabel",
+      "issue.create",
+      "issue.removeLabel",
+      "issue.update",
+      "label.create",
+      "label.update",
+    ]);
+    expect(Object.keys(OP_SCOPE).sort()).toEqual(kinds);
+    expect(Object.keys(ROWS_WRITTEN_BUDGET).sort()).toEqual(kinds);
+    expect(Object.entries(OP_SCOPE).filter(([, s]) => s === "workspace").map(([k]) => k).sort()).toEqual([
+      "label.create",
+      "label.update",
+    ]);
+  });
+  it("budgets are decision 0003's Task 2.1 column", () => {
+    expect(ROWS_WRITTEN_BUDGET).toEqual({
+      "issue.create": 9,
+      "issue.update": 7,
+      "issue.addLabel": 7,
+      "issue.removeLabel": 7,
+      "comment.create": 7,
+      "comment.update": 3,
+      "label.create": 4,
+      "label.update": 3,
+    });
+    expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(11);
+  });
+});
+
+describe("Task 2.1 ops", () => {
+  const labelId = uuid(50);
+  const commentId = uuid(51);
+  const projectOps: Op[] = [
+    { kind: "issue.update", issueId: "i1", patch: { priority: 1 } },
+    { kind: "issue.addLabel", issueId: "i1", labelId: "l1" },
+    { kind: "issue.removeLabel", issueId: "i1", labelId: "l1" },
+    { kind: "comment.create", commentId, issueId: "i1", body: "Looks good" },
+    { kind: "comment.update", commentId: "c1", body: "Edited" },
+    { ...create, priority: 4 },
+  ];
+  const workspaceOps: Op[] = [
+    { kind: "label.create", labelId, name: "Bug", color: "red" },
+    { kind: "label.update", labelId: "l1", patch: { name: "Defect" } },
+    { kind: "label.update", labelId: "l1", patch: { color: "blue" } },
+  ];
+
+  it.each(projectOps.map((o) => [o.kind, o] as const))("round-trips %s in a project transaction", (_k, o) => {
+    const m = { t: "tx", tx: tx({ ops: [o] }) };
+    expect(roundTrip(parseClientMessage, m)).toEqual(m);
+  });
+  it.each(workspaceOps.map((o, i) => [i, o] as const))("round-trips workspace op %i in a workspace transaction", (_i, o) => {
+    const m = { t: "tx", tx: tx({ projectId: null, ops: [o] }) };
+    expect(roundTrip(parseClientMessage, m)).toEqual(m);
+  });
+
+  it("a workspace-scope op in a project-scope transaction is invalid", () => {
+    for (const o of workspaceOps) {
+      const t = tx({ ops: [o] });
+      expect(() => roundTrip(parseClientMessage, { t: "tx", tx: t })).toThrow(ZodError);
+    }
+    const mixed = tx({ projectId: null, ops: [workspaceOps[0]!, { kind: "issue.addLabel", issueId: "i1", labelId: "l1" }] });
+    expect(() => roundTrip(parseClientMessage, { t: "tx", tx: mixed })).toThrow(ZodError);
+  });
+
+  it("rejects bad values", () => {
+    const bad: unknown[] = [
+      { kind: "issue.update", issueId: "i1", patch: { priority: 5 } },
+      { kind: "comment.create", commentId, issueId: "i1", body: "  " },
+      { kind: "comment.create", commentId, issueId: "i1", body: "a".repeat(100_001) },
+      { kind: "comment.create", commentId: "c1", issueId: "i1", body: "x" },
+      { kind: "comment.update", commentId: "c1", body: "" },
+    ];
+    for (const o of bad) expect(() => roundTrip(parseClientMessage, { t: "tx", tx: tx({ ops: [o as Op] }) }), JSON.stringify(o).slice(0, 80)).toThrow(ZodError);
+    const badLabels: unknown[] = [
+      { kind: "label.create", labelId, name: "a".repeat(51), color: "red" },
+      { kind: "label.create", labelId, name: " ", color: "red" },
+      { kind: "label.create", labelId, name: "Bug", color: "#ff0000" },
+      { kind: "label.create", labelId: "l1", name: "Bug", color: "red" },
+      { kind: "label.update", labelId: "l1", patch: {} },
+      { kind: "label.update", labelId: "l1", patch: { archivedAt: 1 } },
+    ];
+    for (const o of badLabels) {
+      const t = tx({ projectId: null, ops: [o as Op] });
+      expect(() => roundTrip(parseClientMessage, { t: "tx", tx: t }), JSON.stringify(o)).toThrow(ZodError);
+    }
+  });
+
+  it("label changes and the new entities parse", () => {
+    const changes: Change[] = [
+      { ...change, entity: "label", entityId: "l1", projectId: null, action: "insert", data: { id: "l1", name: "Bug", color: "red", archivedAt: null } },
+      { ...change, entity: "issue_label", entityId: "i1\u0000l1", action: "delete", data: {} },
+      { ...change, entity: "comment", entityId: "c1", action: "update", data: { body: "x", updatedAt: 2 } },
+    ];
+    const m = { t: "changes", changes, more: false };
+    expect(roundTrip(parseServerMessage, m)).toEqual(m);
+  });
+});
+
+describe("version skew", () => {
+  it("rejectableTxId finds the id of a JSON tx frame only", () => {
+    const newer = JSON.stringify({ t: "tx", tx: { id: "tx-9", projectId: "p1", ops: [{ kind: "issue.teleport" }] } });
+    expect(rejectableTxId(newer)).toBe("tx-9");
+    expect(rejectableTxId("not json")).toBeNull();
+    expect(rejectableTxId(JSON.stringify({ t: "tx", tx: { projectId: "p1" } }))).toBeNull();
+    expect(rejectableTxId(JSON.stringify({ t: "tx", tx: { id: 7 } }))).toBeNull();
+    expect(rejectableTxId(JSON.stringify({ t: "tx", tx: { id: "" } }))).toBeNull();
+    expect(rejectableTxId(JSON.stringify({ t: "tx", tx: { id: "a".repeat(201) } }))).toBeNull();
+    expect(rejectableTxId(JSON.stringify({ t: "pull", tx: { id: "tx-9" } }))).toBeNull();
+    const oversized = JSON.stringify({ t: "tx", tx: { id: "tx-9", pad: "a".repeat(TX_MAX_BYTES) } });
+    expect(rejectableTxId(oversized)).toBeNull();
+  });
+
+  it("describeZodError names the path of the failure", () => {
+    const raw = JSON.stringify({ t: "tx", tx: tx({ ops: [{ kind: "issue.update", issueId: "i1", patch: { priority: 9 } }] as never }) });
+    let message = "";
+    try {
+      parseClientMessage(raw);
+    } catch (e) {
+      message = describeZodError(e as ZodError);
+    }
+    expect(message).toMatch(/^tx\.ops\.0\.patch\.priority: /);
   });
 });

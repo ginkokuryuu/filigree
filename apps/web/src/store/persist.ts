@@ -108,7 +108,34 @@ export async function openPersistence({ userId, workspaceId }: { userId: string;
       for (const tx of carried) await outbox.add(tx);
     },
   });
+  await resetOutdatedRows(db);
   return new IdbPersistence(db);
+}
+
+/**
+ * The shape of the stored entity rows (not the IndexedDB structure, which `DB_VERSION` versions).
+ * Bump it whenever an entity is added or an entity's shape changes (the Phase 2 rule that bumps
+ * `PROTOCOL_VERSION`): rows stored by the previous bundle lack the new fields. A database without the
+ * key was written before Task 2.1 (version 1). History: 2, Task 2.1 (priority, labels, comments, activity).
+ */
+export const STORE_SCHEMA_VERSION = 2;
+/** The `meta` key holding `STORE_SCHEMA_VERSION`. It has no colon, so `load` never reads it as an object's record. */
+const SCHEMA_KEY = "storeSchema";
+
+/**
+ * When the stored rows are another store schema version's, clears the entities and every cursor
+ * (`lastSyncId`, `loadedProjects`, `pendingSnapshot`) and records the current version, in one
+ * transaction. The outbox stays: its transactions are resent after the resnapshot the missing cursor
+ * makes the next start load.
+ */
+async function resetOutdatedRows(db: IDBPDatabase<FiligreeDB>): Promise<void> {
+  const tx = db.transaction(["entities", "meta"], "readwrite");
+  const meta = tx.objectStore("meta");
+  if ((await meta.get(SCHEMA_KEY)) !== STORE_SCHEMA_VERSION) {
+    await Promise.all([tx.objectStore("entities").clear(), meta.clear()]);
+    await meta.put(STORE_SCHEMA_VERSION, SCHEMA_KEY);
+  }
+  await tx.done;
 }
 
 /** Queued writes: the last write to a key wins. `undefined` values delete. */
@@ -161,11 +188,13 @@ class IdbPersistence implements Persistence {
       tx.objectStore("meta").getAll(),
     ]);
     await tx.done;
-    if (entities.length === 0 && outbox.length === 0 && metaKeys.length === 0) return null;
+    const records = metaKeys.filter((key) => key !== SCHEMA_KEY);
+    if (entities.length === 0 && outbox.length === 0 && records.length === 0) return null;
 
     const state: StoreState = { entities, lastSyncIds: {}, loadedProjects: {}, pendingSnapshots: {}, outbox };
     metaKeys.forEach((key, i) => {
       const sep = key.indexOf(":");
+      if (sep < 0) return; // not an object's record (the store schema version)
       const kind = key.slice(0, sep);
       const object = key.slice(sep + 1);
       const value = metaValues[i];

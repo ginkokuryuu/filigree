@@ -51,6 +51,7 @@ const issue = (id: string, projectId: string, over: Partial<Issue> = {}): Issue 
   creatorId: ME,
   createdAt: 1,
   updatedAt: 1,
+  priority: 0,
   ...over,
 });
 
@@ -879,8 +880,8 @@ describe("sync client", () => {
 
       fire("online");
       expect(sockets).toHaveLength(2);
-      // The timer it replaced does not open a third socket.
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      // The timer it replaced does not open a third socket (within the new socket's own open deadline).
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1);
       expect(sockets).toHaveLength(2);
     });
 
@@ -1030,7 +1031,8 @@ describe("sync client", () => {
       expect(client.status).toBe("offline"); // waiting out the backoff, the attempt still running
 
       fire("online");
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      // Past the replaced retry wait, within the new socket's open deadline.
+      await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1);
       await flush();
 
       expect(server.requests.map((r) => r.cursor)).toEqual([null, null]); // the failed one, then one load
@@ -1338,7 +1340,7 @@ describe("a socket refused before it opened", () => {
 
 describe("after a deploy changed the protocol", () => {
   /** A change of an entity this bundle does not know, as a newer server would send it. */
-  const labelChange = { ...change({ syncId: 11, data: { name: "bug" } }), entity: "label", entityId: "l1", projectId: null };
+  const unknownChange = { ...change({ syncId: 11, data: { name: "x" } }), entity: "widget", entityId: "w1", projectId: null };
 
   it("snapshot requests carry the protocol version", async () => {
     const { store } = await newStore();
@@ -1402,7 +1404,7 @@ describe("after a deploy changed the protocol", () => {
     await client.start();
     await goLive(socket(), 10);
 
-    socket().receive(JSON.stringify({ t: "changes", changes: [labelChange], more: false }));
+    socket().receive(JSON.stringify({ t: "changes", changes: [unknownChange], more: false }));
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(onUpdateRequired).toHaveBeenCalledOnce();
@@ -1415,7 +1417,7 @@ describe("after a deploy changed the protocol", () => {
   it("an unparseable snapshot page asks for a reload, with no retry", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { store } = await newStore();
-    const newer = { ...fullSnapshot(), entities: [{ entity: "label", rows: [{ id: "l1" }] }] } as unknown as SnapshotPage;
+    const newer = { ...fullSnapshot(), entities: [{ entity: "widget", rows: [{ id: "w1" }] }] } as unknown as SnapshotPage;
     const { client, server, sockets, onUpdateRequired } = newClient(store, new FakeServer(() => newer));
     await client.start();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -1441,10 +1443,199 @@ describe("after a deploy changed the protocol", () => {
     });
     const { client, sockets, onUpdateRequired } = newClient(store, server);
     void client.start();
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1); // the retry, within the socket's open deadline
 
     expect(onUpdateRequired).not.toHaveBeenCalled();
     expect(store.lastSyncIds[W]).toBeDefined();
     expect(sockets).toHaveLength(1);
+  });
+});
+
+describe("snapshot answers other than 401/403", () => {
+  it("400 restarts from page 1", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const { store } = await newStore();
+    let attempt = 0;
+    // Attempt 1's page 1 holds project p9; its page 2 (cursor c1) is refused (a cursor from before a
+    // deploy). Attempt 2 starts over: p9 has gone meanwhile.
+    const server = new FakeServer((q) => {
+      if (q.cursor === null) {
+        attempt++;
+        const rows = attempt === 1 ? [{ entity: "member" as const, rows: [member] }, ...projectRows("p9", "OLD")] : [{ entity: "member" as const, rows: [member] }];
+        return page(rows, { object: W, syncId: 7 + attempt, nextCursor: "c1" });
+      }
+      return attempt === 1 ? 400 : page([...projectRows("p1", "WEB"), ...projectRows("p2", "API")]);
+    });
+    const { client, sockets } = newClient(store, server);
+    void client.start();
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+
+    expect(server.requests.map((r) => r.cursor)).toEqual([null, "c1", null, "c1"]);
+    expect(store.lastSyncIds).toEqual({ [W]: 9 });
+    expect([...store.projects.keys()].sort()).toEqual(["p1", "p2"]);
+    expect(store.issues.has("i-p9")).toBe(false);
+    expect(client.loadProgress).toEqual({ pages: 2, done: true });
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("400 on a backfill page restarts that backfill from page 1", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const { store } = await loadedStore();
+    let attempt = 0;
+    const server = new FakeServer((q) => {
+      if (q.cursor === null) {
+        attempt++;
+        return page(projectRows("p3", "OPS", attempt === 1 ? [issue("i-old", "p3")] : []), { object: W, syncId: 10, nextCursor: "c1" });
+      }
+      return attempt === 1 ? 400 : page(projectRows("p3", "OPS", [issue("i-p3", "p3")]).filter((g) => g.entity === "issue"));
+    });
+    const { client, socket } = newClient(store, server);
+    await client.start();
+    await goLive(socket(), 10);
+    socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+
+    expect(server.requests.map((r) => [r.cursor, r.projects])).toEqual([
+      [null, ["p3"]],
+      ["c1", ["p3"]],
+      [null, ["p3"]],
+      ["c1", ["p3"]],
+    ]);
+    expect(store.loadedProjects[W]).toContain("p3");
+    expect(store.issues.has("i-p3")).toBe(true);
+    expect(store.issues.has("i-old")).toBe(false);
+    expect(client.status).toBe("live");
+  });
+
+  it("404 drops the object", async () => {
+    // First load: the workspace object is gone, so the client leaves the workspace and stops.
+    const first = newClient((await newStore()).store, new FakeServer(() => 404));
+    await first.client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(first.onRemoved).toHaveBeenCalledOnce();
+    expect(first.server.requests).toHaveLength(1);
+    expect(first.sockets).toHaveLength(0);
+    expect(first.client.status).toBe("offline");
+
+    // Backfill: the same.
+    workspaceId += "-backfill";
+    const { store } = await loadedStore();
+    const second = newClient(store, new FakeServer(() => 404));
+    await second.client.start();
+    await goLive(second.socket(), 10);
+    second.socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(second.onRemoved).toHaveBeenCalledOnce();
+    expect(second.server.requests).toHaveLength(1);
+    expect(second.client.status).toBe("offline");
+  });
+
+  it("an unparseable body goes to update-required", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const wrongShape = { object: W, syncId: 1, entities: "none", nextCursor: null } as unknown as SnapshotPage;
+    // A later first-load page.
+    const first = newClient(
+      (await newStore()).store,
+      new FakeServer((q) => (q.cursor === null ? page([{ entity: "member", rows: [member] }], { object: W, syncId: 7, nextCursor: "c1" }) : wrongShape)),
+    );
+    await first.client.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(first.onUpdateRequired).toHaveBeenCalledOnce();
+    expect(first.server.requests).toHaveLength(2);
+    expect(first.sockets).toHaveLength(0);
+
+    // A backfill page.
+    workspaceId += "-backfill";
+    const { store } = await loadedStore();
+    const second = newClient(store, new FakeServer(() => wrongShape));
+    await second.client.start();
+    await goLive(second.socket(), 10);
+    second.socket().receive({ t: "visibility", projectIds: ["p1", "p2", "p3"] });
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(second.onUpdateRequired).toHaveBeenCalledOnce();
+    expect(second.server.requests).toHaveLength(1);
+    expect(second.client.status).toBe("offline");
+  });
+});
+
+describe("liveness deadlines", () => {
+  it("a new socket that never opens is given up after LIVENESS_TIMEOUT_MS", async () => {
+    const { store } = await loadedStore();
+    const { client, sockets, socket } = newClient(store);
+    await client.start();
+    expect(client.status).toBe("connecting");
+
+    await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1);
+    expect(client.status).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.status).toBe("offline");
+    expect(socket().closedWith).toBe(1000);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it("a hello with no answer is given up after LIVENESS_TIMEOUT_MS", async () => {
+    const { store } = await loadedStore();
+    const { client, sockets, socket } = newClient(store);
+    await client.start();
+    await vi.advanceTimersByTimeAsync(LIVENESS_TIMEOUT_MS - 1000);
+    socket().open(); // a slow open: the deadline runs on, to the hello's answer
+    expect(socket().messages()).toEqual([{ t: "hello", v: PROTOCOL_VERSION, object: W, lastSyncId: 10 }]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(client.status).toBe("offline");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it("an answered hello keeps the connection", async () => {
+    const { store } = await loadedStore();
+    const { client, sockets, socket } = newClient(store);
+    await client.start();
+    await goLive(socket(), 10);
+    await vi.advanceTimersByTimeAsync(KEEPALIVE_MS - 1);
+    expect(client.status).toBe("live");
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("other frames do not clear a tx's deadline; its own ack or reject does", async () => {
+    const { store } = await loadedStore();
+    const { client, sockets, socket } = newClient(store);
+    await client.start();
+    await goLive(socket(), 10);
+
+    // The link is alive (fan-out and pongs keep coming), but the tx is never answered.
+    client.mutate([updateOp("i-p1", "Lost")]);
+    let syncId = 10;
+    const chatter = async (ms: number) => {
+      for (let t = 0; t < ms; t += 5_000) {
+        await vi.advanceTimersByTimeAsync(5_000);
+        socket().receive({ t: "changes", changes: [change({ entityId: "i-p2", projectId: "p2", syncId: ++syncId, data: { title: `t${syncId}` } })], more: false });
+        socket().receive(KEEPALIVE_PONG);
+      }
+    };
+    await chatter(KEEPALIVE_MS + LIVENESS_TIMEOUT_MS - 5_000);
+    expect(client.status).toBe("live");
+    await chatter(5_000);
+    expect(client.status).toBe("offline");
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+
+    // Answered: the ack clears it, and so does a reject.
+    await goLive(socket(), syncId);
+    const sent = socket().txIds();
+    expect(sent).toHaveLength(1); // the lost tx, resent
+    socket().receive({ t: "ack", txId: sent[0]!, syncId: syncId + 1 });
+    const rejected = client.mutate([updateOp("i-p1", "Refused")]);
+    socket().receive({ t: "reject", txId: rejected, code: "invalid", message: "no" });
+    await chatter((KEEPALIVE_MS + LIVENESS_TIMEOUT_MS) * 2);
+    expect(client.status).toBe("live");
+    expect(sockets).toHaveLength(2);
   });
 });

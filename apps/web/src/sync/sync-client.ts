@@ -146,9 +146,21 @@ class UnreadablePageError extends Error {
   }
 }
 
-/** A snapshot failure that retrying cannot fix: the session ended (401, 403) or the bundle is outdated. */
+/**
+ * A snapshot failure that retrying cannot fix: the session ended (401, 403), the object is gone (404:
+ * handled as removed), or the bundle is outdated (426, an unreadable page).
+ */
 function isFinalPageError(e: unknown): boolean {
-  return e instanceof UnreadablePageError || (e instanceof HttpError && [401, 403, 426].includes(e.status));
+  return e instanceof UnreadablePageError || (e instanceof HttpError && [401, 403, 404, 426].includes(e.status));
+}
+
+/**
+ * HTTP 400 for a page after the first: the server refused its cursor (`bad_cursor`, as after a deploy
+ * changed the cursor format). Retrying the same cursor cannot help; the snapshot or backfill starts
+ * over from page 1. A 400 on page 1 has no cursor to blame and is retried like any other failure.
+ */
+function isRefusedCursor(e: unknown, cursor: string | null): boolean {
+  return cursor !== null && e instanceof HttpError && e.status === 400;
 }
 
 const utf8 = new TextEncoder();
@@ -191,8 +203,13 @@ export class SyncClient {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
-  /** Armed when a frame that expects an answer is sent; any received frame clears it (see `armLiveness`). */
+  /**
+   * Armed when a socket is created and when a frame that expects an answer is sent; any received
+   * frame clears it (see `armLiveness`).
+   */
   private livenessTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Per sent transaction, its answer deadline; only its own `ack` or `reject` clears it (see `armTxDeadline`). */
+  private readonly txDeadlines = new Map<TxId, ReturnType<typeof setTimeout>>();
   private readonly backfills = new Set<Backfill>();
   /**
    * Per project, the syncId its finished backfill's pages reflect. A change for it at or below that
@@ -273,10 +290,7 @@ export class SyncClient {
     const bytes = utf8.encode(frame).byteLength;
     if (bytes > TX_MAX_BYTES) throw new Error(`transaction frame is ${bytes} bytes, over the ${TX_MAX_BYTES}-byte cap`);
     this.store.applyLocal(tx);
-    if (this.currentStatus === "live" && this.hosts(tx)) {
-      this.sendRaw(frame);
-      this.armLiveness();
-    }
+    if (this.currentStatus === "live" && this.hosts(tx)) this.sendTx(tx, frame);
     return tx.id;
   }
 
@@ -302,7 +316,8 @@ export class SyncClient {
   /** Ends sync after a snapshot failure that retrying cannot fix (`isFinalPageError`); false for any other error. */
   private endOnFinalPageError(e: unknown): boolean {
     if (e instanceof HttpError && e.status === 401) this.endSession(CLOSE_SESSION_EXPIRED);
-    else if (e instanceof HttpError && e.status === 403) this.endSession(CLOSE_NOT_A_MEMBER);
+    // 404: the object is gone. Handled as removed: the workspace is left, a project object's rows dropped.
+    else if (e instanceof HttpError && (e.status === 403 || e.status === 404)) this.endSession(CLOSE_NOT_A_MEMBER);
     else if (e instanceof UnreadablePageError) {
       console.error("filigree: unreadable snapshot page", e.cause);
       this.updateRequired();
@@ -311,8 +326,25 @@ export class SyncClient {
     return true;
   }
 
-  /** The full snapshot, page by page to the end. Pages may be short or empty (1.8). */
+  /**
+   * The full snapshot, page by page to the end. A refused cursor (`isRefusedCursor`) starts it over
+   * from page 1, after the backoff.
+   */
   private async loadSnapshot(signal: AbortSignal): Promise<void> {
+    for (let restarts = 0; ; restarts++) {
+      try {
+        await this.loadSnapshotPages(signal);
+        return;
+      } catch (e) {
+        if (!(e instanceof HttpError && e.status === 400) || signal.aborted) throw e;
+        await wait(backoffDelay(restarts), signal);
+        if (signal.aborted) return;
+      }
+    }
+  }
+
+  /** One pass over the snapshot from page 1. Pages may be short or empty (1.8). */
+  private async loadSnapshotPages(signal: AbortSignal): Promise<void> {
     // An interrupted earlier snapshot restarts from page 1 without the rows it left, so a project
     // lost between the attempts keeps none.
     this.store.clearObject(this.object);
@@ -331,8 +363,9 @@ export class SyncClient {
 
   /**
    * One page, a failed request retried on the backoff from the same cursor (the cursor carries page
-   * 1's syncId, so the pages stay consistent). HTTP 401, 403 and 426, and an unreadable page, are
-   * thrown, not retried (`isFinalPageError`). Null once `signal` aborts. `offlineWhileWaiting`: show
+   * 1's syncId, so the pages stay consistent). HTTP 401, 403, 404 and 426, an unreadable page
+   * (`isFinalPageError`) and a refused cursor (`isRefusedCursor`, for the caller to start over from
+   * page 1) are thrown, not retried. Null once `signal` aborts. `offlineWhileWaiting`: show
    * `offline` during the wait (first load only; a backfill runs while live, and sends must continue).
    */
   private async fetchPageRetrying(
@@ -347,7 +380,7 @@ export class SyncClient {
         return signal.aborted ? null : page;
       } catch (e) {
         if (signal.aborted) return null;
-        if (isFinalPageError(e)) throw e;
+        if (isFinalPageError(e) || isRefusedCursor(e, cursor)) throw e;
         if (offlineWhileWaiting) this.setStatus("offline");
         await wait(backoffDelay(failures), signal);
         if (signal.aborted) return null;
@@ -394,6 +427,9 @@ export class SyncClient {
     ws.onclose = (ev) => {
       if (this.ws === ws) this.closed(ev.code, everOpened);
     };
+    // A socket on a dead link may never open (or close): the deadline runs from now to the hello's
+    // first answer, as it does after any frame that expects one.
+    this.armLiveness();
   }
 
   private opened(): void {
@@ -509,8 +545,9 @@ export class SyncClient {
   };
 
   /**
-   * After a frame that expects an answer (the keep-alive ping, a `tx`): if nothing at all comes back
-   * within `LIVENESS_TIMEOUT_MS` the link is dead, so reconnect as after a close. One deadline at a time.
+   * After a new socket, or a frame that expects an answer (the keep-alive ping, a `tx`): if nothing at
+   * all comes back within `LIVENESS_TIMEOUT_MS` the link is dead, so reconnect as after a close. One
+   * deadline at a time; any received frame clears it.
    */
   private armLiveness(): void {
     if (this.livenessTimer !== null) return;
@@ -523,6 +560,36 @@ export class SyncClient {
   private clearLiveness(): void {
     if (this.livenessTimer !== null) clearTimeout(this.livenessTimer);
     this.livenessTimer = null;
+  }
+
+  /**
+   * A sent transaction's own deadline. Other frames show only that the link is alive, not that this
+   * transaction arrived, so only its `ack` or `reject` clears it. Unanswered after
+   * `KEEPALIVE_MS + LIVENESS_TIMEOUT_MS` (a keep-alive round and its timeout), it is resent on a new
+   * connection. A resend re-arms it.
+   */
+  private armTxDeadline(txId: TxId): void {
+    this.clearTxDeadline(txId);
+    this.txDeadlines.set(
+      txId,
+      setTimeout(() => {
+        this.txDeadlines.delete(txId);
+        this.restart();
+      }, KEEPALIVE_MS + LIVENESS_TIMEOUT_MS),
+    );
+  }
+
+  private clearTxDeadline(txId: TxId): void {
+    const timer = this.txDeadlines.get(txId);
+    if (timer !== undefined) clearTimeout(timer);
+    this.txDeadlines.delete(txId);
+  }
+
+  /** Sends a transaction under both deadlines. `frame`: its serialised `tx` message, when already built. */
+  private sendTx(tx: Transaction, frame: string = JSON.stringify({ t: "tx", tx } satisfies ClientMessage)): void {
+    this.sendRaw(frame);
+    this.armLiveness();
+    this.armTxDeadline(tx.id);
   }
 
   /** Ends the current connection: its socket, keep-alive, snapshot requests, backfills and resend timers. */
@@ -542,6 +609,8 @@ export class SyncClient {
     if (this.keepaliveTimer !== null) clearInterval(this.keepaliveTimer);
     this.keepaliveTimer = null;
     this.clearLiveness();
+    for (const timer of this.txDeadlines.values()) clearTimeout(timer);
+    this.txDeadlines.clear();
     // An aborted backfill leaves `loadedProjects` alone, so the next `visibility` restarts it.
     for (const b of this.backfills) b.abort.abort();
     this.backfills.clear();
@@ -650,18 +719,18 @@ export class SyncClient {
     this.reconciling = false;
     this.setStatus("live");
     for (const tx of this.store.pendingTransactions()) {
-      if (!this.hosts(tx)) continue;
-      this.send({ t: "tx", tx });
-      this.armLiveness();
+      if (this.hosts(tx)) this.sendTx(tx);
     }
   }
 
   private onAck(ack: AckMessage): void {
+    this.clearTxDeadline(ack.txId);
     this.clearRetry(ack.txId);
     this.store.confirm(ack); // also drops it from the outbox
   }
 
   private onRejected(txId: TxId, code: RejectCode, message: string): void {
+    this.clearTxDeadline(txId);
     // A resent transaction can be answered twice; only the first answer counts.
     if (!this.store.pendingTransactions().some((t) => t.id === txId)) return;
     if (PERMANENT_REJECTS.has(code)) {
@@ -677,10 +746,7 @@ export class SyncClient {
       retry.timer = null;
       const tx = this.store.pendingTransactions().find((t) => t.id === txId);
       // Not live: the resend after the next `caught-up` sends it.
-      if (tx !== undefined && this.currentStatus === "live") {
-        this.send({ t: "tx", tx });
-        this.armLiveness();
-      }
+      if (tx !== undefined && this.currentStatus === "live") this.sendTx(tx);
     }, backoffDelay(retry.attempt++));
     this.retries.set(txId, retry);
   }
@@ -742,9 +808,9 @@ export class SyncClient {
 
   /**
    * Pages `snapshot?projects=` to the end; page 1 first clears those projects' rows, and a failed
-   * page is retried on the backoff. Then replays the buffered changes newer than page 1 and marks the
-   * projects loaded. Aborted by a socket close, `resnapshot` or `stop()`, which discards the buffer
-   * and leaves `loadedProjects` alone.
+   * page is retried on the backoff (a refused cursor starts over from page 1, after the backoff).
+   * Then replays the buffered changes newer than page 1 and marks the projects loaded. Aborted by a
+   * socket close, `resnapshot` or `stop()`, which discards the buffer and leaves `loadedProjects` alone.
    */
   private async backfill(projectIds: string[]): Promise<void> {
     const b: Backfill = {
@@ -758,8 +824,19 @@ export class SyncClient {
     const signal = b.abort.signal;
     try {
       let cursor: string | null = null;
+      let restarts = 0;
       for (;;) {
-        const page: SnapshotPage | null = await this.fetchPageRetrying(cursor, [...b.projects], signal, false);
+        let page: SnapshotPage | null;
+        try {
+          page = await this.fetchPageRetrying(cursor, [...b.projects], signal, false);
+        } catch (e) {
+          if (!isRefusedCursor(e, cursor)) throw e;
+          await wait(backoffDelay(restarts++), signal);
+          if (signal.aborted) return;
+          cursor = null;
+          b.returned.clear();
+          continue;
+        }
         if (page === null) return;
         if (cursor === null) {
           this.checkObject(page);
@@ -827,17 +904,32 @@ export class SyncClient {
     return [...scopes][0]!;
   }
 
+  /** An op's project: null for a workspace-scope op (`label.*`), else the project of the issue or comment it writes. */
   private projectOf(op: Op): string | null {
     if (OP_SCOPE[op.kind] === "workspace") return null;
     switch (op.kind) {
       case "issue.create":
         return op.projectId;
-      case "issue.update": {
-        const issue = this.store.issues.get(op.issueId);
-        if (issue === undefined) throw new Error(`issue ${op.issueId} is not in the store`);
-        return issue.projectId;
+      case "issue.update":
+      case "issue.addLabel":
+      case "issue.removeLabel":
+      case "comment.create":
+        return this.issueProject(op.issueId);
+      case "comment.update": {
+        const comment = this.store.comments.get(op.commentId);
+        if (comment === undefined) throw new Error(`comment ${op.commentId} is not in the store`);
+        return comment.projectId;
       }
+      case "label.create":
+      case "label.update":
+        return null;
     }
+  }
+
+  private issueProject(issueId: string): string {
+    const issue = this.store.issues.get(issueId);
+    if (issue === undefined) throw new Error(`issue ${issueId} is not in the store`);
+    return issue.projectId;
   }
 
   /**

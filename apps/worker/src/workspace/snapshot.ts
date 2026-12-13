@@ -15,9 +15,9 @@ type EntityScan = {
   entity: EntityName;
   /** `<key> > ? ORDER BY <key> LIMIT ?`; bindings are `bind(afterId)` then the limit. */
   sql: string;
-  bind: (afterId: string | null) => string[];
+  bind: (afterId: string | null) => (string | number)[];
   key: (row: ColumnRow) => string;
-  /** null: seen by every member (only `member`). */
+  /** null: seen by every member (`member` and `label`, the workspace-wide entities). */
   project: ((row: ColumnRow) => string) | null;
   /** Workspace entities are sent only by an object whose `meta.role` is `"workspace"` (decision 0004). */
   workspaceEntity: boolean;
@@ -25,49 +25,62 @@ type EntityScan = {
 
 const columnsOf = (entity: EntityName): string => Object.values(ENTITY_COLUMNS[entity]).join(", ");
 const str = (v: SqlStorageValue): string => String(v);
+const byProjectId = (row: ColumnRow): string => str(row.project_id!);
 
-function byId(entity: "project" | "workflow_state" | "issue", project: (row: ColumnRow) => string): EntityScan {
+/**
+ * Paged by the table's primary key, `columns` (1.2's entity identity): `(k1, k2, …) > (?, ?, …)`. The
+ * cursor's `afterId` is the identity, the key's values joined with `\u0000`. `numeric` key columns are
+ * bound as numbers, so an INTEGER column compares as one.
+ */
+function byKey(
+  entity: EntityName,
+  columns: readonly string[],
+  project: ((row: ColumnRow) => string) | null,
+  numeric: readonly string[] = [],
+): EntityScan {
   const table = ENTITY_TABLE[entity];
+  const where =
+    columns.length === 1 ? `${columns[0]} > ?` : `(${columns.join(", ")}) > (${columns.map(() => "?").join(", ")})`;
   return {
     entity,
-    sql: `SELECT ${columnsOf(entity)} FROM ${table} WHERE id > ? ORDER BY id LIMIT ?`,
-    bind: (afterId) => [afterId ?? ""],
-    key: (row) => str(row.id!),
+    sql: `SELECT ${columnsOf(entity)} FROM ${table} WHERE ${where} ORDER BY ${columns.join(", ")} LIMIT ?`,
+    bind: (afterId) => {
+      const parts = afterId === null ? [] : afterId.split("\u0000");
+      return columns.map((column, i) => {
+        const part = parts[i] ?? "";
+        if (!numeric.includes(column)) return part;
+        const n = Number(part);
+        return Number.isFinite(n) ? n : 0;
+      });
+    },
+    key: (row) => columns.map((column) => str(row[column]!)).join("\u0000"),
     project,
     workspaceEntity: TABLE_PLACEMENT[table] === "workspace",
   };
 }
 
-/** The fixed walk order. A cursor's `entityIndex` indexes this list. */
+/**
+ * The fixed walk order. A cursor's `entityIndex` indexes this list, so new entities are only ever
+ * appended (a reordering would send a live cursor to another entity).
+ */
 const SCANS: readonly EntityScan[] = [
-  {
-    entity: "member",
-    sql: `SELECT ${columnsOf("member")} FROM members WHERE user_id > ? ORDER BY user_id LIMIT ?`,
-    bind: (afterId) => [afterId ?? ""],
-    key: (row) => str(row.user_id!),
-    project: null,
-    workspaceEntity: TABLE_PLACEMENT.members === "workspace",
-  },
-  byId("project", (row) => str(row.id!)),
-  {
-    entity: "project_member",
-    sql: `SELECT ${columnsOf("project_member")} FROM project_members
-          WHERE (project_id, user_id) > (?, ?) ORDER BY project_id, user_id LIMIT ?`,
-    bind: (afterId) => {
-      if (afterId === null) return ["", ""];
-      const sep = afterId.indexOf("\u0000");
-      return sep < 0 ? [afterId, ""] : [afterId.slice(0, sep), afterId.slice(sep + 1)];
-    },
-    key: (row) => `${str(row.project_id!)}\u0000${str(row.user_id!)}`,
-    project: (row) => str(row.project_id!),
-    workspaceEntity: TABLE_PLACEMENT.project_members === "workspace",
-  },
-  byId("workflow_state", (row) => str(row.project_id!)),
-  byId("issue", (row) => str(row.project_id!)),
+  byKey("member", ["user_id"], null),
+  byKey("project", ["id"], (row) => str(row.id!)),
+  byKey("project_member", ["project_id", "user_id"], byProjectId),
+  byKey("workflow_state", ["id"], byProjectId),
+  byKey("issue", ["id"], byProjectId),
+  // Task 2.1.
+  byKey("label", ["id"], null),
+  byKey("issue_label", ["issue_id", "label_id"], byProjectId),
+  byKey("comment", ["id"], byProjectId),
+  // Snapshot-only: never logged (decision 0003, rule 9); the client derives later lines from changes.
+  byKey("activity", ["issue_id", "created_at", "id"], byProjectId, ["created_at"]),
 ];
 
-/** The issue page statement, exported for the query-plan test. */
-export const ISSUE_PAGE_SQL = SCANS[SCANS.length - 1]!.sql;
+/** Each entity's page statement, exported for the query-plan test. */
+export const PAGE_SQL = Object.fromEntries(SCANS.map((s) => [s.entity, s.sql])) as Record<EntityName, string>;
+/** The issue page statement (looked up by entity: scans are appended after it). */
+export const ISSUE_PAGE_SQL = PAGE_SQL.issue;
 
 const snapshotCursor = z.object({
   syncId: z.number().int().nonnegative(),

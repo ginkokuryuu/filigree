@@ -1,5 +1,5 @@
 import { DEFAULT_WORKFLOW_STATES, isValidProjectKey, type Member, type Project, type WorkflowState } from "@filigree/domain";
-import { transaction, type Actor, type Transaction } from "@filigree/sync";
+import { describeZodError, transaction, type Actor, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { IsolateStart, markRoute } from "../tail/trace";
@@ -83,7 +83,7 @@ export class WorkspaceObject extends DurableObject<Env> {
   async submit(actor: Actor, tx: Transaction): Promise<ApplyResult> {
     markRoute(this.env, "rpc submit", isolateStart.next(), typeof tx?.id === "string" ? tx.id : undefined);
     const parsed = transaction.safeParse(tx);
-    if (!parsed.success) return { ok: false, code: "invalid", message: parsed.error.issues[0]?.message ?? "invalid" };
+    if (!parsed.success) return { ok: false, code: "invalid", message: describeZodError(parsed.error) };
     return this.hub.commit(actor, parsed.data);
   }
 

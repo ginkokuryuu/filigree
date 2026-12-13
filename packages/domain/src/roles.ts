@@ -24,6 +24,14 @@ export function can(role: Role, action: Action): boolean {
   return ALLOWED[role].has(action);
 }
 
+/**
+ * Editing a comment needs `issue.write` and authorship: only the author edits a comment, whatever
+ * their role (an owner cannot rewrite a member's words).
+ */
+export function canEditComment(m: { userId: string; role: Role }, comment: { authorId: string }): boolean {
+  return can(m.role, "issue.write") && comment.authorId === m.userId;
+}
+
 export function canSeeProject(
   m: { userId: string; role: Role },
   p: { visibility: "workspace" | "private" },

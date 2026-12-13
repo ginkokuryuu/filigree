@@ -10,8 +10,10 @@ import {
   CLOSE_UPDATE_REQUIRED,
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
+  describeZodError,
   isOutdatedHello,
   parseClientMessage,
+  rejectableTxId,
   workspaceObjectName,
   type Actor,
   type Change,
@@ -113,7 +115,7 @@ export class Hub {
     try {
       if (typeof raw !== "string") throw new Error("binary frame");
       msg = parseClientMessage(raw);
-    } catch {
+    } catch (e) {
       // A client on another protocol version is told to reload, not that its frame is broken.
       if (typeof raw === "string" && isOutdatedHello(raw)) {
         markRoute(this.traceEnv, "ws hello", start);
@@ -121,6 +123,13 @@ export class Hub {
         return;
       }
       markRoute(this.traceEnv, "ws invalid", start);
+      // A transaction this version cannot accept (version skew: an op kind or field it does not know)
+      // is answered, so the client rolls it back and keeps syncing. Only a frame with no id to answer closes.
+      const txId = typeof raw === "string" ? rejectableTxId(raw) : null;
+      if (txId !== null) {
+        send(ws, { t: "reject", txId, code: "invalid", message: describeZodError(e) });
+        return;
+      }
       close(ws, CLOSE_INVALID_FRAME, "invalid frame");
       return;
     }
@@ -190,7 +199,7 @@ export class Hub {
     for (const row of rows) {
       if ((row.table === "members" || row.table === "project_members") && row.userId !== undefined) users.add(row.userId);
       else if (row.table === "projects") everyone = true;
-      // labels: nothing in Phase 1.
+      // labels: no visibility depends on them (after a split, Task 4.3 pushes them to every host).
     }
     if (everyone) for (const ws of this.ctx.getWebSockets()) users.add(attachmentOf(ws).userId);
     if (users.size === 0) return;

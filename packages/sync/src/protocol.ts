@@ -1,4 +1,4 @@
-import { issueDescription, issueTitle } from "@filigree/domain";
+import { commentBody, issueDescription, issuePriority, issueTitle, labelColor, labelName } from "@filigree/domain";
 import { z } from "zod";
 import { PROTOCOL_VERSION, TX_MAX_BYTES } from "./constants";
 import { OP_SCOPE, type ObjectName } from "./objects";
@@ -7,7 +7,7 @@ const id = z.string().min(1);
 const syncId = z.number().int().nonnegative();
 
 /**
- * An id the client chooses (transaction ids, `issue.create.issueId`): must be a UUID (the web client
+ * An id the client chooses (transaction ids, the ids of the issues, labels and comments it creates): must be a UUID (the web client
  * makes UUIDv7). It becomes a row key, and so a snapshot cursor's `afterId`; unbounded, one long id
  * would push the cursor URL past the edge's limit and stop every snapshot that crosses its row.
  */
@@ -26,6 +26,8 @@ export type SyncId = z.infer<typeof syncId>;
 export const actor = z.object({ userId: id, via: z.string().nullable() });
 export type Actor = z.infer<typeof actor>;
 
+const setsAField = (p: object): boolean => Object.values(p).some((v) => v !== undefined);
+
 /** At least one field; `assigneeId` may be null (unassign). Unknown keys are rejected. */
 export const issuePatch = z
   .strictObject({
@@ -33,10 +35,14 @@ export const issuePatch = z
     description: issueDescription.optional(),
     stateId: id.optional(),
     assigneeId: id.nullable().optional(),
+    priority: issuePriority.optional(),
   })
-  .refine((p) => Object.values(p).some((v) => v !== undefined), {
-    message: "patch must set at least one field",
-  });
+  .refine(setsAField, { message: "patch must set at least one field" });
+
+/** At least one field. Unknown keys are rejected. */
+export const labelPatch = z
+  .strictObject({ name: labelName.optional(), color: labelColor.optional() })
+  .refine(setsAField, { message: "patch must set at least one field" });
 
 export const op = z.discriminatedUnion("kind", [
   z.object({
@@ -47,8 +53,17 @@ export const op = z.discriminatedUnion("kind", [
     description: issueDescription.optional(),
     stateId: id.optional(),
     assigneeId: id.nullable().optional(),
+    priority: issuePriority.optional(),
   }),
   z.object({ kind: z.literal("issue.update"), issueId: id, patch: issuePatch }),
+  // Adding a label the issue has, or removing one it does not have, is a no-op, not an error.
+  z.object({ kind: z.literal("issue.addLabel"), issueId: id, labelId: id }),
+  z.object({ kind: z.literal("issue.removeLabel"), issueId: id, labelId: id }),
+  z.object({ kind: z.literal("comment.create"), commentId: clientId, issueId: id, body: commentBody }),
+  // Only the author edits a comment.
+  z.object({ kind: z.literal("comment.update"), commentId: id, body: commentBody }),
+  z.object({ kind: z.literal("label.create"), labelId: clientId, name: labelName, color: labelColor }),
+  z.object({ kind: z.literal("label.update"), labelId: id, patch: labelPatch }),
 ]);
 export type Op = z.infer<typeof op>;
 
@@ -74,13 +89,29 @@ export const transaction = z
   });
 export type Transaction = z.infer<typeof transaction>;
 
-export const entityName = z.enum(["project", "issue", "member", "workflow_state", "project_member"]);
+export const entityName = z.enum([
+  "project",
+  "issue",
+  "member",
+  "workflow_state",
+  "project_member",
+  "label",
+  "issue_label",
+  "comment",
+  "activity",
+]);
 export type EntityName = z.infer<typeof entityName>;
 
 /**
  * Entity identity (`entityId`, and the snapshot page key in 1.8): `id` for project, issue,
- * workflow_state; `userId` for member; `${projectId}\u0000${userId}` for project_member.
- * `projectId` is the row's `project_id`; for a `project` change its own `id`; for `member`, null.
+ * workflow_state, label, comment; `userId` for member; `${projectId}\u0000${userId}` for
+ * project_member; `${issueId}\u0000${labelId}` for issue_label; `${issueId}\u0000${createdAt}\u0000${id}`
+ * for activity. `projectId` is the row's `project_id`; for a `project` change its own `id`; for
+ * `member` and `label` (workspace-wide), null.
+ *
+ * `activity` is a snapshot-only entity: it is never logged, so no change carries it (decision 0003,
+ * rule 9). `comment.create`, `issue.addLabel` and `issue.removeLabel` each log two changes: the
+ * issue's `updatedAt` first, then the comment or the label link.
  */
 export const change = z.object({
   syncId,
@@ -90,7 +121,7 @@ export const change = z.object({
   entityId: z.string(),
   projectId: id.nullable(),
   action: z.enum(["insert", "update", "delete"]),
-  /** Domain entity fields (camelCase). insert: full row; update: changed fields only. */
+  /** Domain entity fields (camelCase). insert: full row; update: changed fields only; delete: `{}`. */
   data: z.record(z.string(), z.unknown()),
 });
 export type Change = z.infer<typeof change>;
@@ -185,4 +216,39 @@ export function isOutdatedHello(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Longest `tx.id` a `reject` echoes for a frame that failed the schema (a client's ids are 36-character UUIDs). */
+const REJECTABLE_TX_ID_MAX_CHARS = 200;
+
+/**
+ * The `tx.id` of a frame that failed `parseClientMessage` yet is JSON with `t: "tx"` and a string
+ * `tx.id`: a transaction this version cannot accept, such as an op kind or field from another protocol
+ * version (version skew). The object answers it `reject { code: "invalid" }`, so the client rolls that
+ * edit back and keeps syncing. null for a frame that is not JSON, is not a `tx`, has no usable id or
+ * is over `TX_MAX_BYTES`: those still close the socket with 1007.
+ */
+export function rejectableTxId(raw: string): string | null {
+  if (raw.length * 3 > TX_MAX_BYTES && utf8Length(raw) > TX_MAX_BYTES) return null;
+  try {
+    const msg: unknown = JSON.parse(raw);
+    if (typeof msg !== "object" || msg === null || (msg as { t?: unknown }).t !== "tx") return null;
+    const tx = (msg as { tx?: unknown }).tx;
+    const txId = typeof tx === "object" && tx !== null ? (tx as { id?: unknown }).id : undefined;
+    if (typeof txId !== "string" || txId === "" || txId.length > REJECTABLE_TX_ID_MAX_CHARS) return null;
+    return txId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A validation failure as one line that names where the input failed, e.g. `tx.ops.0.kind: Invalid input`.
+ * Anything that is not a ZodError reads `invalid`.
+ */
+export function describeZodError(error: unknown): string {
+  const issue = error instanceof z.ZodError ? error.issues[0] : undefined;
+  if (issue === undefined) return "invalid";
+  const path = issue.path.map(String).join(".");
+  return path === "" ? issue.message : `${path}: ${issue.message}`;
 }

@@ -118,7 +118,7 @@ const createOp = (projectId: string, extra: Partial<Extract<Op, { kind: "issue.c
   ...extra,
 });
 const tx = (projectId: string, ops: Op[]): Transaction => ({ id: crypto.randomUUID(), projectId, ops });
-const issueIds = (t: Transaction) => t.ops.map((o) => o.issueId);
+const issueIds = (t: Transaction) => t.ops.map((o) => (o as Extract<Op, { kind: "issue.create" }>).issueId);
 
 /** Creates `n` issues in `projectId` through the submit RPC, 50 per transaction. */
 async function createIssues(ws: Ws, projectId: string, n: number, extra: Partial<Extract<Op, { kind: "issue.create" }>> = {}) {
@@ -360,7 +360,7 @@ describe("hub", () => {
     const ids = messages.flatMap((m) => (m.t === "changes" ? m.changes.map((c) => c.syncId) : []));
     const end = await current(ws);
     expect(ids).toEqual(Array.from({ length: end }, (_, i) => i + 1));
-    expect(messages.flatMap(entityIds)).toContain(mid.ops[0]!.issueId);
+    expect(messages.flatMap(entityIds)).toContain(issueIds(mid)[0]);
 
     // Caught up: A's next tx reaches B by fan-out.
     const after2 = tx(ws.projectId, [createOp(ws.projectId)]);
@@ -549,7 +549,7 @@ describe("hub", () => {
     // No fan-out came between the batches: the next message is the pull's answer.
     const rest = await sock.next();
     expect(rest).toMatchObject({ t: "changes", more: false, upTo: await current(ws) });
-    expect(entityIds(rest)).toContain(t.ops[0]!.issueId);
+    expect(entityIds(rest)).toContain(issueIds(t)[0]);
     expect((await sock.next()).t).toBe("caught-up");
   });
 
@@ -810,6 +810,45 @@ describe("hub", () => {
     expect(bytes(frame)).toBeGreaterThan(TX_MAX_BYTES);
     oversized.sendRaw(frame);
     expect((await oversized.closed).code).toBe(1007);
+
+    // A tx frame with no usable id cannot be answered, so it closes too.
+    for (const raw of [{ t: "tx", tx: { projectId: ws.projectId, ops: [] } }, { t: "tx", tx: { id: 7 } }, { t: "tx" }]) {
+      const noId = await openSocket(ws.workspaceId, ws.ownerCookie);
+      noId.sendRaw(JSON.stringify(raw));
+      expect((await noId.closed).code, JSON.stringify(raw)).toBe(1007);
+    }
+  });
+
+  it("a tx frame that fails the schema gets reject invalid", async () => {
+    const ws = await setup();
+    const sock = await connected(ws, ws.ownerCookie);
+    // An op kind from another protocol version (version skew), and a known op with a bad field.
+    const newer = { id: crypto.randomUUID(), projectId: ws.projectId, ops: [{ kind: "issue.teleport", issueId: "i1" }] };
+    sock.sendRaw(JSON.stringify({ t: "tx", tx: newer }));
+    expect(await sock.next()).toMatchObject({ t: "reject", txId: newer.id, code: "invalid" });
+    const badField = { id: "not-a-uuid", projectId: ws.projectId, ops: [createOp(ws.projectId)] };
+    sock.sendRaw(JSON.stringify({ t: "tx", tx: badField }));
+    expect(await sock.next()).toMatchObject({ t: "reject", txId: "not-a-uuid", code: "invalid" });
+    // The socket stays open and keeps working.
+    const t = tx(ws.projectId, [createOp(ws.projectId)]);
+    sock.send({ t: "tx", tx: t });
+    expect(await sock.next((m) => m.t === "ack")).toMatchObject({ t: "ack", txId: t.id });
+    sock.close();
+  });
+
+  it("a reject message carries the zod path", async () => {
+    const ws = await setup();
+    const sock = await connected(ws, ws.ownerCookie);
+    const bad = { id: crypto.randomUUID(), projectId: ws.projectId, ops: [{ kind: "issue.update", issueId: "i1", patch: { priority: 9 } }] };
+    sock.sendRaw(JSON.stringify({ t: "tx", tx: bad }));
+    const reject = await sock.next();
+    expect(reject).toMatchObject({ t: "reject", txId: bad.id, code: "invalid" });
+    expect(reject.t === "reject" && reject.message).toMatch(/^tx\.ops\.0\.patch\.priority: /);
+    // The submit RPC names the path too (from the transaction down).
+    const r = await submit(ws.stub, as(ws.owner), bad as unknown as Transaction);
+    expect(r).toMatchObject({ ok: false, code: "invalid" });
+    expect(!r.ok && r.message).toMatch(/^ops\.0\.patch\.priority: /);
+    sock.close();
   });
 
   it("keep-alive pings are answered", async () => {

@@ -11,7 +11,8 @@ export type SeedOptions = {
 
 export type MemberRole = "owner" | "admin" | "member" | "viewer";
 export type StateCategory = "backlog" | "unstarted" | "started" | "completed" | "canceled";
-export type ActivityField = "state_id" | "assignee_id" | "priority" | "title";
+/** Domain field names (`ActivityField` in @filigree/domain), as apply writes them; the seed generates these four. */
+export type ActivityField = "stateId" | "assigneeId" | "priority" | "title";
 
 export type MemberRow = { user_id: string; role: MemberRole; name: string; image: string | null; joined_at: number };
 export type ProjectRow = {
@@ -42,10 +43,16 @@ export type CommentRow = {
   issue_id: string;
   project_id: string;
   author_id: string;
+  /** The agent's client name; null for a person (every seeded comment). */
+  via: string | null;
   body: string;
   created_at: number;
   updated_at: number;
 };
+/**
+ * The `activity` table's row, in the format apply writes (`Activity` in @filigree/domain): `actor` is
+ * the `Actor` JSON `{ userId, via }`, `from_value` and `to_value` are JSON text (`null` for no assignee).
+ */
 export type ActivityRow = {
   id: string;
   issue_id: string;
@@ -85,7 +92,8 @@ const DEFAULT_STATES: [string, StateCategory][] = [
   ["Done", "completed"],
   ["Canceled", "canceled"],
 ];
-const ACTIVITY_FIELDS: readonly ActivityField[] = ["state_id", "assignee_id", "priority", "title"];
+// Same order as before Task 2.1 renamed them, so the random sequence (and every id) is unchanged.
+const ACTIVITY_FIELDS: readonly ActivityField[] = ["stateId", "assigneeId", "priority", "title"];
 
 /** mulberry32: small, fast, deterministic 32-bit PRNG. */
 export function mulberry32(seed: number): () => number {
@@ -115,6 +123,8 @@ export function generateWorkspace(opts: SeedOptions): SeedData {
   const title = () => `${cap(pick(VERBS))} ${words(int(1, 2))} ${pick(CONNECTORS)} ${words(int(1, 3))}`;
   const paragraph = (minS: number, maxS: number) =>
     Array.from({ length: int(minS, maxS) }, () => sentence(6, 14)).join(" ");
+  /** The element after `x` in `xs` (wrapping): a change that does not consume a random number. */
+  const after = <T>(xs: readonly T[], x: T): T => xs[(xs.indexOf(x) + 1) % xs.length] as T;
 
   const members: MemberRow[] = [];
   for (let i = 0; i < opts.members; i++) {
@@ -172,6 +182,7 @@ export function generateWorkspace(opts: SeedOptions): SeedData {
         priority: int(0, 4),
       };
       let last = created;
+      const firstComment = comments.length;
 
       const commentCount = int(opts.commentsPerIssue[0], opts.commentsPerIssue[1]);
       for (let c = 0; c < commentCount; c++) {
@@ -181,6 +192,7 @@ export function generateWorkspace(opts: SeedOptions): SeedData {
           issue_id: issueId,
           project_id: projectId,
           author_id: pick(userIds),
+          via: null,
           body: paragraph(1, 2),
           created_at: at,
           updated_at: rand() < 0.1 ? at + int(1, DAY) : at,
@@ -192,17 +204,21 @@ export function generateWorkspace(opts: SeedOptions): SeedData {
       for (let a = 0; a < activityCount; a++) {
         const at = created + int(1, 60 * DAY);
         const field = pick(ACTIVITY_FIELDS);
-        let from: string | null;
-        let to: string | null;
-        if (field === "state_id") {
+        // A line records a change, so `to` differs from `from` (moved on without another random draw).
+        let from: string | number | null;
+        let to: string | number;
+        if (field === "stateId") {
           from = pick(stateIds);
           to = pick(stateIds);
-        } else if (field === "assignee_id") {
+          if (to === from) to = after(stateIds, to);
+        } else if (field === "assigneeId") {
           from = rand() < 0.3 ? null : pick(userIds);
           to = pick(userIds);
+          if (to === from) to = after(userIds, to);
         } else if (field === "priority") {
-          from = String(int(0, 4));
-          to = String(int(0, 4));
+          from = int(0, 4);
+          to = int(0, 4);
+          if (to === from) to = (to + 1) % 5;
         } else {
           from = title();
           to = title();
@@ -211,16 +227,19 @@ export function generateWorkspace(opts: SeedOptions): SeedData {
           id: uuid(),
           issue_id: issueId,
           project_id: projectId,
-          actor: pick(userIds),
+          actor: JSON.stringify({ userId: pick(userIds), via: null }),
           field,
-          from_value: from,
-          to_value: to,
+          from_value: JSON.stringify(from),
+          to_value: JSON.stringify(to),
           created_at: at,
         });
         last = Math.max(last, at);
       }
 
       issue.updated_at = last;
+      // Every comment no newer than its issue's `updated_at` (a clamp, so the random sequence and every
+      // issue row stay as they were: the staging `loadtest` top-up relies on the same issue ids).
+      for (const comment of comments.slice(firstComment)) comment.updated_at = Math.min(comment.updated_at, last);
       issues.push(issue);
     }
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { can, canSeeProject, type Action, type Role } from "./roles";
+import { can, canEditComment, canSeeProject, type Action, type Role } from "./roles";
 
 const ROLES: Role[] = ["owner", "admin", "member", "viewer"];
 const ACTIONS: Action[] = [
@@ -37,5 +37,13 @@ describe("canSeeProject", () => {
   it.each(cases)("%s, %s project, project member=%s -> %s", (role, visibility, isMember, sees) => {
     const ids = new Set(isMember ? ["u1"] : ["someone-else"]);
     expect(canSeeProject({ userId: "u1", role }, { visibility }, ids)).toBe(sees);
+  });
+});
+
+describe("canEditComment", () => {
+  it("only the author, and only with issue.write", () => {
+    expect(canEditComment({ userId: "u1", role: "member" }, { authorId: "u1" })).toBe(true);
+    expect(canEditComment({ userId: "u1", role: "owner" }, { authorId: "u2" })).toBe(false);
+    expect(canEditComment({ userId: "u1", role: "viewer" }, { authorId: "u1" })).toBe(false);
   });
 });

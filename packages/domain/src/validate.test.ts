@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { issueDescription, issueTitle } from "./validate";
-import { DEFAULT_WORKFLOW_STATES } from "./entities";
+import { commentBody, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
+import { DEFAULT_WORKFLOW_STATES, LABEL_COLORS } from "./entities";
 
 describe("issueTitle", () => {
   it("rejects whitespace-only", () => {
@@ -34,5 +34,40 @@ describe("DEFAULT_WORKFLOW_STATES", () => {
       ["Done", "completed"],
       ["Canceled", "canceled"],
     ]);
+  });
+});
+
+describe("commentBody", () => {
+  it("accepts 1 and 100,000 chars, rejects empty, whitespace-only and 100,001", () => {
+    expect(commentBody.parse("a")).toBe("a");
+    expect(commentBody.parse("a".repeat(100_000))).toHaveLength(100_000);
+    for (const bad of ["", "   \n", "a".repeat(100_001)]) expect(() => commentBody.parse(bad)).toThrow();
+  });
+  it("keeps leading spaces (markdown)", () => {
+    expect(commentBody.parse("    code")).toBe("    code");
+  });
+});
+
+describe("labelName", () => {
+  it("trims; accepts 50 chars, rejects empty and 51", () => {
+    expect(labelName.parse("  bug ")).toBe("bug");
+    expect(labelName.parse("a".repeat(50))).toHaveLength(50);
+    for (const bad of ["", "  ", "a".repeat(51)]) expect(() => labelName.parse(bad)).toThrow();
+  });
+  it("labelNameKey compares case-insensitively", () => {
+    expect(labelNameKey(" Bug")).toBe(labelNameKey("bUG "));
+    expect(labelNameKey("Ärger")).toBe(labelNameKey("ärger"));
+  });
+});
+
+describe("labelColor and issuePriority", () => {
+  it("accept palette keys and 0-4 only", () => {
+    for (const key of LABEL_COLORS) expect(labelColor.parse(key)).toBe(key);
+    expect(() => labelColor.parse("#ff0000")).toThrow();
+    for (const p of [0, 1, 2, 3, 4]) expect(issuePriority.parse(p)).toBe(p);
+    for (const bad of [-1, 5, 1.5, "1"]) expect(() => issuePriority.parse(bad)).toThrow();
+  });
+  it("LABEL_COLORS is the legend's ten keys, in order", () => {
+    expect(LABEL_COLORS).toEqual(["grey", "red", "orange", "amber", "olive", "green", "teal", "blue", "brown", "rose"]);
   });
 });
