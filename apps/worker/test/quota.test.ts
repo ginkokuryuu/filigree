@@ -5,10 +5,13 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "c
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  AVATAR_LOCK_MS,
   FLUSH_DELAY_MS,
   QuotaObject,
+  avatarStored,
   flushReads,
   nextSweepAt,
+  readAvatar,
   readSweep,
   readUsage,
   releaseUpload,
@@ -39,7 +42,7 @@ describe("counters", () => {
     const results = await inQuota((_i, state) => {
       const s = state.storage;
       const one = (limits: Partial<UploadLimits>, user: string, now: string) => {
-        const r = reserveUpload(s, user, 10, 0, { ...BIG, ...limits }, at(now));
+        const r = reserveUpload(s, user, 10, { ...BIG, ...limits }, at(now));
         return r.ok ? "ok" : r.limit;
       };
       const monthly = { monthlyUploads: 1 };
@@ -88,34 +91,70 @@ describe("counters", () => {
     const u = await inQuota((_i, state) => {
       const s = state.storage;
       const now = Date.now();
-      reserveUpload(s, "u1", 1000, 0, BIG, now);
-      reserveUpload(s, "u1", 500, 0, BIG, now);
-      releaseUpload(s.sql, 500);
+      reserveUpload(s, "u1", 1000, BIG, now);
+      reserveUpload(s, "u1", 500, BIG, now);
+      releaseUpload(s, 500);
       removeBytes(s.sql, 300);
-      // An avatar replacing 200 bytes with 50.
-      reserveUpload(s, "u1", 50, 200, BIG, now);
       return readUsage(s.sql, now);
     });
-    expect(u).toMatchObject({ storedBytes: 550, classAMonth: 3, uploadsDay: 3 });
+    expect(u).toMatchObject({ storedBytes: 700, classAMonth: 2, uploadsDay: 2 });
+  });
+
+  it("an avatar replacement frees the recorded avatar's size, once: a second one waits for the first", async () => {
+    const steps = await inQuota((_i, state) => {
+      const s = state.storage;
+      const now = Date.now();
+      const stored = () => readUsage(s.sql, now).storedBytes;
+      const out: unknown[] = [];
+      out.push(reserveUpload(s, "u1", 200, BIG, now, true).ok, stored(), readAvatar(s.sql, "u1", now));
+      // While the first is in flight, a second avatar upload is refused, and so frees nothing.
+      out.push(reserveUpload(s, "u1", 50, BIG, now, true), stored());
+      avatarStored(s.sql, "u1");
+      // Replacing 200 bytes with 50.
+      out.push(reserveUpload(s, "u1", 50, BIG, now, true).ok, stored());
+      // That upload fails: its key was deleted, so no avatar is left and nothing more is freed later.
+      releaseUpload(s, 50, "u1");
+      out.push(stored(), readAvatar(s.sql, "u1", now));
+      // A lock whose outcome never came lapses.
+      reserveUpload(s, "u1", 70, BIG, now, true);
+      out.push(reserveUpload(s, "u1", 80, BIG, now + AVATAR_LOCK_MS + 1, true).ok, readUsage(s.sql, now + AVATAR_LOCK_MS + 1).storedBytes);
+      return out;
+    });
+    expect(steps).toEqual([
+      true,
+      200,
+      { bytes: 200, locked: true },
+      { ok: false, limit: "avatar_busy", rowsWritten: 0 },
+      200,
+      true,
+      50,
+      0,
+      { bytes: 0, locked: false },
+      true,
+      80,
+    ]);
   });
 
   it("rows written stay in budget (the quota object's rows per upload, release, removal and flush)", async () => {
     const rows = await inQuota((_i, state) => {
       const s = state.storage;
       const now = Date.now();
-      const first = reserveUpload(s, "u1", 10, 0, BIG, now).rowsWritten;
-      const again = reserveUpload(s, "u1", 10, 0, BIG, now).rowsWritten;
-      const otherUser = reserveUpload(s, "u2", 10, 0, BIG, now).rowsWritten;
-      const nextHour = reserveUpload(s, "u1", 10, 0, BIG, now + 3_600_000).rowsWritten;
-      const refused = reserveUpload(s, "u1", 10, 0, { ...BIG, storageCapBytes: 0 }, now).rowsWritten;
+      const first = reserveUpload(s, "u1", 10, BIG, now).rowsWritten;
+      const again = reserveUpload(s, "u1", 10, BIG, now).rowsWritten;
+      const otherUser = reserveUpload(s, "u2", 10, BIG, now).rowsWritten;
+      const nextHour = reserveUpload(s, "u1", 10, BIG, now + 3_600_000).rowsWritten;
+      const refused = reserveUpload(s, "u1", 10, { ...BIG, storageCapBytes: 0 }, now).rowsWritten;
       return {
         uploads: [first, again, otherUser, nextHour, refused],
-        release: releaseUpload(s.sql, 10),
+        avatar: reserveUpload(s, "u3", 10, BIG, now, true).rowsWritten,
+        avatarStored: avatarStored(s.sql, "u3"),
+        release: releaseUpload(s, 10),
+        avatarRelease: releaseUpload(s, 10, "u3"),
         removal: removeBytes(s.sql, 10),
         flush: flushReads(s.sql, readUsage(s.sql, now).month, 3),
       };
     });
-    expect(rows).toEqual({ uploads: [2, 2, 2, 2, 0], release: 1, removal: 1, flush: 1 });
+    expect(rows).toEqual({ uploads: [2, 2, 2, 2, 0], avatar: 2, avatarStored: 1, release: 1, avatarRelease: 2, removal: 1, flush: 1 });
   });
 });
 
@@ -158,34 +197,60 @@ describe("download counts", () => {
 });
 
 describe("one alarm for the flush and the sweep", () => {
-  it("the alarm is armed at the earliest pending time: the flush, the sweep, or both", async () => {
-    // Fresh: only the daily sweep is pending.
-    const alarm = () => inQuota((_i, state) => state.storage.getAlarm());
+  const alarm = () => inQuota((_i, state) => state.storage.getAlarm());
+  /** Counts the object's `setAlarm` calls from now on (a `setAlarm` may be billed as a row written). */
+  const countSetAlarm = () =>
+    inQuota((_i, state) => {
+      const calls: number[] = [];
+      const original = state.storage.setAlarm.bind(state.storage);
+      state.storage.setAlarm = (time, options) => {
+        calls.push(Number(time));
+        return original(time, options);
+      };
+      return calls;
+    });
+
+  it("the alarm is set only while something is pending, and a count never sets it twice", async () => {
+    // Fresh: nothing pending (the daily sweep is not due yet), so no alarm.
+    expect(await alarm()).toBeNull();
     const sweepDue = await inQuota((_i, state) => readSweep(state.storage.sql).due_at);
     expect(sweepDue).toBeGreaterThan(Date.now());
-    expect(sweepDue).toBe(nextSweepAt(sweepDue - 1));
 
-    // A download count arms the flush, which is due before the sweep (unless the sweep is within 5 minutes).
+    const calls = await countSetAlarm();
     const before = Date.now();
-    await quota().countRead(100);
-    const flushAlarm = await alarm();
-    expect(flushAlarm).toBe(Math.min(sweepDue, flushAlarm!));
-    if (sweepDue - before > FLUSH_DELAY_MS + 1000) {
-      expect(flushAlarm).toBeGreaterThanOrEqual(before + FLUSH_DELAY_MS);
-      expect(flushAlarm).toBeLessThan(before + FLUSH_DELAY_MS + 1000);
-    }
+    for (let i = 0; i < 5; i++) await quota().countRead(100);
+    // One setAlarm for the flush, however many counts.
+    expect(calls).toHaveLength(1);
+    const flushAlarm = (await alarm())!;
+    expect(flushAlarm).toBeGreaterThanOrEqual(before + FLUSH_DELAY_MS);
+    expect(flushAlarm).toBeLessThan(before + FLUSH_DELAY_MS + 1000);
 
-    // The alarm flushes; with nothing left to flush it is re-armed for the sweep alone.
+    // The alarm flushes; nothing is left pending, so it sets no alarm again.
     await runDurableObjectAlarm(quota());
-    expect((await usage()).classBMonth).toBe(1);
-    expect(await alarm()).toBe(sweepDue);
+    expect((await usage()).classBMonth).toBe(5);
+    expect(await alarm()).toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a call that finds the daily sweep due runs it, and its list counts as a Class A operation", async () => {
+    await env.FILES!.put("w1/att/a", new Uint8Array(400));
+    await inQuota((_i, state) => void state.storage.sql.exec("UPDATE sweep SET due_at = ? WHERE id = 1", Date.now() - 1000));
+    await quota().reserve("u1", 100, BIG);
+    // Miniflare may already have fired the alarm the call set at once.
+    await runDurableObjectAlarm(quota());
+    const sweep = await inQuota((_i, state) => readSweep(state.storage.sql));
+    expect(sweep).toMatchObject({ running: 0, pages: 0 });
+    expect(sweep.due_at).toBe(nextSweepAt(Date.now()));
+    // The upload, then the sweep's one list page.
+    expect((await usage()).classAMonth).toBe(2);
+    expect(await alarm()).toBeNull();
   });
 
   it("one alarm run both flushes the download counts and runs a sweep page", async () => {
     await env.FILES!.put("w1/att/a", new Uint8Array(400));
     await env.FILES!.put("avatars/u1", new Uint8Array(100));
     // Stored bytes drifted: a reservation whose answer was lost was never released.
-    await inQuota((_i, state) => reserveUpload(state.storage, "u1", 9999, 0, BIG, Date.now() - 86_400_000 * 40));
+    await inQuota((_i, state) => reserveUpload(state.storage, "u1", 9999, BIG, Date.now() - 86_400_000 * 40));
     await quota().countRead(100);
     await quota().countRead(100);
     // The sweep is due now (the alarm may already be running it: Miniflare fires due alarms itself).
@@ -194,28 +259,57 @@ describe("one alarm for the flush and the sweep", () => {
 
     const u = await usage();
     expect(u.classBMonth).toBe(2);
-    // One page held the whole bucket: reconciled to what R2 holds, and the next sweep is tomorrow's.
+    // One page held the whole bucket: reconciled to what R2 holds, its list counted.
     expect(u.storedBytes).toBe(500);
+    expect(u.classAMonth).toBe(1);
     const sweep = await inQuota((_i, state) => readSweep(state.storage.sql));
     expect(sweep).toMatchObject({ running: 0, cursor: null });
     expect(sweep.due_at).toBe(nextSweepAt(Date.now()));
-    // Nothing left to flush: the alarm waits for that sweep alone.
-    expect(await inQuota((_i, state) => state.storage.getAlarm())).toBe(sweep.due_at);
+    // Nothing left pending: no alarm until the next sweep is due and noticed.
+    expect(await alarm()).toBeNull();
   });
 
-  it("the sweep pages through the bucket, one sweep row per page, and counts reservations made meanwhile", async () => {
+  it("the sweep pages through the bucket, one sweep row per page, counting its lists and reservations made meanwhile", async () => {
     for (let i = 0; i < 5; i++) await env.FILES!.put(`w1/att/${i}`, new Uint8Array(100 * (i + 1)));
     const page = () =>
       inQuota(async (_i, state) => {
         const r = await sweepPage(state.storage, env.FILES!, Date.now(), 2);
         return { ...r, sweep: readSweep(state.storage.sql) };
       });
-    expect(await page()).toMatchObject({ done: false, rowsWritten: 1, sweep: { running: 1, listed_bytes: 300 } });
+    expect(await page()).toMatchObject({ done: false, rowsWritten: 1, sweep: { running: 1, listed_bytes: 300, pages: 1 } });
     // An upload reserved while the sweep runs, its object not listed yet.
     await quota().reserve("u1", 77, BIG);
-    expect(await page()).toMatchObject({ done: false, rowsWritten: 1, sweep: { running: 1, listed_bytes: 1000 } });
-    // The last page: the reconcile (usage) and the end of the sweep.
-    expect(await page()).toMatchObject({ done: true, rowsWritten: 2, sweep: { running: 0, listed_bytes: 0 } });
-    expect((await usage()).storedBytes).toBe(1500 + 77);
+    expect(await page()).toMatchObject({ done: false, rowsWritten: 1, sweep: { running: 1, listed_bytes: 1000, pages: 2 } });
+    // The last page: the reconcile (usage, with the 3 lists) and the end of the sweep.
+    expect(await page()).toMatchObject({ done: true, rowsWritten: 2, sweep: { running: 0, listed_bytes: 0, pages: 0 } });
+    const u = await usage();
+    expect(u.storedBytes).toBe(1500 + 77);
+    // The upload and the 3 list pages.
+    expect(u.classAMonth).toBe(1 + 3);
+  });
+});
+
+describe("month rollover of in-memory reads", () => {
+  type Pending = { pendingReads: number; pendingMonth: string; flushDueAt: number | null };
+  const setPending = (p: Pending) => inQuota((instance) => void Object.assign(instance as unknown as Pending, p));
+  const rawMonth = () => inQuota((_i, state) => state.storage.sql.exec<{ month: string; class_b_month: number }>("SELECT month, class_b_month FROM usage").one());
+
+  it("reads counted in a month that has ended are flushed to it before this month's count starts", async () => {
+    await setPending({ pendingReads: 3, pendingMonth: "2000-01", flushDueAt: Date.now() + FLUSH_DELAY_MS });
+    expect(await quota().countRead(100)).toEqual({ ok: true });
+    // The old month's 3 went to it; this month starts at 0 plus the new count in memory.
+    expect(await rawMonth()).toEqual({ month: "2000-01", class_b_month: 3 });
+    expect((await usage()).classBMonth).toBe(0);
+    await runDurableObjectAlarm(quota());
+    expect((await usage()).classBMonth).toBe(1);
+  });
+
+  it("reads of a month already superseded in storage are dropped", async () => {
+    await quota().countRead(100);
+    await runDurableObjectAlarm(quota());
+    await setPending({ pendingReads: 4, pendingMonth: "2000-01", flushDueAt: Date.now() + FLUSH_DELAY_MS });
+    await quota().countRead(100);
+    await runDurableObjectAlarm(quota());
+    expect((await usage()).classBMonth).toBe(2);
   });
 });

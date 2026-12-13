@@ -53,7 +53,7 @@ function isLengthError(e: unknown): boolean {
 
 /**
  * Stores `head` and then `rest` under `key` as exactly `length` bytes. The rest is piped natively (no
- * per-chunk JavaScript), which keeps a 10 MB upload's CPU time low. Throws `BodyLengthError` when the
+ * per-chunk JavaScript), which keeps a 10 MiB upload's CPU time low. Throws `BodyLengthError` when the
  * body does not match `length`, or the put's own error when R2 fails; either way the caller deletes the
  * key (R2 may have stored the object before the Worker saw the error).
  */

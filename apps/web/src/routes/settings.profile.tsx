@@ -1,8 +1,8 @@
 // `/w/:slug/settings/profile` (Task 2.3): the signed-in user's picture. Any member can open it. An upload
 // goes through the Worker (`uploadAvatar`); `fetch` reports no progress, so the control itself shows an
 // indeterminate state while it runs, never a navigation spinner. A workspace keeps the copy of the picture
-// made when the user joined it, so a new picture shows in workspaces joined from now on, and the page says
-// so. Without file storage on the deployment (`features.attachments` false) there is no upload control.
+// made when the user joined it: one joined after a first upload shows the current upload (its URL always
+// serves the latest), one joined before keeps the provider's picture, and the page says so. Without file storage on the deployment (`features.attachments` false) there is no upload control.
 import { observer } from "mobx-react-lite";
 import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
@@ -102,7 +102,7 @@ function PictureSection({ name, email, image, providerImage }: { name: string; e
             />
           </div>
           <p id={hint} className="text-sm text-ink-2">
-            PNG, JPEG, GIF or WebP, up to 10 MB. Workspaces you already belong to keep the picture you had when you joined them.
+            PNG, JPEG, GIF or WebP, up to 10 MB. Workspaces you joined before your first upload keep showing your Google or GitHub picture.
           </p>
           {error !== null && (
             <p role="alert" className="text-sm text-destructive">

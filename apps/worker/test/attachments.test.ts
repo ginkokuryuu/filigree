@@ -4,7 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { Attachment, Role } from "@filigree/domain";
 import { PROTOCOL_VERSION, ROWS_WRITTEN_BUDGET, workspaceObjectName, type Actor, type Op, type Transaction } from "@filigree/sync";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
 import { attachmentKey, attachmentLimits, MAX_FILE_BYTES } from "../src/config/attachments";
 import type { Env } from "../src/env";
@@ -12,6 +12,7 @@ import { readUsage } from "../src/quota/object";
 import { quotaStub } from "../src/quota/stub";
 import { applyTransaction } from "../src/workspace/apply";
 import { workspaceStub } from "../src/workspace/cross-project";
+import { Hub } from "../src/workspace/hub";
 import {
   addIssues,
   addMember,
@@ -96,6 +97,10 @@ const attachmentRows = (ws: Ws) =>
 const png = (size = 100) => sampleFile(SIGNATURES.png, size);
 
 beforeEach(resetQuota);
+// The `console.error` spies of the failure tests must not silence later tests.
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("upload and download", () => {
   it("upload then download round-trips the bytes", async () => {
@@ -297,6 +302,15 @@ describe("each guard refuses", () => {
     expect(await storedKeys(ws)).toHaveLength(1);
   });
 
+  it("parallel uploads stop exactly at a cap", async () => {
+    const ws = await setup();
+    const lowered = { USER_UPLOADS_PER_HOUR: "3" };
+    const answers = await Promise.all(Array.from({ length: 6 }, () => upload(ws, ws.ownerCookie, png(), { env: lowered })));
+    expect(answers.map((r) => r.status).sort()).toEqual([201, 201, 201, 429, 429, 429]);
+    expect(await storedKeys(ws)).toHaveLength(3);
+    expect((await usage()).storedBytes).toBe(300);
+  });
+
   it("MONTHLY_DOWNLOADS → 503 monthly_downloads (a ranged read counts as one)", async () => {
     const ws = await setup();
     const row = await uploaded(ws, ws.ownerCookie, png(1000));
@@ -484,6 +498,18 @@ describe("the ops", () => {
     const [off, on] = await runInDurableObject(ws.stub, (_i, state) => [
       applyTransaction(state.storage, as(ws.owner), t, Date.now(), undefined, { attachments: false }),
       applyTransaction(state.storage, as(ws.owner), { ...t, id: crypto.randomUUID() }, Date.now(), undefined, { attachments: true }),
+    ]);
+    expect(off).toMatchObject({ ok: false, code: "invalid" });
+    expect(on).toMatchObject({ ok: true });
+  });
+
+  it("without the FILES binding the hub's commit refuses attachment.add (the wiring, not only apply's option)", async () => {
+    const ws = await setup();
+    const add = () =>
+      tx(ws.projectId, { kind: "attachment.add", attachmentId: crypto.randomUUID(), issueId: ws.issueId, name: "x.png", contentType: "image/png", size: 10 });
+    const [off, on] = await runInDurableObject(ws.stub, (_i, state) => [
+      new Hub(state, {}).commit(as(ws.owner), add()),
+      new Hub(state, { FILES: env.FILES! }).commit(as(ws.owner), add()),
     ]);
     expect(off).toMatchObject({ ok: false, code: "invalid" });
     expect(on).toMatchObject({ ok: true });

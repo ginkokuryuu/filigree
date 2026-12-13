@@ -316,7 +316,9 @@ export async function resetQuota(): Promise<void> {
     const sql = state.storage.sql;
     sql.exec("UPDATE usage SET stored_bytes = 0, reserved_total = 0, month = '', class_a_month = 0, class_b_month = 0, day = '', uploads_day = 0");
     sql.exec("DELETE FROM user_uploads");
-    sql.exec("UPDATE sweep SET running = 0, cursor = NULL, listed_bytes = 0, reserved_at_start = 0");
+    // The next daily sweep a day away, so no test runs one unless it asks.
+    sql.exec("UPDATE sweep SET due_at = ?, running = 0, cursor = NULL, listed_bytes = 0, reserved_at_start = 0, pages = 0", Date.now() + 86_400_000);
+    return state.storage.deleteAlarm();
   });
   await evictDurableObject(stub);
 }

@@ -56,6 +56,8 @@ function messageFor(status: number, body: { error?: unknown; limit?: unknown; ma
       return "You can't add files here.";
     case 404:
       return "That issue isn't there any more.";
+    case 409:
+      return "Your previous picture is still uploading. Try again in a moment.";
     default:
       return "The upload failed. Try again in a moment.";
   }

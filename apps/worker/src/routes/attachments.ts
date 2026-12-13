@@ -38,8 +38,12 @@ export const requireFiles: MiddlewareHandler<FileRoute> = async (c, next) => {
   await next();
 };
 
-/** The answer to a refused reservation or read: 507 for stored bytes, 503 for downloads, else 429. */
+/**
+ * The answer to a refused reservation or read: 507 for stored bytes, 503 for downloads, else 429; 409
+ * `avatar_upload_in_progress` when another avatar upload by the same user is in flight.
+ */
 export function limitResponse(c: FileContext, verdict: Extract<QuotaVerdict, { ok: false }>): Response {
+  if (verdict.limit === "avatar_busy") return c.json({ error: "avatar_upload_in_progress" }, 409);
   const status = verdict.limit === "storage" ? 507 : verdict.limit === "monthly_downloads" ? 503 : 429;
   return c.json({ error: "attachments_limit", limit: verdict.limit }, status);
 }
@@ -89,11 +93,14 @@ export async function storeFile(c: FileContext, key: string, file: IncomingFile,
   }
 }
 
-/** Returns a reservation's bytes, logging a failure (the daily reconcile corrects the count). */
-export function releaser(env: Env, bytes: number): () => Promise<void> {
+/**
+ * Returns a reservation's bytes, logging a failure (the daily reconcile corrects the count). `avatarOf`:
+ * a failed avatar upload's user, whose avatar the quota object then records as gone and unlocks.
+ */
+export function releaser(env: Env, bytes: number, avatarOf?: string): () => Promise<void> {
   return () =>
     quotaStub(env)
-      .release(bytes)
+      .release(bytes, avatarOf)
       .catch((e: unknown) => console.error("filigree: releasing an upload reservation failed", bytes, e));
 }
 

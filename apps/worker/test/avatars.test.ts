@@ -2,7 +2,7 @@
 // served only to users who share a workspace, every read counted.
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
 import type { Env } from "../src/env";
 import { readUsage } from "../src/quota/object";
@@ -40,6 +40,9 @@ const me = async (cookie: string, over: EnvOverrides = {}) => (await (await get(
 const usage = () => runInDurableObject(quotaStub(env), (_i, state) => readUsage(state.storage.sql, Date.now()));
 
 beforeEach(resetQuota);
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("avatars", () => {
   it("an avatar is served only to users who share a workspace", async () => {
@@ -69,7 +72,7 @@ describe("avatars", () => {
     expect((await app.fetch(new Request(`${ORIGIN}${url}`), env)).status).toBe(401);
   });
 
-  it("a new avatar changes the URL", async () => {
+  it("a new avatar changes the URL; an older URL serves the current avatar", async () => {
     const owner = uid("owner");
     await createWorkspace(owner);
     const cookie = (await signIn(owner)).cookie;
@@ -77,14 +80,61 @@ describe("avatars", () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     const second = await uploadAvatar(cookie, sampleFile(SIGNATURES.jpeg, 500));
     expect(second).not.toBe(first);
-    // The old URL is gone (its cached copy stays valid: it never changes); the new one serves the new bytes.
-    expect((await get(first, cookie)).status).toBe(404);
     const res = await get(second, cookie);
     expect(res.headers.get("content-type")).toBe("image/jpeg");
+    // A workspace's copy of the older URL (`members.image`) still shows a picture: the current one.
+    const old = await get(first, cookie);
+    expect(old.status).toBe(200);
+    expect(old.headers.get("content-type")).toBe("image/jpeg");
     expect((await me(cookie)).user.image).toBe(second);
     // Stored bytes moved by the new size minus the old: one object, 500 bytes.
     expect((await usage()).storedBytes).toBe(500);
     expect((await env.FILES!.head(`avatars/${owner}`))?.size).toBe(500);
+  });
+
+  it("concurrent avatar uploads leave stored bytes equal to the size of the one remaining object", async () => {
+    const owner = uid("owner");
+    await createWorkspace(owner);
+    const cookie = (await signIn(owner)).cookie;
+    await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 9000));
+    // Five at once, each a different size: one runs, the others are told one is in flight.
+    const sizes = [100, 200, 300, 400, 500];
+    const answers = await Promise.all(sizes.map((size) => putAvatar(cookie, sampleFile(SIGNATURES.png, size))));
+    const statuses = answers.map((r) => r.status).sort();
+    expect(statuses.filter((s) => s === 200).length).toBeGreaterThanOrEqual(1);
+    expect(statuses).toContain(409);
+    expect(statuses.every((s) => s === 200 || s === 409)).toBe(true);
+    for (const r of answers.filter((a) => a.status === 409)) expect(await r.json()).toEqual({ error: "avatar_upload_in_progress" });
+    const kept = (await env.FILES!.head(`avatars/${owner}`))!.size;
+    expect(sizes).toContain(kept);
+    expect((await usage()).storedBytes).toBe(kept);
+    // Then sequential replacements stay exact.
+    await uploadAvatar(cookie, sampleFile(SIGNATURES.gif, 777));
+    expect((await usage()).storedBytes).toBe(777);
+  });
+
+  it("a failed avatar put leaves no avatar and no bytes counted, and unlocks", async () => {
+    const owner = uid("owner");
+    await createWorkspace(owner);
+    const cookie = (await signIn(owner)).cookie;
+    await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 600));
+    const real = env.FILES!;
+    const failing = {
+      put: async (key: string, value: ReadableStream) => {
+        await real.put(key, value);
+        throw new Error("R2 is down");
+      },
+      delete: (key: string) => real.delete(key),
+    } as unknown as R2Bucket;
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await putAvatar(cookie, sampleFile(SIGNATURES.png, 300), { FILES: failing })).status).toBe(502);
+    expect(spy).toHaveBeenCalled();
+    expect(await env.FILES!.head(`avatars/${owner}`)).toBeNull();
+    expect((await usage()).storedBytes).toBe(0);
+    expect((await me(cookie)).user.image).toBeNull();
+    // Not locked: the next upload goes through and counts from zero.
+    await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 250));
+    expect((await usage()).storedBytes).toBe(250);
   });
 
   it("avatar reads are counted, and at the cap answer 503", async () => {

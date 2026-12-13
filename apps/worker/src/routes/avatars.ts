@@ -2,12 +2,15 @@
 //
 // PUT /api/me/avatar: the raw image with `Content-Length`; images only (PNG, JPEG, GIF, WebP), the same
 // caps, one object per user at `avatars/<userId>`, overwritten. Sets `user.avatar_version` (the upload
-// time, the `v` of its URL) and `user.avatar_size` in D1; stored bytes move by the new size minus the old.
+// time, the `v` of its URL) and `user.avatar_size` in D1. Stored bytes move by the new size minus the size
+// of the object it replaces, which the quota object holds, and one avatar upload per user runs at a time
+// (another gets 409). Requests: 1 Worker, 2 object (`reserve`, `avatarStored`; `release` on a failure).
 //
 // GET /api/avatars/:userId?v=<avatar_version>: to signed-in users who share a workspace with that user
-// (one D1 read; anyone else, and any other `v`, gets 404), one Class B operation counted (503 at the cap,
-// and the client falls back to the provider image), then the bytes with the download headers: inline and
-// immutable, since a new avatar has a new `v`. Requests: 1 Worker, 1 D1 read, 1 object (`countRead`).
+// (one D1 read; anyone else gets 404), one Class B operation counted (503 at the cap, and the client falls
+// back to the provider image), then the current bytes with the download headers: inline and immutable,
+// since a new avatar has a new `v`. Any `v` serves the current avatar, so a workspace's copy of an older
+// URL still shows one. Requests: 1 Worker, 1 D1 read, 1 object (`countRead`).
 //
 // The provider's picture (`user.image`) is never overwritten. `members.image` stays a copy made at join
 // time (`profileImage`), so a new avatar does not reach workspaces the user already belongs to.
@@ -40,16 +43,16 @@ export function profileImage(env: { FILES?: R2Bucket }, user: SessionUser, avata
 
 avatarRoutes.put("/me/avatar", requireFiles, requireSession, async (c) => {
   const user = c.get("user");
-  const previous = c.get("avatar");
   const limits = attachmentLimits(c.env);
   const received = await receiveFile(c, limits, AVATAR_TYPES);
   if (!received.ok) return received.response;
   const file = received.file;
 
-  // The new size minus the old: the old object is overwritten.
+  // The quota object frees the size of the avatar it recorded (the object this put replaces) and locks the
+  // user's avatar until `avatarStored` or the release, so concurrent uploads never free it twice (409).
   let verdict: QuotaVerdict;
   try {
-    verdict = await quotaStub(c.env).reserve(user.id, file.length, limits, previous?.size ?? 0);
+    verdict = await quotaStub(c.env).reserve(user.id, file.length, limits, true);
   } catch (e) {
     console.error("filigree: reserving an avatar upload failed", e);
     await file.rest?.cancel().catch(() => {});
@@ -60,19 +63,18 @@ avatarRoutes.put("/me/avatar", requireFiles, requireSession, async (c) => {
     return limitResponse(c, verdict);
   }
 
-  // On a failed put the key is deleted, old avatar included, so the D1 row is cleared to match: the
-  // release returns the new bytes and the old ones stay freed.
+  // On a failure the key is deleted, old avatar included: the release returns the new bytes and records
+  // the avatar as gone (the old bytes stay freed), and the D1 row is cleared to match.
   const key = avatarKey(user.id);
-  const release = releaser(c.env, file.length);
-  const clearRow = () =>
-    c.env.DB.prepare("UPDATE user SET avatar_version = NULL, avatar_size = NULL WHERE id = ?")
+  const release = releaser(c.env, file.length, user.id);
+  const undo = async () => {
+    await release();
+    await c.env.DB.prepare("UPDATE user SET avatar_version = NULL, avatar_size = NULL WHERE id = ?")
       .bind(user.id)
       .run()
       .catch((e: unknown) => console.error("filigree: clearing a failed avatar failed", user.id, e));
-  const failed = await storeFile(c, key, file, async () => {
-    await release();
-    await clearRow();
-  });
+  };
+  const failed = await storeFile(c, key, file, undo);
   if (failed !== null) return failed;
 
   const version = Date.now();
@@ -81,27 +83,31 @@ avatarRoutes.put("/me/avatar", requireFiles, requireSession, async (c) => {
   } catch (e) {
     console.error("filigree: recording an avatar failed", user.id, e);
     await c.env.FILES!.delete(key).catch((err: unknown) => console.error("filigree: deleting an unrecorded avatar failed", key, err));
-    await release();
+    await undo();
     return c.json({ error: "internal", message: "internal error" }, 500);
   }
+  // Unlocks the user's avatar. If this call is lost, the lock lapses after `AVATAR_LOCK_MS`.
+  await quotaStub(c.env)
+    .avatarStored(user.id)
+    .catch((e: unknown) => console.error("filigree: unlocking an avatar upload failed", user.id, e));
   return c.json({ image: avatarUrl(user.id, version) });
 });
 
 avatarRoutes.get("/avatars/:userId", requireFiles, requireSession, async (c) => {
   const viewer = c.get("user").id;
   const userId = c.req.param("userId");
-  // One D1 read: the avatar's version, and whether the two share a workspace.
+  // One D1 read: whether there is an avatar, and whether the two share a workspace. Any `v` serves the
+  // current avatar: a workspace's copy of an older URL (`members.image`) still shows a picture, and a
+  // browser that cached the older one keeps it until the copy is refreshed.
   const row = await c.env.DB.prepare(
-    `SELECT avatar_version AS version, avatar_size AS size,
+    `SELECT avatar_version AS version,
        (id = ? OR EXISTS (SELECT 1 FROM workspace_memberships a JOIN workspace_memberships b ON b.workspace_id = a.workspace_id
                           WHERE a.user_id = ? AND b.user_id = user.id)) AS shared
      FROM user WHERE id = ?`,
   )
     .bind(viewer, viewer, userId)
-    .first<{ version: number | null; size: number | null; shared: number }>();
-  if (row === null || row.shared !== 1 || row.version === null || c.req.query("v") !== String(row.version)) {
-    return c.json({ error: "not_found" }, 404);
-  }
+    .first<{ version: number | null; shared: number }>();
+  if (row === null || row.shared !== 1 || row.version === null) return c.json({ error: "not_found" }, 404);
   const verdict = await quotaStub(c.env).countRead(attachmentLimits(c.env).monthlyDownloads);
   if (!verdict.ok) return limitResponse(c, verdict);
   const object = await c.env.FILES!.get(avatarKey(userId));

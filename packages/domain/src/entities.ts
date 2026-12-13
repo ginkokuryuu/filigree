@@ -186,7 +186,7 @@ export interface Attachment {
   removedAt: number | null;
 }
 
-/** The largest attachment or avatar, in bytes: 10 MB (decision 0006). */
+/** The largest attachment or avatar, in bytes: 10 MiB, 10,485,760 (decision 0006). */
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 /**
  * The types an attachment may be, as sniffed from its first bytes (never the declared type). Never SVG,

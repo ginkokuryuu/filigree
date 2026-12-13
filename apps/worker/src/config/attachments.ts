@@ -3,7 +3,7 @@
 // quota object (quota/object.ts) counts them exactly. Each sits below the R2 free tier.
 import { ATTACHMENT_MAX_BYTES } from "@filigree/domain";
 
-/** The largest file, upload or avatar: 10 MB (10 MiB). */
+/** The largest file, upload or avatar: 10 MiB (10,485,760 bytes). */
 export const MAX_FILE_BYTES = ATTACHMENT_MAX_BYTES;
 /** Bytes stored per deployment: 8 GB (8 GiB). The free tier is 10 GB-month, the average of each day's peak. */
 export const STORAGE_CAP_BYTES = 8 * 1024 ** 3;

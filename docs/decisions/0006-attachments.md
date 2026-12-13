@@ -21,9 +21,9 @@ How do attachments and uploaded avatars use R2 on a deployment that must never r
 - **Upload** (`POST /api/w/:id/issues/:issueId/attachments`, the raw file as the body). In order: the session and D1 membership; the issue's visibility and the caller's role (404 for an issue they cannot see, 403 for a viewer); `X-Filename` (1-255 characters, no control characters or path separators, else 400) and `Content-Length` (missing 411, over the cap 413) before any body read; the first bytes sniffed against the allowlist (415); a reservation in the quota object (429 with the limit's name, 507 for stored bytes). Then the sniffed head and the rest of the body are piped into a `FixedLengthStream(Content-Length)` and put under `<workspaceId>/att/<uuid>`: a body longer or shorter than declared errors the stream and aborts the put (400). Then `attachment.add` goes through the object's `submit` as the caller; the client can never send it on the socket.
 - **Failures.** A failed put deletes the key (R2 may have stored it before the Worker saw the error) and releases the reservation. A refused add deletes the object and releases. A lost answer from `submit` looks the attachment up first and cleans up only if it was not recorded. A failed or lost `reserve` releases nothing (fail closed; the daily reconcile corrects the bytes).
 - **Download** (`GET /api/w/:id/files/:attachmentId`). The session, D1 membership, the attachment's visibility (removed or invisible: 404), one Class B operation counted (503 `monthly_downloads` at the cap), then the bytes with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Content-Disposition` inline for images and as an attachment otherwise (`filename*=UTF-8''…`), and `Cache-Control: private, max-age=31536000, immutable`. A single `Range` is honoured (206), each ranged read counted as one operation.
-- **Avatars.** `PUT /api/me/avatar` takes the same path, images only, at `avatars/<userId>` (overwritten); D1 `user.avatar_version` (the upload time, the URL's `v`) and `user.avatar_size`; stored bytes move by the new size minus the old. `GET /api/avatars/:userId?v=` serves it to signed-in users who share a workspace with that user (one D1 read; anyone else and any other `v` get 404), each read counted. The provider's picture is never overwritten: `GET /api/me` reports the avatar as `image` while R2 is on and the provider's as `providerImage`, which the client falls back to when the avatar cannot be read. `members.image` stays a copy made at join time, so a new avatar reaches only workspaces joined afterwards; the Profile page says so.
+- **Avatars.** `PUT /api/me/avatar` takes the same path, images only, at `avatars/<userId>` (overwritten); D1 `user.avatar_version` (the upload time, the URL's `v`) and `user.avatar_size`; the quota object owns each user's current avatar size and locks a user's avatar while one upload of it is in flight (another gets 409 `avatar_upload_in_progress`; a lock whose outcome never arrives lapses after 15 minutes), so a replacement frees exactly the size of the object R2 replaces, never twice (review fix round 1). `GET /api/avatars/:userId?v=` serves the current avatar to signed-in users who share a workspace with that user (one D1 read; anyone else gets 404), each read counted; any `v` serves the current bytes, so a workspace's copy of an older URL still shows a picture. The provider's picture is never overwritten: `GET /api/me` reports the avatar as `image` while R2 is on and the provider's as `providerImage`, which the client falls back to when the avatar cannot be read. `members.image` stays a copy made at join time: a workspace joined after a first upload shows the current avatar through it, one joined before keeps the provider's picture; the Profile page says so.
 - **Remove.** `attachment.remove` is soft: the row gets `removed_at`, the logged update hides it on every client and the snapshot leaves it out. After the commit, on the socket and `submit` paths alike, the committing object deletes the R2 object and then subtracts its bytes in the quota object, both best effort; the bytes are subtracted only after a successful delete, so a failure over-counts. A failed delete is left to Task 4.2's cleanup.
-- **The quota object.** One `QuotaObject` per deployment, named `quota`, holding exact counters: `usage` (stored bytes, this UTC month's Class A and Class B operations, today's uploads) and `user_uploads` (per user, this hour, reset in place). Upload reservations are written at once, so the upload caps are exact; a release returns the bytes only, never the count. Download counts are kept in memory and flushed by the object's one alarm, which also runs the daily reconcile: it pages through `FILES.list`, one page per alarm, and sets stored bytes to what R2 holds plus the bytes reserved while the sweep ran. The alarm is armed at the earliest pending time: the flush (5 minutes after the first unflushed count) while there are unflushed counts, the sweep at once while one runs, else its daily time (03:30 UTC).
+- **The quota object.** One `QuotaObject` per deployment, named `quota`, holding exact counters: `usage` (stored bytes, this UTC month's Class A operations (uploads and the sweep's lists) and Class B operations, today's uploads) and `user_uploads` (per user, this hour, reset in place; plus the user's avatar size and upload lock). Upload reservations are written at once, so the upload caps are exact; a release returns the bytes only, never the count. Download counts are kept in memory and flushed by the object's one alarm, which also runs the daily reconcile: it pages through `FILES.list`, one page per alarm, sets stored bytes to what R2 holds plus the bytes reserved while the sweep ran, and adds its list calls (Class A operations) to `class_a_month`. The alarm is set only while something is pending: the flush (5 minutes after the first unflushed count) while there are unflushed counts, the sweep at once while one runs or once its daily time (03:30 UTC) has come. A due sweep is noticed by the next `reserve`, `removed` or alarm, or started by `startSweep()` (Task 4.2's daily cron), so an idle deployment keeps no standing alarm. The object keeps the alarm it set in memory, so a count never sets it again while it is already early enough.
 
 ## Numbers
 
@@ -31,7 +31,7 @@ How do attachments and uploaded avatars use R2 on a deployment that must never r
 
 | Limit | Value | Why |
 |---|---|---|
-| `MAX_FILE_BYTES` | 10 MB (10 MiB) | One file; keeps a streamed upload short. |
+| `MAX_FILE_BYTES` | 10 MiB (10,485,760 bytes; UI copy says 10 MB, controller ruling) | One file; keeps a streamed upload short. |
 | `STORAGE_CAP_BYTES` | 8 GB (8 GiB) | Free tier: 10 GB-month, the average of each day's peak. 8 GiB is under 10 GB in either unit, with room for the reconcile's lag. |
 | `MONTHLY_UPLOADS` | 500,000 | Half of the free 1M Class A operations a month. |
 | `MONTHLY_DOWNLOADS` | 5,000,000 | Half of the free 10M Class B operations a month. |
@@ -49,11 +49,15 @@ A deployer may lower any limit with a var of the same name, never raise it: each
 | Upload (`attachment.add` + reserve) | 4 | 2 |
 | Removal (`attachment.remove` + `removed`) | 3 | 1 |
 | Removing an already removed attachment | 1 | 0 |
-| Failed upload (release) | 0 | 1 |
+| Avatar upload (reserve + `avatarStored`) | 0 | 3 |
+| Failed upload (release) | 0 | 1 (2 for an avatar: its size and lock) |
 | Download flush (at most every 5 minutes) | 0 | 1 (at most 288 a day) |
-| Daily reconcile | 0 | 1 per `FILES.list` page, plus 1 |
+| Daily reconcile | 0 | 1 per `FILES.list` page, plus 1 (its lists counted in the same `usage` write) |
+| `setAlarm`, if billed (see below) | 0 | 1 per flush cycle, 1 per sweep start and page, 1 per flush alarm set again after a sweep alarm |
 
 One upload writes 6 rows. A day at the cap: 300 × 6 = **1,800 rows, 18 % of decision 0003's 10,000-row reserve**, plus at most 288 flush rows: **2,088, about 21 %**. A typical day (tens of uploads) costs a few hundred.
+
+**`setAlarm` may be billed as a row written** on SQLite-backed Durable Objects; `rowsWritten` cannot show it, so staging's billed rows decide it. If it is, a flush cycle costs 2 (the one `setAlarm` its first count makes, and the flush; the alarm is never set again while it is early enough), at most **576 a day**, and a sweep of *n* pages about 3*n* + 2 (its start, each page's row and `setAlarm`, the reconcile, a flush alarm set again after each sweep alarm). Worst case at the daily cap: 1,800 + 576 + 3*n* + 2, about **2,380 + 3*n* rows, about 24 %** of the reserve (*n* is 1 below 1,000 stored objects).
 
 ### Requests (each RPC on a stub is one billed object request, decision 0004)
 
@@ -61,7 +65,7 @@ One upload writes 6 rows. A day at the cap: 300 × 6 = **1,800 rows, 18 % of dec
 |---|---|---|---|
 | Upload | 1 | 3: the lookup (`uploadTarget`), `reserve`, `submit`; +1 `release` on a failure | 2 (session, membership) |
 | Download | 1 | 2: the lookup (`downloadTarget`), `countRead` | 2 (session, membership) |
-| Avatar upload | 1 | 1 (`reserve`); +1 `release` on a failure | 1 read (session), 1 write |
+| Avatar upload | 1 | 2 (`reserve`, `avatarStored`; `release` instead of `avatarStored` on a failure) | 1 read (session), 1 write |
 | Avatar read | 1 | 1 (`countRead`) | 2 (session, the shared-workspace check) |
 | Remove | (the socket frame) | +1 (`removed`, from the committing object) | 0 |
 
@@ -69,7 +73,7 @@ Downloads spend the same 100,000 object requests a day that sync uses.
 
 ### Staging (controller, after the first deploy with R2)
 
-To record here: an upload and a download; the 413 guard; a cap hit with a temporary `USER_UPLOADS_PER_HOUR = 1` dashboard var (removed afterwards); one 10 MB upload and one 10 MB download with their CPU time from the Tail Worker's points. The CPU cost of streaming through the Worker is not documented; the upload pipes the body natively (one JavaScript write for the sniffed head, then `pipeTo`), so it should stay low, but a warm 10 MB upload or download over 10 ms blocks the task.
+To record here: an upload and a download; the 413 guard; a cap hit with a temporary `USER_UPLOADS_PER_HOUR = 1` dashboard var (removed afterwards); a short-body upload (the 400 `length_mismatch` path on production workerd); one 10 MiB upload and one 10 MiB download with their CPU time from the Tail Worker's points. The CPU cost of streaming through the Worker is not documented; the upload pipes the body natively (one JavaScript write for the sniffed head, then `pipeTo`), so it should stay low, but a warm 10 MiB upload or download over 10 ms blocks the task.
 
 ## Decision
 
@@ -91,15 +95,20 @@ Option 2. R2 stays optional and is reached only through the Workers binding; eve
 
 - Bugs in the counters.
 - Download counts dropped when the idle object is evicted. An idle object is evicted from memory within seconds to a couple of minutes, and a pending alarm does not keep it there, so in a quiet deployment most unflushed counts are dropped. A reader who keeps the object awake is counted and flushed; reads spaced more than about 10 s apart can go uncounted, at most about 8,600 a day (about 270,000 a month, about 5 % of `MONTHLY_DOWNLOADS`). The worst case stays under the free 10M Class B operations, and on the Free plan the Workers limit of 100,000 requests a day keeps downloads under the cap anyway. Accepted.
-- Stored bytes can drift until the daily reconcile: a lost `reserve` answer, a failed delete, a reconcile that counts an upload both as listed and as reserved while the sweep ran. Each drift over-counts (fails closed), except an avatar whose D1 write failed after its put, which the next reconcile corrects.
+- Stored bytes can drift until the daily reconcile. These over-count (fail closed): a lost `reserve` answer, a failed delete, an upload counted both as listed and as reserved while the sweep ran. These under-count, each by at most the bytes of the uploads in flight at that moment (one file, at most 10 MiB, per upload in flight), and the next reconcile corrects them:
+  - during a sweep, the release of a reservation made before the sweep began lowers the reserved-since count it adds;
+  - an upload reserved before a sweep began whose object lands behind the list's cursor is neither listed nor counted as reserved since;
+  - a `submit` whose answer is lost and that commits after the route's lookup found nothing is cleaned up (object deleted, bytes released) though its row stands; its later `attachment.remove` subtracts its size again;
+  - an avatar upload whose Worker died after the reservation and before `avatarStored` or `release`: the size recorded is the new one, which is right if the put landed and over by one file if it did not; its lock lapses after 15 minutes.
 - Uploads made by hand in the Cloudflare dashboard are not counted until the next reconcile.
 - The budget alert (e.g. $1) on the account is the backstop.
 
 ## Consequences for this plan
 
 - **Task 2.3** builds the above. **Task 2.6** adds the attach control on the issue page (`uploadAttachment` in `apps/web/src/lib/upload.ts`) and its e2e.
-- **Task 4.2** deletes the R2 objects of removed attachments whose after-commit delete failed, and the daily reconcile already runs in the quota object's alarm (it may start it with `startSweep()`).
+- **Task 4.2** deletes the R2 objects of removed attachments whose after-commit delete failed, and calls the quota object's `startSweep()` from its daily cron, so the reconcile runs every day even when nothing else wakes the object (the sweep itself runs in the quota object's alarm).
+- **Task 3.x (MCP):** `WorkspaceObject.submit` accepts `HTTP_ONLY_OPS` (`attachment.add`, `member.remove`) for the routes that build them; an MCP tool must parse a client-built transaction with `clientTransaction` before `submit`, or a caller could record an attachment whose bytes were never reserved.
 - **Task 4.3** routes the attachment lookups (`uploadTarget`, `downloadTarget` in `cross-project.ts`) and the after-commit delete to a split project's host; the R2 key prefix stays per workspace, so a split copies no object.
 - **Task 4.7** (setup guide): enabling R2 is an opt-in step (a private bucket bound as `FILES`, no `r2.dev` URL, no custom domain, no R2 API token), with a budget alert.
 - **Task 4.10**'s simulated day includes uploads and downloads.
-- **Staging:** R2 is on with `filigree-staging-files`; `scripts/load-staging.ts` uploads 3 files of 100 KB, downloads them 20 times and removes them on every push (about 31 rows), and skips the attachment load with a warning on a 429 `user_uploads_per_hour` or `deployment_uploads_per_day`.
+- **Staging:** R2 is on with `filigree-staging-files`; `scripts/load-staging.ts` uploads and downloads one file in its warm-up, then uploads 3 files of 100 KB, downloads them 20 times and removes all 4 on every push (about 41 rows; 4 uploads a push leave room for 7 pushes an hour and 75 a day), and skips the attachment load with a warning on a 429 `user_uploads_per_hour` or `deployment_uploads_per_day`.

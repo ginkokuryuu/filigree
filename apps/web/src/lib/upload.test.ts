@@ -49,6 +49,7 @@ describe("upload", () => {
     [429, { error: "attachments_limit", limit: "user_uploads_per_hour" }, "You've reached this hour's uploads. Try again in an hour."],
     [429, { error: "attachments_limit", limit: "deployment_uploads_per_day" }, "This Filigree has reached today's uploads. Try again tomorrow."],
     [429, { error: "attachments_limit", limit: "monthly_uploads" }, "This Filigree has reached this month's uploads."],
+    [409, { error: "avatar_upload_in_progress" }, "Your previous picture is still uploading. Try again in a moment."],
     [501, { error: "attachments_disabled" }, "File uploads are turned off on this Filigree."],
     [503, { error: "quota_unavailable" }, "Uploads can't be counted right now. Try again in a moment."],
     [507, { error: "attachments_limit", limit: "storage" }, "This Filigree's file storage is full."],

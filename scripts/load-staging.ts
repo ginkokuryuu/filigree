@@ -6,7 +6,7 @@
 //
 // 1. Setup: mints the sessions (excluded from the check).
 // 2. Warm-up: one request per measured route, because the first request after a deploy can exceed 10 ms
-//    (decision 0002).
+//    (decision 0002). With R2 on, that includes one upload and one download, removed on the warm-up socket.
 // 3. Takes the timestamp the check starts from, then the measured load. The routes that write no object
 //    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts) on the exact counts
 //    this script prints (`routeCounts`, below):
@@ -19,8 +19,8 @@
 //      100 KB by the owner, 20 downloads, then `attachment.remove` of the 3 on the same socket, so staging's
 //      storage does not grow. Under 100 invocations each, so the upload and download routes are gated by the
 //      10 ms rule alone. A 429 `user_uploads_per_hour` or `deployment_uploads_per_day` skips the rest of the
-//      attachment load with a warning (3 a push leaves room for 10 pushes an hour and 100 a day); any other
-//      failure fails the run.
+//      attachment load with a warning (4 a push, the warm-up's included, leave room for 7 pushes an hour and 75
+//      a day); any other failure fails the run.
 //
 // Prints `{"since":"<iso>","invocations":<n>,"routeCounts":{"<route>":<n>,…}}` on stdout: `since` is the
 // timestamp for `check-cpu-budget.ts --since`, `invocations` the Worker plus object invocations the measured
@@ -34,8 +34,8 @@
 // silently measure less than the worst case (delete the workspace and let CI seed it again).
 //
 // Rows written per run: 51 edits (about 7 object rows each); 112 sessions created and signed out in D1; with
-// R2 on, 3 uploads (4 object rows and 2 quota rows each), their 3 removals (3 rows and 1 quota row each) and
-// at most 1 download flush: about 31.
+// R2 on, 4 uploads (4 object rows and 2 quota rows each), their 4 removals (3 rows and 1 quota row each) and
+// at most 1 download flush: about 41.
 import { parseArgs } from "node:util";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../packages/sync/src/constants.ts";
 import { PRESETS } from "../tools/seed/src/generate.ts";
@@ -177,13 +177,13 @@ function samplePng(size: number): Uint8Array {
 }
 
 /**
- * `UPLOADS` uploads to `issue` and `DOWNLOADS` downloads of them (Task 2.3). Returns what was uploaded, to
+ * `uploads` uploads to `issue` and `downloads` downloads of them (Task 2.3). Returns what was uploaded, to
  * remove on the socket; stops early, with a warning, on a rate-limit refusal that skips the load.
  */
-async function attachmentLoad(token: string, issue: IssueRef, stamp: string): Promise<Uploaded[]> {
+async function attachmentLoad(token: string, issue: IssueRef, stamp: string, uploads = UPLOADS, downloads = DOWNLOADS): Promise<Uploaded[]> {
   const uploaded: Uploaded[] = [];
   const body = samplePng(UPLOAD_BYTES);
-  for (let i = 0; i < UPLOADS; i++) {
+  for (let i = 0; i < uploads; i++) {
     count(ROUTE.upload);
     count(ROUTE.uploadTarget);
     count(ROUTE.reserve);
@@ -209,7 +209,7 @@ async function attachmentLoad(token: string, issue: IssueRef, stamp: string): Pr
     count(ROUTE.submit);
     uploaded.push({ id: String(((await res.json()) as { id: string }).id), projectId: issue.projectId });
   }
-  for (let i = 0; i < DOWNLOADS; i++) {
+  for (let i = 0; i < downloads; i++) {
     const file = uploaded[i % uploaded.length]!;
     count(ROUTE.download);
     count(ROUTE.downloadTarget);
@@ -219,7 +219,7 @@ async function attachmentLoad(token: string, issue: IssueRef, stamp: string): Pr
     const got = (await res.arrayBuffer()).byteLength;
     if (got !== UPLOAD_BYTES) fail(`download ${i + 1} returned ${got} bytes, not ${UPLOAD_BYTES}`);
   }
-  console.error(`attachments: ${uploaded.length} uploaded, ${DOWNLOADS} downloads`);
+  console.error(`attachments: ${uploaded.length} uploaded, ${downloads} downloads`);
   return uploaded;
 }
 
@@ -317,7 +317,8 @@ await call(ROUTE.signOut, "/api/auth/sign-out", { token: warmUpSignOut });
 const first = await walkSnapshot(mainToken, 1);
 const warmUpIssue = first.issues[0];
 if (!warmUpIssue) fail("the workspace's first snapshot page has no issues: was it seeded with --preset loadtest?");
-await syncSession(mainToken, first, [warmUpIssue], `${stamp} warm-up`);
+const warmUpFiles = attachmentsOn ? await attachmentLoad(mainToken, warmUpIssue, `${stamp} warm-up`, 1, 1) : [];
+await syncSession(mainToken, first, [warmUpIssue], `${stamp} warm-up`, warmUpFiles);
 console.error("warm-up: done");
 
 // 3. Measured load, from here.
