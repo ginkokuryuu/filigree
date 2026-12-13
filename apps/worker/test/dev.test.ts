@@ -266,6 +266,9 @@ describe("dev endpoints", () => {
     expect(tooMany.status).toBe(400);
     const badRow = await upload("issues", [{ ...issues[0], number: "one" }]);
     expect(badRow.status).toBe(400);
+    // Row keys end up in snapshot cursors, so their length is capped (final review A, I1).
+    const longKey = await upload("issues", [{ ...issues[0], id: "a".repeat(201) }]);
+    expect(longKey.status).toBe(400);
     const noWorkspace = await dev("seed/rows", { workspaceId: crypto.randomUUID(), table: "issues", rows: [] });
     expect(noWorkspace.status).toBe(404);
   });

@@ -6,7 +6,8 @@ import { z } from "zod";
 const ROLES = ["owner", "admin", "member", "viewer"] as const satisfies readonly Role[];
 export const role = z.enum(ROLES);
 
-const id = z.string().min(1);
+/** Dev row keys and ids: capped, since row keys end up in snapshot cursors (as the dev session caps user ids). */
+const id = z.string().min(1).max(200);
 const ms = z.number().int();
 
 /**

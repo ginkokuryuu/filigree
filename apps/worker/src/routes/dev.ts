@@ -34,9 +34,10 @@ export const requireDevEndpoints: MiddlewareHandler<{ Bindings: Env }> = async (
   await next();
 };
 
-const id = z.string().min(1);
+/** Dev row keys and ids: capped, since row keys end up in snapshot cursors (as the dev session caps user ids). */
+const id = z.string().min(1).max(200);
 
-const sessionBody = z.object({ userId: id.max(200) });
+const sessionBody = z.object({ userId: id });
 
 /**
  * A new session for `userId` (a verified user `<userId>@dev.invalid` is created if missing), for scripts

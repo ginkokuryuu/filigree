@@ -6,7 +6,17 @@ import { OP_SCOPE, type ObjectName } from "./objects";
 const id = z.string().min(1);
 const syncId = z.number().int().nonnegative();
 
-/** UUIDv7, made by the client. */
+/**
+ * An id the client chooses (transaction ids, `issue.create.issueId`): must be a UUID (the web client
+ * makes UUIDv7). It becomes a row key, and so a snapshot cursor's `afterId`; unbounded, one long id
+ * would push the cursor URL past the edge's limit and stop every snapshot that crosses its row.
+ */
+const clientId = z.uuid();
+
+/**
+ * A transaction id as the server echoes it (ack, reject, change). Not checked as a UUID: the object's
+ * own changes carry non-client ids, such as `init:<workspaceId>`.
+ */
 export const txId = z.string().min(1);
 export type TxId = z.infer<typeof txId>;
 /** Strictly increasing per sync object. */
@@ -31,7 +41,7 @@ export const issuePatch = z
 export const op = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("issue.create"),
-    issueId: id,
+    issueId: clientId,
     projectId: id,
     title: issueTitle,
     description: issueDescription.optional(),
@@ -45,7 +55,7 @@ export type Op = z.infer<typeof op>;
 /** 1-50 ops. `projectId` is the scope (null = workspace). */
 export const transaction = z
   .object({
-    id: txId,
+    id: clientId,
     projectId: id.nullable(),
     ops: z.array(op).min(1).max(50),
   })

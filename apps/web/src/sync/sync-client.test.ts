@@ -16,7 +16,7 @@ import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { databaseName, openPersistence, type Persistence } from "../store/persist";
 import { WorkspaceStore } from "../store/workspace-store";
-import { SyncClient, type WebSocketLike } from "./sync-client";
+import { SyncClient, uuidv7, type WebSocketLike } from "./sync-client";
 
 const W = "w1";
 const ME = "u1";
@@ -575,14 +575,15 @@ describe("sync client", () => {
     await client.start();
     await goLive(socket(), 10);
 
-    const txId = client.mutate([{ kind: "issue.create", issueId: "i-new", projectId: "p1", title: "Fresh" }]);
+    const newId = uuidv7();
+    const txId = client.mutate([{ kind: "issue.create", issueId: newId, projectId: "p1", title: "Fresh" }]);
     await settle(persistence);
     expect((await outboxInDb()).map((t) => t.id)).toEqual([txId]);
-    expect(store.issues.get("i-new")).toMatchObject({ key: null, pending: true });
+    expect(store.issues.get(newId)).toMatchObject({ key: null, pending: true });
 
-    socket().receive({ t: "ack", txId, syncId: 11, created: [{ issueId: "i-new", key: "WEB-7" }] });
+    socket().receive({ t: "ack", txId, syncId: 11, created: [{ issueId: newId, key: "WEB-7" }] });
 
-    expect(store.issues.get("i-new")).toMatchObject({ key: "WEB-7", pending: false });
+    expect(store.issues.get(newId)).toMatchObject({ key: "WEB-7", pending: false });
     expect(store.pendingTransactions()).toEqual([]);
     await settle(persistence);
     expect(await outboxInDb()).toEqual([]);

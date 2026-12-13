@@ -95,13 +95,14 @@ describe("route marks", () => {
     bad.sendRaw("not json");
     expect((await bad.closed).code).toBe(1007);
 
+    // Not a UUID, so the transaction is rejected; the mark is written before the parse, so it is still capped.
     const rpcTxId = "x".repeat(100);
     const rpcResult = await submit(workspaceStub(env, ws.workspaceId), { userId: owner, via: null }, {
       id: rpcTxId,
       projectId: ws.projectId,
       ops: [{ kind: "issue.create", issueId: crypto.randomUUID(), projectId: ws.projectId, title: "rpc" }],
     });
-    expect(rpcResult.ok).toBe(true);
+    expect(rpcResult).toMatchObject({ ok: false, code: "invalid" });
 
     expect(labels(marks())).toEqual(
       expect.arrayContaining([

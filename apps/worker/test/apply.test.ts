@@ -252,6 +252,24 @@ describe("apply", () => {
     expect(await dump(stub)).toEqual(before);
   });
 
+  it("client-chosen ids must be UUIDs", async () => {
+    const { stub, projectId } = await setup();
+    const before = await dump(stub);
+    // About 790 KB: it would become the snapshot cursor's afterId and break paging (final review A, I1).
+    const huge = "a".repeat(790_000);
+    expect(await submit(stub, as(OWNER), tx(projectId, create(projectId, { issueId: huge })))).toMatchObject({
+      ok: false,
+      code: "invalid",
+    });
+    expect(await submit(stub, as(OWNER), { ...tx(projectId, create(projectId)), id: huge })).toMatchObject({
+      ok: false,
+      code: "invalid",
+    });
+    expect(await dump(stub)).toEqual(before);
+    // A UUIDv7, as the web client makes them, passes.
+    await okSubmit(stub, as(OWNER), { ...tx(projectId, create(projectId)), id: "01890a5d-ac96-774b-bcce-b302099a8057" });
+  });
+
   it("state from another project is invalid", async () => {
     const { stub, projectId } = await setup();
     const other = await addProject(stub, "API");

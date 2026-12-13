@@ -18,14 +18,18 @@ import {
 
 const roundTrip = <T>(parse: (raw: string) => T, msg: unknown): T => parse(JSON.stringify(msg));
 
+/** A UUIDv7 as the web client makes them, and a family of distinct valid ones. */
+const UUIDV7 = "01890a5d-ac96-774b-bcce-b302099a8057";
+const uuid = (n: number) => `00000000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
+
 const create = {
   kind: "issue.create",
-  issueId: "i1",
+  issueId: UUIDV7,
   projectId: "p1",
   title: "Hello",
 } as const;
 const tx = (over: Partial<Transaction> = {}): Transaction => ({
-  id: "tx1",
+  id: uuid(1),
   projectId: "p1",
   ops: [create],
   ...over,
@@ -76,7 +80,7 @@ describe("client messages", () => {
   });
   it("accepts 50 ops and rejects 51", () => {
     const ops = (n: number) =>
-      Array.from({ length: n }, (_, i) => ({ ...create, issueId: `i${i}` }));
+      Array.from({ length: n }, (_, i) => ({ ...create, issueId: uuid(100 + i) }));
     expect(() => roundTrip(parseClientMessage, { t: "tx", tx: tx({ ops: ops(50) }) })).not.toThrow();
     expect(() => roundTrip(parseClientMessage, { t: "tx", tx: tx({ ops: ops(51) }) })).toThrow(ZodError);
   });
@@ -99,6 +103,25 @@ describe("client messages", () => {
   it("rejects a project-scope op in a transaction with projectId null", () => {
     const t = tx({ projectId: null, ops: [{ kind: "issue.update", issueId: "i1", patch: { title: "x" } }] });
     expect(() => roundTrip(parseClientMessage, { t: "tx", tx: t })).toThrow(ZodError);
+  });
+  it("accepts a UUIDv7 transaction id and issue id", () => {
+    const t = tx({ id: UUIDV7, ops: [{ ...create, issueId: uuid(2) }] });
+    expect(roundTrip(parseClientMessage, { t: "tx", tx: t })).toEqual({ t: "tx", tx: t });
+  });
+  it("rejects client-chosen ids that are not UUIDs", () => {
+    // About 790 KB: the frame still fits TX_MAX_BYTES, so only the id check can refuse it.
+    const huge = "a".repeat(790_000);
+    const bad = [
+      tx({ id: huge }),
+      tx({ ops: [{ ...create, issueId: huge }] }),
+      tx({ id: "tx1" }),
+      tx({ ops: [{ ...create, issueId: "i1" }] }),
+    ];
+    for (const t of bad) {
+      const raw = JSON.stringify({ t: "tx", tx: t });
+      expect(raw.length).toBeLessThan(TX_MAX_BYTES);
+      expect(() => parseClientMessage(raw)).toThrow(ZodError);
+    }
   });
 });
 
