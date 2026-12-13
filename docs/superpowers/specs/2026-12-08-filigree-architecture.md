@@ -18,7 +18,7 @@ Build an open-source, local-first issue tracker that anyone deploys to their own
 | Cross-workspace data | One small D1 database for user accounts, sessions and the workspace directory | Small and rarely written; fits easily in D1's 500 MB Free limit |
 | Search | JQL-style grammar → syntax tree → SQL + FTS5 on the server, local filter on the client | Structured filters plus full text in one query |
 | Files | R2 | Attachments and avatars |
-| Jobs | Queues and Workflows | Notifications, imports, webhooks, reindexing |
+| Jobs | Queues and Workflows | Imports, webhooks, reindexing (in-app notifications: see the 2026-12-13 note under Supporting services) |
 | Cache and config | Workers KV | Deployment settings that rarely change (Free allows 1,000 KV writes a day) |
 | AI agents | MCP server at /mcp on the same Worker, with OAuth sign-in through Google or GitHub | Coding agents read, change and delete issues with the user's permissions |
 
@@ -187,13 +187,15 @@ Everything around the core also runs on Cloudflare, with no outside services.
 |---|---|---|
 | Authentication | Sign in with Google, GitHub or both (OAuth) using our own small OAuth code (WebCrypto and `fetch`, no library), with our own sessions stored in D1 (decision 0005). No passwords or password hashes are stored | Collaborators join by invite link with a Google or GitHub account. Two sign-ins are linked to one account only when both providers report the same verified email. Sign-in is a short exchange with the provider, so it fits the Free plan's 10 ms of CPU |
 | Attachments and avatars | R2 | Upload with presigned URLs straight from the browser |
-| Background jobs | Queues | In-app notifications, outgoing webhooks, search reindexing; Free keeps messages for 24 hours |
+| Background jobs | Queues | Outgoing webhooks, search reindexing; Free keeps messages for 24 hours. Not in-app notifications (note below) |
 | Long multi-step jobs | Workflows | Jira and YouTrack imports, bulk edits, exports, in small steps (10 ms of CPU per step on Free) |
 | Config and routing | Workers KV | Deployment settings; each workspace's Durable Object is found by name, so routing needs no KV writes |
 | Scheduled work | Cron Triggers | Sync log pruning, cleanup, SLA checks (5 cron triggers per account on Free) |
 | Product analytics | Workers Analytics Engine (100,000 data points a day on Free) | Keep analytics off the workspace databases |
 | Observability | Workers Logs and Tail Workers; browser errors posted to a Worker endpoint and counted in Workers Analytics Engine | Trace each sync transaction by its ID |
 | Email | Cloudflare Email Service (beta), to addresses verified in the deployer's account only | Sending to anyone else needs the Paid plan, so the design doesn't rely on email |
+
+*2026-12-13 (user ruling, plan Task 2.4): in-app notifications do not use Queues. The Durable Object that commits a change writes the notification rows itself, after the commit, because at one Queue message per change the 10,000 Queue operations a day run out at about 3,333 changes, below the planned 5,000 edits a day.*
 
 ## Limits, scaling and risks
 
@@ -226,7 +228,7 @@ Each person deploys their own copy to their own Cloudflare account, and the core
 | D1 | 500 MB per database, 10 databases | One small D1 database for accounts and sessions only |
 | KV writes | 1,000 a day | KV only for settings and MCP OAuth tokens; an agent refreshing its token hourly writes a few dozen times a day |
 | R2 | 10 GB stored | Attachments and avatars |
-| Queues | 10,000 operations a day, messages kept 24 hours | Notifications and webhooks only |
+| Queues | 10,000 operations a day, messages kept 24 hours | Webhooks only (not notifications, 2026-12-13 note above) |
 | Cron Triggers | 5 per account | One scheduled Worker runs all housekeeping |
 | Email Service | Verified addresses only | Owner alerts only; collaborators join by invite link |
 
