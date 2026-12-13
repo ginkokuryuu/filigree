@@ -1,0 +1,405 @@
+---
+name: Filigree
+description: A self-hosted, local-first issue tracker set as a survey sheet, where one legend gives every state, priority, label and project one colour and one symbol.
+colors:
+  sheet: "#fafaf6"
+  legend: "#efefe8"
+  field: "#ffffff"
+  ink: "#1e1e1c"
+  ink-2: "#686864"
+  ink-3: "#85857f"
+  rule: "rgb(30 30 28 / 0.12)"
+  water: "#2b7bb9"
+  water-text: "#24699f"
+  wood: "#4e8f3a"
+  contour: "#b5652a"
+  urgent: "#b0361f"
+  ochre: "#9a6f0a"
+  hover: "rgb(30 30 28 / 0.04)"
+  selected: "rgb(43 123 185 / 0.1)"
+  group: "#f2f2ed"
+  scrim: "rgb(30 30 28 / 0.32)"
+  status-canceled: "#8c8c87"
+  label-grey: "#76766f"
+  label-red: "#c0402b"
+  label-orange: "#c2611a"
+  label-amber: "#a07400"
+  label-olive: "#6b7720"
+  label-green: "#3e8838"
+  label-teal: "#1c7f76"
+  label-blue: "#35598f"
+  label-brown: "#8e5b34"
+  label-rose: "#be416c"
+  night-sheet: "#15181b"
+  night-legend: "#1c2024"
+  night-ink: "#ecece6"
+  night-ink-2: "#a3a6a4"
+  night-ink-3: "#868a89"
+  night-rule: "rgb(236 236 230 / 0.12)"
+  night-water: "#5aa3db"
+  night-wood: "#6fb35a"
+  night-contour: "#d08a4e"
+  night-urgent: "#e0614a"
+  night-ochre: "#d8ae4a"
+  night-hover: "rgb(236 236 230 / 0.04)"
+  night-selected: "rgb(90 163 219 / 0.15)"
+  night-group: "#1b1e21"
+  night-scrim: "rgb(0 0 0 / 0.55)"
+  night-status-unstarted: "#b4b7b4"
+  night-status-canceled: "#6f7474"
+  night-label-grey: "#a3a39b"
+  night-label-red: "#ec6a55"
+  night-label-orange: "#ee8a45"
+  night-label-amber: "#ddb03a"
+  night-label-olive: "#b0bd52"
+  night-label-green: "#72bc64"
+  night-label-teal: "#4dbcaf"
+  night-label-blue: "#86a6da"
+  night-label-brown: "#c49068"
+  night-label-rose: "#ea7ba0"
+typography:
+  headline:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "1.5rem"
+    fontWeight: 700
+    lineHeight: "1.875rem"
+  title:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "1.1875rem"
+    fontWeight: 700
+    lineHeight: "1.5rem"
+  body-long:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "1rem"
+    fontWeight: 400
+    lineHeight: 1.6
+  markdown-h2:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "1.0625rem"
+    fontWeight: 700
+    lineHeight: 1.25
+  name:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.9375rem"
+    fontWeight: 600
+  body:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 400
+    lineHeight: "1.25rem"
+  label:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.75rem"
+    fontWeight: 400
+    lineHeight: "1rem"
+  key:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.75rem"
+    fontWeight: 600
+    lineHeight: "1rem"
+    letterSpacing: "0.03em"
+    fontFeature: "tnum"
+  caps:
+    fontFamily: "Source Sans 3 Variable, Source Sans 3, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+    fontSize: "0.65625rem"
+    fontWeight: 700
+    lineHeight: "1rem"
+    letterSpacing: "0.14em"
+  code:
+    fontFamily: "ui-monospace, SF Mono, Cascadia Mono, Segoe UI Mono, Menlo, Consolas, monospace"
+    fontSize: "0.85em"
+    fontWeight: 400
+  code-block:
+    fontFamily: "ui-monospace, SF Mono, Cascadia Mono, Segoe UI Mono, Menlo, Consolas, monospace"
+    fontSize: "0.8125rem"
+    fontWeight: 400
+    lineHeight: 1.55
+rounded:
+  mark: "2px"
+  box: "3px"
+  avatar: "9999px"
+spacing:
+  gutter: "16px"
+  column-header: "28px"
+  nav: "32px"
+  group: "34px"
+  row: "40px"
+  strip: "40px"
+  touch: "44px"
+  topbar: "48px"
+  header: "56px"
+  key-sm: "36px"
+  key: "64px"
+  sidebar: "240px"
+  drawer: "256px"
+  panel: "288px"
+  column: "320px"
+  palette: "640px"
+  text: "768px"
+components:
+  button-primary:
+    backgroundColor: "{colors.water}"
+    textColor: "{colors.field}"
+    typography: "{typography.body}"
+    rounded: "{rounded.box}"
+    height: "36px"
+    padding: "0 10px"
+  button-outline:
+    backgroundColor: "{colors.field}"
+    textColor: "{colors.ink}"
+    typography: "{typography.body}"
+    rounded: "{rounded.box}"
+    height: "36px"
+    padding: "0 10px"
+  button-ghost:
+    textColor: "{colors.ink}"
+    typography: "{typography.body}"
+    rounded: "{rounded.box}"
+    height: "36px"
+  button-ghost-hover:
+    backgroundColor: "{colors.hover}"
+  input:
+    backgroundColor: "{colors.field}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.box}"
+    height: "36px"
+    padding: "4px 10px"
+  list-row:
+    backgroundColor: "{colors.sheet}"
+    textColor: "{colors.ink}"
+    typography: "{typography.body}"
+    height: "{spacing.row}"
+    padding: "0 16px"
+  list-row-hover:
+    backgroundColor: "{colors.hover}"
+  list-row-focus:
+    backgroundColor: "{colors.selected}"
+  group-header:
+    backgroundColor: "{colors.group}"
+    textColor: "{colors.ink}"
+    height: "{spacing.group}"
+  nav-row:
+    textColor: "{colors.ink}"
+    typography: "{typography.body}"
+    rounded: "{rounded.box}"
+    height: "{spacing.nav}"
+  label-chip:
+    backgroundColor: "{colors.field}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.box}"
+    height: "20px"
+    padding: "0 6px"
+  agent-badge:
+    textColor: "{colors.ink-2}"
+    rounded: "{rounded.box}"
+    height: "18px"
+    padding: "0 5px"
+  page-header:
+    backgroundColor: "{colors.sheet}"
+    typography: "{typography.title}"
+    height: "{spacing.header}"
+    padding: "0 16px"
+---
+
+# Design System: Filigree
+
+## Overview
+
+**Creative North Star: "The Survey Sheet"**
+
+The workspace reads like a survey sheet. One fixed legend gives every workflow state, priority, label and project exactly one colour and one symbol, and a key such as `API-12` finds an issue the way a grid reference finds a place. Light is the sheet: a warm off-white ground, a slightly darker legend panel on the left, near-black ink and hairline rules. Dark is the night edition of the same sheet: the same legend, inks lightened for a dark ground. Both follow `prefers-color-scheme`; there is no theme switch.
+
+The system is dense and quiet because the product is kept open all day and must feel as fast as it is. Rows are 40px, labels are small, and colour is spent only where it carries meaning from the legend. Decoration that suggests slowness is refused: no gradients, no glass or backdrop blur, no shadows on anything that sits on the sheet, no load choreography. It also refuses the category default of grey chrome with one violet accent: there is no violet anywhere.
+
+Values live in `apps/web/src/index.css` (the world's own names first, then the shadcn/ui semantic names mapped onto them). The server-rendered refusal page in `apps/worker/src/auth/oauth.ts` repeats the same values literally, light and dark; keep the two in step.
+
+**Key Characteristics:**
+- One face, Source Sans 3, self-hosted; keys in the same sans with tabular numerals.
+- One meaning per colour: water blue acts, wood green is done, contour brown is high, red-brown is urgent, ochre is in progress.
+- Every state and priority is a shape as well as a colour.
+- Hairline rules and tonal grounds carry structure; shadows exist only on floating overlays.
+- A 3px radius on every box, 2px on the smallest marks; avatars are the only circles.
+- A double neat-line (two hairlines 2px apart) along the top of the work area.
+
+## Colors
+
+A warm paper-and-ink neutral set with five map inks, each holding exactly one meaning, and ten label keys that only ever appear as swatches.
+
+### Primary
+- **Water Blue** (water): selection, the focus ring, links, the caret and the one primary action per screen ("New issue"). White text on it in light; sheet-coloured text on it in the night edition.
+- **Water as Text** (water-text): water set as small text, such as links and the link button, because water itself falls below 4.5:1 as text on the sheet. In the night edition it equals night-water.
+
+### Secondary (the legend's inks)
+- **Woodland Green** (wood): completed states and the Live sync dot; the success toast icon.
+- **Contour Brown** (contour): high priority only.
+- **Survey Red-Brown** (urgent): urgent priority, destructive actions, errors, the rejected-change toast icon.
+- **Ochre** (ochre): in-progress states, the waiting sync status, the warning toast icon.
+
+### Neutral
+- **Sheet** (sheet): the work area ground; the page background.
+- **Legend Panel** (legend): the sidebar, the mobile top bar and other side panels. In the night edition it is also the ground of cards, popovers, menus and toasts.
+- **Field** (field): raised fields on the light sheet: inputs, chips, outline buttons, menus, dialogs, cards, toasts. In the night edition fields sit on the ground (field = night-sheet) and are separated by their rule.
+- **Ink** (ink): all primary text.
+- **Ink 2** (ink-2): secondary text, meta, dates, counts, keys in rows, `caps` labels, kbd hints. At least 4.5:1 on sheet and legend.
+- **Ink 3** (ink-3): symbols and boundaries only, never text. At least 3:1. Also the control boundary (`--control`, used by `--input`) for inputs, textareas and checkboxes, in both editions.
+- **Rule** (rule): every hairline: borders, row dividers, card edges, chip edges.
+- **Hover Tint** (hover), **Selected Tint** (selected), **Group Band** (group, opaque), **Scrim** (scrim, no blur): interaction grounds described under Components.
+
+### Status categories
+Five categories, always a 16px line symbol and a colour (`StatusIcon`):
+
+| Category | Symbol | Light | Night |
+|---|---|---|---|
+| backlog | dashed circle | ink-3 | night-ink-3 |
+| unstarted | open circle | ink-2 | night-status-unstarted |
+| started | circle, right half filled | ochre | night-ochre |
+| completed | circle with a check | wood | night-wood |
+| canceled | circle with a cross | status-canceled | night-status-canceled |
+
+Work order for groups is started, unstarted, backlog, completed, canceled.
+
+### Priority
+Five levels (0 none, 1 urgent, 2 high, 3 medium, 4 low), always a 16px shape and a colour (`PriorityIcon`):
+
+| Priority | Shape | Colour |
+|---|---|---|
+| none | three short dashes | ink-3 |
+| low | three rising bars, the first strong, the other two at 28% opacity | ink-2 |
+| medium | three rising bars, the first two strong | ink-2 |
+| high | all three bars strong | contour |
+| urgent | its own mark: a filled 12px square (2px radius) with an exclamation mark cut out in the ground colour | urgent |
+
+### Labels
+Ten label keys, in this order: `grey red orange amber olive green teal blue brown rose`. `LABEL_KEYS` in `apps/web/src/lib/legend.ts` holds the list; Task 2.1 mirrors it as `LABEL_COLORS` in `@filigree/domain`. Light values are the `label-*` tokens and night values the `night-label-*` tokens. Project swatches draw from the same keys minus grey (`projectSwatch`, a stable hash of the project id) until projects carry a stored colour.
+
+### Named Rules
+**The One Meaning Rule.** A legend colour means one thing everywhere. Contour brown is high priority, so in-progress is ochre; water is the only action and selection colour. Never borrow a legend ink for decoration.
+
+**The Shape-and-Colour Rule.** A state, priority or label is never colour alone: states and priorities carry their shape, labels carry their name beside the swatch.
+
+**The Chip Contrast Rule.** A label colour never carries text and never sits behind text. It appears only as an 8px square swatch before ink text on the field ground, so text contrast is ink on field whatever the key, and every swatch holds at least 3:1 against sheet, legend and field in both editions (measured at least 4.0:1 light, 5.3:1 night).
+
+**The Water-Is-Rare Rule.** One water-blue fill per screen: the primary action. Everything else water touches is a ring, a tint, a 2px line or a link.
+
+## Typography
+
+**Body Font:** Source Sans 3 Variable (fallback: system-ui, -apple-system, Segoe UI, Roboto, sans-serif), bundled from `@fontsource-variable/source-sans-3`; no font CDN.
+**Code Font:** the system monospace stack, for code inside markdown only.
+
+**Character:** a single humanist sans doing every job, sized on a fixed rem scale (about 1.15 between steps), with weight and letter-spaced capitals doing the hierarchy that other systems give to a second face.
+
+### Hierarchy
+- **Headline** (700, 24px/30px): the issue title, sign-in and workspace headings.
+- **Title** (700, 19px/24px): page titles in the 56px header; markdown h1.
+- **Body Long** (400, 16px, line-height 1.6): issue descriptions and comments in the 768px column; inputs on phones (16px prevents zoom).
+- **Name** (600 or 700, 15px): the workspace name in the switcher and the mobile top bar, the wordmark on the workspaces page; at 400 in ink-2 tabular numerals, the page-header count.
+- **Body** (400, 14px/20px): rows, nav, controls, menus, toasts.
+- **Label** (400, 12px/16px): dates, meta, sync status, chip-scale text.
+- **Key** (600, 12px, +0.03em, tabular numerals): issue and project keys (`key-ref`). 14px in the issue breadcrumb.
+- **Caps** (700, 10.5px/16px, +0.14em, uppercase, ink-2): section labels like a map's marginalia: the Projects heading, the column header row, the legend strip label, menu labels, dialog titles, markdown h3 and h4.
+
+Page-header key chip: 11px, 700, +0.08em, hairline box.
+
+### Markdown (`markdown` utility, inside the 768px text column)
+16px/1.6 ink; blocks spaced 0.75em; h1 19px and h2 17px, 700, line-height 1.25, 1.5em above, balanced; h3 and h4 as caps in ink-2. Links in water-text, underlined 1px with a 2px offset. Lists indented 1.375em with ink-2 markers, items 0.25em apart. Inline code in mono at 0.85em on the muted tint with a 2px radius; pre blocks in 13px/1.55 mono on field with a hairline, 3px radius, 12px by 14px padding, scrolling sideways. Blockquotes indented 1em, italic, ink-2, no side bar. Tables collapse with hairline row rules and tabular numerals; hr is a hairline; images max 100% wide with a 3px radius.
+
+### Named Rules
+**The One Face Rule.** Source Sans 3 is the only face. Monospace is for code in markdown, never for keys, numbers or chrome.
+
+**The Grid Reference Rule.** Keys are set in the sans at 600 with tabular numerals and slight tracking, in fixed-width columns (64px in list rows, 36px in the sidebar), so they align down the sheet like grid references.
+
+## Layout
+
+A fixed app shell on a 16px gutter. Left, the 240px legend panel; below 768px it becomes a 256px drawer behind a 48px top bar on the legend ground. The work area opens with the double neat-line, then the 56px page header (title, key chip, count, controls, one primary button), then on the issue list the 40px legend strip (each state's symbol, name and count; below 640px symbol and count only, still named `<State>, <count>` for assistive tech), then a 28px caps column header (from 768px), then sticky 34px group bands and 40px rows.
+
+List rows use one grid shared with the column header and the group bands: 64px key (from 640px), 16px symbol, flexible title, 56px date (from 768px), 24px avatar, 12px column gap.
+
+The issue page centres a 768px text column (plus 16px gutters inside it) in the space left of the 288px properties panel; below 1024px the properties stack and the page keeps the 16px gutter.
+
+Reserved for later tasks, tokens already set: board columns 320px; the command palette 640px wide. Everything else about those surfaces is open for their tasks.
+
+Breakpoints: 640px (key column appears; legend strip shows names), 768px (sidebar replaces drawer; dates and column header appear; toasts move bottom-right), 1024px (properties panel beside the text column).
+
+### Named Rules
+**The Density Rule.** List rows are 40px, nav rows 32px, group bands 34px. On coarse pointers and in the drawer, every row, group band, menu item, button, icon button and input grows to 44px; density never wins over touch.
+
+## Elevation & Depth
+
+Flat by default. Depth on the sheet comes from tonal grounds (sheet, legend, field, the opaque group band) and hairline rules. Only floating overlays cast a shadow: menus, popovers, dialogs, the drawer, toasts and a drag overlay. Behind dialogs and the drawer sits a plain scrim with no blur.
+
+### Shadow Vocabulary
+- **Overlay** (`box-shadow: 0 10px 28px -8px rgb(30 30 28 / 0.22), 0 2px 6px -2px rgb(30 30 28 / 0.1)`; night: `0 12px 32px -8px rgb(0 0 0 / 0.6), 0 2px 6px -2px rgb(0 0 0 / 0.4)`): every floating overlay, always with a hairline ring.
+
+### Named Rules
+**The Overlays-Only Rule.** If it sits on the sheet, it has no shadow. Cards, outline buttons and inputs are separated by rules, not lift.
+
+**The No-Glass Rule.** No backdrop blur, no translucency on surfaces; scrims are flat tints.
+
+## Shapes
+
+Small, square-shouldered boxes: 3px on every box (buttons, inputs, chips, cards, menus, dialogs, toasts, pre blocks), 2px on the smallest marks (inline code, the urgent priority square), 1px on project swatches. Avatars are the only circles; "unassigned" is an empty 1.5px dashed ink-3 circle. Borders are 1px hairlines in rule. Icons are line symbols in one 1.5px stroke with non-scaling strokes, so the weight is the same at every size (lucide and Filigree's own `data-symbol` SVGs). The double neat-line is a 4px band bounded by two 1px lines at ink 50%.
+
+## Components
+
+### Buttons
+Semibold, compact, no lift.
+- **Shape:** 3px radius; 36px tall (32px small), 44px on coarse pointers; 44px `icon-touch` for the top-bar menu.
+- **Primary:** water fill, white text (sheet-coloured in the night edition). Hover steps 14% toward ink. One per screen.
+- **Outline:** field ground (legend in the night edition), hairline border, hover steps 5% toward ink; no shadow.
+- **Ghost:** transparent; hover takes the muted tint.
+- **Link:** water-text, underline on hover with a 2px offset.
+- **Focus:** a 2px water outline at 2px offset. Pressed: 1px down.
+
+### Inputs / Fields
+- **Style:** field ground, 1px ink-3 boundary (at least 3:1, WCAG 1.4.11), 3px radius, 36px tall, 44px on coarse pointers, 16px text on phones and 14px from 768px.
+- **Focus:** water border plus a 1px water ring.
+- **Error:** urgent border with a faint urgent ring.
+
+### Chips
+- **Label chip** (`label-chip`): 20px tall, field ground, hairline, 3px radius, 11.5px 600 ink text, an 8px square swatch in the label colour, 5px gap. At most two per row, then `+n` in the same chip. Utility exists; the label field arrives in Phase 2.
+- **Key chip** (page header): 11px 700 +0.08em ink-2 in a hairline box.
+
+### Navigation (the legend panel)
+Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16px ink-2 line icons; a caps "Projects" heading; project rows as legend entries: 10px swatch, 36px key column, name. The active row takes the sidebar tint and semibold text, and its key turns ink. Kbd hints in ink-2 tabular numerals. A 52px footer with the avatar and the sync status (a 7px dot: wood Live, ochre waiting, ink-3 pulsing while syncing; "Offline" in semibold ink).
+
+### List rows and interaction states
+- **Row:** 40px (44px on touch), hairline below, whole row is a link.
+- **Hover:** the hover tint.
+- **Keyboard focus (J/K):** the selected tint plus a full 2px water outline inset on the row. Never a one-sided bar.
+- **X selection:** the selected tint plus a checked box at the row's start; the box appears on hover or focus. The selection tint is set; the checkbox component itself (and its checked fill) is open for Task 2.5. Its boundary is the control token.
+- **Sticky group header:** the opaque group band with a hairline below, on the rows' grid: collapse button, state symbol, name and count, and a "+" at the end.
+- **Pending key** (`WEB-?`) and **unconfirmed field:** the `unconfirmed` utility, a 1px dotted underline in ink-3 with a 3px offset, removed on acknowledgement. No spinner.
+- **Agent badge** (`agent-badge`): after an actor's name; an 18px outlined tag, 10.5px 700 capitals at +0.08em in ink-2, hairline, 3px radius. Utility exists; first used with the activity feed.
+
+### Drag (board and list, later tasks)
+The source drops to 0.4 opacity; the overlay is a card on the field ground with the overlay shadow, not rotated; the drop indicator is a 2px water line. These are tokens (`--drag-source`, `--drop`, `--overlay-shadow`); the card component and the board column ground are open for their tasks.
+
+### Overlays
+- **Dialog:** popover ground, hairline ring, overlay shadow, 3px radius, scrim behind with no blur; caps title.
+- **Menus and popovers:** popover ground, hairline ring; status icons keep their legend colour when focused; items 44px on coarse pointers; caps menu labels.
+- **Toasts:** popover ground, hairline, 3px radius, overlay shadow, 14px. Icons carry the meaning: error urgent, warning ochre, success wood, info ink-2; text stays ink. The rejected-change toast is the error toast. Bottom-right from 768px, bottom-centre on phones. Copy and duration are open for the task that ships rejection.
+- **Command palette:** 640px wide; opens with no entrance animation, within one frame. Rows, input and grouping are open for Task 2.7.
+
+### Motion
+State changes only: 160ms by default, ease-out `cubic-bezier(0.22, 1, 0.36, 1)`. Dialogs fade over 150ms with a 0.98 zoom; the drawer slides over 200ms; the legend-strip jump scrolls instantly. No load choreography. Under `prefers-reduced-motion: reduce` every transition and animation is instant and the sync dot stops pulsing.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** give every state and priority its legend shape and its legend colour together, from `StatusIcon` and `PriorityIcon`.
+- **Do** set keys with `key-ref` in fixed-width columns (64px in rows, 36px in the sidebar).
+- **Do** use water-text, not water, whenever water is small text.
+- **Do** keep ink-3 for symbols and boundaries; secondary text is ink-2.
+- **Do** grow every row, menu item, button and input to 44px on coarse pointers and in the drawer.
+- **Do** mark unconfirmed values with the dotted `unconfirmed` underline and nothing else.
+- **Do** keep the refusal page in `oauth.ts` in step with `index.css` when a value changes.
+
+### Don't:
+- **Don't** use violet, gradients, glass or backdrop blur anywhere.
+- **Don't** put a shadow on anything that sits on the sheet; shadows are for floating overlays.
+- **Don't** put text on a label colour or a label colour behind text.
+- **Don't** mark focus or selection with a one-sided coloured bar; use the tint and the full outline or the checkbox.
+- **Don't** show a spinner for a pending change or a navigation.
+- **Don't** use monospace for keys, numbers or chrome.
+- **Don't** fetch fonts from a CDN; the face is bundled.
+- **Don't** animate on load or give an entrance to the command palette.

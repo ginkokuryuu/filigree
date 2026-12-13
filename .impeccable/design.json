@@ -1,0 +1,631 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T11:20:05.479Z",
+  "title": "Design System: Filigree",
+  "extensions": {
+    "colorMeta": {
+      "sheet": {
+        "role": "neutral",
+        "displayName": "Sheet",
+        "purpose": "The work-area ground.",
+        "canonical": "oklch(98.4% 0.005 106.5)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#262626",
+          "#454544",
+          "#666664",
+          "#898987",
+          "#aeaeab",
+          "#d1d1ce",
+          "#efefeb"
+        ]
+      },
+      "legend": {
+        "role": "neutral",
+        "displayName": "Legend Panel",
+        "purpose": "Sidebar, mobile top bar and side panels.",
+        "canonical": "oklch(95.0% 0.009 106.6)",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#262625",
+          "#454543",
+          "#666663",
+          "#898985",
+          "#aeaea9",
+          "#d1d1cb",
+          "#efefe8"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "purpose": "All primary text.",
+        "canonical": "oklch(23.4% 0.004 106.7)",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#272725",
+          "#454543",
+          "#666664",
+          "#898988",
+          "#aeaead",
+          "#d1d1d0",
+          "#eeeeee"
+        ]
+      },
+      "ink-2": {
+        "role": "neutral",
+        "displayName": "Ink 2",
+        "purpose": "Secondary text, meta, keys in rows, caps labels.",
+        "canonical": "oklch(51.6% 0.006 106.6)",
+        "tonalRamp": [
+          "#0b0b09",
+          "#272724",
+          "#454542",
+          "#666662",
+          "#898986",
+          "#aeaeab",
+          "#d1d1ce",
+          "#efefec"
+        ]
+      },
+      "ink-3": {
+        "role": "neutral",
+        "displayName": "Ink 3",
+        "purpose": "Symbols and control boundaries only; never text.",
+        "canonical": "oklch(61.5% 0.009 106.7)",
+        "tonalRamp": [
+          "#0b0b09",
+          "#272724",
+          "#454541",
+          "#666661",
+          "#8a8a84",
+          "#aeaea9",
+          "#d1d1cc",
+          "#efefea"
+        ]
+      },
+      "water": {
+        "role": "primary",
+        "displayName": "Water Blue",
+        "purpose": "Selection, focus, the primary action.",
+        "canonical": "oklch(56.5% 0.123 246.1)",
+        "tonalRamp": [
+          "#000b25",
+          "#00284c",
+          "#024876",
+          "#1f6ba4",
+          "#498fca",
+          "#79b4e8",
+          "#a4d7ff",
+          "#c8f4ff"
+        ]
+      },
+      "water-text": {
+        "role": "primary",
+        "displayName": "Water as Text",
+        "purpose": "Water as small text: links, link buttons.",
+        "canonical": "oklch(50.5% 0.110 246.3)",
+        "tonalRamp": [
+          "#000b25",
+          "#00284b",
+          "#084875",
+          "#266ba0",
+          "#578ebf",
+          "#84b3de",
+          "#aed6fb",
+          "#d1f3ff"
+        ]
+      },
+      "wood": {
+        "role": "secondary",
+        "displayName": "Woodland Green",
+        "purpose": "Completed states, Live, success.",
+        "canonical": "oklch(58.7% 0.137 138.9)",
+        "tonalRamp": [
+          "#001100",
+          "#093000",
+          "#225212",
+          "#3c762a",
+          "#5e9c4b",
+          "#89bf79",
+          "#b1e1a4",
+          "#d3fdc8"
+        ]
+      },
+      "contour": {
+        "role": "secondary",
+        "displayName": "Contour Brown",
+        "purpose": "High priority only.",
+        "canonical": "oklch(58.8% 0.125 53.5)",
+        "tonalRamp": [
+          "#1e0100",
+          "#431700",
+          "#6c3301",
+          "#97511a",
+          "#c0733d",
+          "#e19c6f",
+          "#ffc29b",
+          "#ffe2c0"
+        ]
+      },
+      "urgent": {
+        "role": "secondary",
+        "displayName": "Survey Red-Brown",
+        "purpose": "Urgent priority, destructive, errors.",
+        "canonical": "oklch(51.1% 0.162 32.8)",
+        "tonalRamp": [
+          "#280000",
+          "#520000",
+          "#7f1804",
+          "#af361f",
+          "#d0654f",
+          "#f0917c",
+          "#ffb9a7",
+          "#ffdbcb"
+        ]
+      },
+      "ochre": {
+        "role": "secondary",
+        "displayName": "Ochre",
+        "purpose": "In-progress states, waiting, warning.",
+        "canonical": "oklch(57.1% 0.115 80.9)",
+        "tonalRamp": [
+          "#180600",
+          "#392100",
+          "#5e3e00",
+          "#855e00",
+          "#aa8232",
+          "#cca868",
+          "#eccc96",
+          "#ffebbc"
+        ]
+      },
+      "label-grey": {
+        "role": "tertiary",
+        "displayName": "Label Grey",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(56.4% 0.011 106.7)",
+        "tonalRamp": [
+          "#0b0b09",
+          "#272723",
+          "#454540",
+          "#676760",
+          "#8a8a83",
+          "#aeaea8",
+          "#d1d1cc",
+          "#efefea"
+        ]
+      },
+      "label-red": {
+        "role": "tertiary",
+        "displayName": "Label Red",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(55.1% 0.168 31.9)",
+        "tonalRamp": [
+          "#270000",
+          "#510000",
+          "#7f1a09",
+          "#af3623",
+          "#d5604b",
+          "#f58d79",
+          "#ffb6a3",
+          "#ffd8c7"
+        ]
+      },
+      "label-orange": {
+        "role": "tertiary",
+        "displayName": "Label Orange",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(59.9% 0.146 50.7)",
+        "tonalRamp": [
+          "#210000",
+          "#471300",
+          "#722e00",
+          "#9f4b04",
+          "#cb6c2d",
+          "#eb9664",
+          "#ffbd92",
+          "#ffdeb8"
+        ]
+      },
+      "label-amber": {
+        "role": "tertiary",
+        "displayName": "Label Amber",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(58.8% 0.121 82.0)",
+        "tonalRamp": [
+          "#180600",
+          "#392100",
+          "#5e3e00",
+          "#855e00",
+          "#ac8127",
+          "#cda861",
+          "#edcc91",
+          "#ffebb7"
+        ]
+      },
+      "label-olive": {
+        "role": "tertiary",
+        "displayName": "Label Olive",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(54.2% 0.110 117.1)",
+        "tonalRamp": [
+          "#0a0d00",
+          "#242a00",
+          "#424b00",
+          "#626d19",
+          "#859147",
+          "#aab577",
+          "#cdd8a2",
+          "#ebf5c7"
+        ]
+      },
+      "label-green": {
+        "role": "tertiary",
+        "displayName": "Label Green",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(56.1% 0.137 142.2)",
+        "tonalRamp": [
+          "#001200",
+          "#003100",
+          "#195314",
+          "#33782d",
+          "#599c52",
+          "#85c07f",
+          "#afe1a9",
+          "#d1fdcc"
+        ]
+      },
+      "label-teal": {
+        "role": "tertiary",
+        "displayName": "Label Teal",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(54.0% 0.087 185.7)",
+        "tonalRamp": [
+          "#00110e",
+          "#00302b",
+          "#00514b",
+          "#14766d",
+          "#4a9990",
+          "#7cbcb4",
+          "#a7ded6",
+          "#cbfaf3"
+        ]
+      },
+      "label-blue": {
+        "role": "tertiary",
+        "displayName": "Label Blue",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(46.4% 0.098 258.3)",
+        "tonalRamp": [
+          "#000925",
+          "#0c254b",
+          "#254574",
+          "#44679b",
+          "#6b8bba",
+          "#94b0d9",
+          "#bbd3f6",
+          "#dcf0ff"
+        ]
+      },
+      "label-brown": {
+        "role": "tertiary",
+        "displayName": "Label Brown",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(51.9% 0.086 56.8)",
+        "tonalRamp": [
+          "#1a0400",
+          "#3d1d02",
+          "#623a19",
+          "#8b5932",
+          "#ad7d5b",
+          "#cea487",
+          "#edc9af",
+          "#ffe8d2"
+        ]
+      },
+      "label-rose": {
+        "role": "tertiary",
+        "displayName": "Label Rose",
+        "purpose": "Label key swatch only: an 8px square before ink text; also project swatches (not grey).",
+        "canonical": "oklch(56.2% 0.164 2.8)",
+        "tonalRamp": [
+          "#240008",
+          "#4d0021",
+          "#7a1a3e",
+          "#a9355e",
+          "#d15c81",
+          "#f189a6",
+          "#ffb2ca",
+          "#ffd5e8"
+        ]
+      },
+      "night-sheet": {
+        "role": "neutral",
+        "displayName": "Night Sheet",
+        "purpose": "The night edition ground and night fields.",
+        "canonical": "oklch(20.7% 0.008 248.2)",
+        "tonalRamp": [
+          "#090b0e",
+          "#24272a",
+          "#434548",
+          "#646669",
+          "#87898b",
+          "#acaeb0",
+          "#d0d1d2",
+          "#eeeeef"
+        ]
+      },
+      "night-legend": {
+        "role": "neutral",
+        "displayName": "Night Legend",
+        "purpose": "The night legend panel, cards, popovers, toasts.",
+        "canonical": "oklch(24.1% 0.010 248.2)",
+        "tonalRamp": [
+          "#080c0f",
+          "#23272b",
+          "#424549",
+          "#63666a",
+          "#87898c",
+          "#acaeb0",
+          "#cfd1d3",
+          "#edeef0"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Issue title, sign-in and workspace headings."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Page titles in the 56px header; markdown h1."
+      },
+      "body-long": {
+        "displayName": "Body Long",
+        "purpose": "Descriptions and comments in the 768px column; inputs on phones."
+      },
+      "markdown-h2": {
+        "displayName": "Markdown H2",
+        "purpose": "Second-level headings inside markdown."
+      },
+      "name": {
+        "displayName": "Name",
+        "purpose": "Workspace name, wordmark, page-header count (15px)."
+      },
+      "code-block": {
+        "displayName": "Code Block",
+        "purpose": "Pre blocks inside markdown."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Rows, nav, controls, menus, toasts."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Dates, meta, sync status."
+      },
+      "key": {
+        "displayName": "Key",
+        "purpose": "Issue and project keys as grid references (key-ref)."
+      },
+      "caps": {
+        "displayName": "Caps",
+        "purpose": "Letter-spaced uppercase section labels in ink-2, like map marginalia."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Code inside markdown only."
+      }
+    },
+    "shadows": [
+      {
+        "name": "overlay",
+        "value": "0 10px 28px -8px rgb(30 30 28 / 0.22), 0 2px 6px -2px rgb(30 30 28 / 0.1)",
+        "purpose": "Floating overlays only: menus, popovers, dialogs, the drawer, toasts, a drag overlay."
+      },
+      {
+        "name": "overlay-night",
+        "value": "0 12px 32px -8px rgb(0 0 0 / 0.6), 0 2px 6px -2px rgb(0 0 0 / 0.4)",
+        "purpose": "The overlay shadow in the night edition."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Every state transition."
+      },
+      {
+        "name": "duration-default",
+        "value": "160ms",
+        "purpose": "Default state-change duration."
+      },
+      {
+        "name": "dialog",
+        "value": "150ms fade with a 0.98 zoom",
+        "purpose": "Dialog open and close."
+      },
+      {
+        "name": "drawer",
+        "value": "200ms slide",
+        "purpose": "The mobile drawer."
+      },
+      {
+        "name": "palette",
+        "value": "none",
+        "purpose": "The command palette opens within one frame, with no entrance."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0.01ms",
+        "purpose": "Under prefers-reduced-motion every transition and animation is instant; the sync dot stops pulsing."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one water-blue action per screen, such as New issue.",
+      "html": "<button class=\"ds-btn-primary\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"><path d=\"M8 3.5v9M3.5 8h9\"/></svg>New issue</button>",
+      "css": ".ds-btn-primary{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 10px;border:1px solid transparent;border-radius:3px;background:var(--water);color:var(--primary-foreground);font-size:14px;font-weight:600;cursor:pointer;transition:background-color 160ms cubic-bezier(0.22,1,0.36,1)}.ds-btn-primary:hover{background:color-mix(in srgb,var(--water),var(--ink) 14%)}.ds-btn-primary:focus-visible{outline:2px solid var(--water);outline-offset:2px}.ds-btn-primary:active{transform:translateY(1px)}"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Secondary actions such as Filter and Display: field ground, hairline, no shadow.",
+      "html": "<button class=\"ds-btn-outline\">Display</button>",
+      "css": ".ds-btn-outline{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;height:36px;padding:0 10px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font-size:14px;font-weight:600;cursor:pointer;transition:background-color 160ms cubic-bezier(0.22,1,0.36,1)}.ds-btn-outline:hover{background:color-mix(in srgb,var(--field),var(--ink) 5%)}.ds-btn-outline:focus-visible{outline:2px solid var(--water);outline-offset:2px}.ds-btn-outline:active{transform:translateY(1px)}"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Field ground, ink-3 boundary, water border and 1px ring on focus.",
+      "html": "<input class=\"ds-input\" placeholder=\"Filter issues\" />",
+      "css": ".ds-input{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;height:36px;width:240px;padding:4px 10px;border:1px solid var(--control);border-radius:3px;background:var(--field);color:var(--ink);font-size:14px;outline:none;caret-color:var(--water);transition:border-color 160ms cubic-bezier(0.22,1,0.36,1),box-shadow 160ms cubic-bezier(0.22,1,0.36,1)}.ds-input::placeholder{color:var(--ink-2)}.ds-input:focus-visible{border-color:var(--water);box-shadow:0 0 0 1px var(--water)}"
+    },
+    {
+      "name": "Legend Nav",
+      "kind": "nav",
+      "refersTo": "nav-row",
+      "description": "The legend panel: caps heading and project rows as legend entries (swatch, key, name).",
+      "html": "<nav class=\"ds-nav\"><div class=\"ds-nav-caps\">Projects</div><a class=\"ds-nav-row ds-nav-active\" href=\"#\"><span class=\"ds-nav-sw\" style=\"background:var(--label-green)\"></span><span class=\"ds-nav-key\">API</span>Lock Option</a><a class=\"ds-nav-row\" href=\"#\"><span class=\"ds-nav-sw\" style=\"background:var(--label-orange)\"></span><span class=\"ds-nav-key\">WEB</span>Provider Cancel</a></nav>",
+      "css": ".ds-nav{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;width:224px;padding:8px;background:var(--legend);color:var(--ink);font-size:14px}.ds-nav-caps{height:28px;display:flex;align-items:center;padding:0 8px;font-size:10.5px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:var(--ink-2)}.ds-nav-row{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:3px;color:inherit;text-decoration:none;outline:none;transition:background-color 160ms cubic-bezier(0.22,1,0.36,1)}.ds-nav-row:hover{background:var(--hover)}.ds-nav-row:focus-visible{outline:2px solid var(--water);outline-offset:-2px}.ds-nav-active{background:var(--sidebar-accent);font-weight:600}.ds-nav-sw{width:10px;height:10px;margin:0 3px;border-radius:1px}.ds-nav-key{width:36px;font-size:12px;font-weight:600;letter-spacing:0.03em;font-variant-numeric:tabular-nums;color:var(--ink-2)}.ds-nav-active .ds-nav-key{color:var(--ink)}"
+    },
+    {
+      "name": "List Row",
+      "kind": "custom",
+      "refersTo": "list-row",
+      "description": "A 40px issue row: key, status symbol, title, date. Hover tint; J/K focus is the selected tint plus a full inset water outline; a pending key is dotted.",
+      "html": "<div><a class=\"ds-row\" href=\"#\"><span class=\"ds-row-key\">API-5</span><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--status-started)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/><path d=\"M8 4.5A3.5 3.5 0 0 1 8 11.5Z\" fill=\"var(--status-started)\" stroke=\"none\"/></svg><span>Optimize template across build billing support</span><span class=\"ds-row-date\">Oct 23</span></a><a class=\"ds-row\" href=\"#\"><span class=\"ds-row-key ds-unconfirmed\">API-?</span><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--status-unstarted)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/></svg><span>A new issue the server has not confirmed yet</span><span class=\"ds-row-date\">Dec 13</span></a></div>",
+      "css": ".ds-row{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:grid;grid-template-columns:64px 16px minmax(0,1fr) 56px;column-gap:12px;align-items:center;height:40px;padding:0 16px;border-bottom:1px solid var(--rule);background:var(--sheet);color:var(--ink);font-size:14px;text-decoration:none;outline:none}.ds-row:hover{background:var(--hover)}.ds-row:focus-visible{background:var(--selected);outline:2px solid var(--water);outline-offset:-2px}.ds-row-key{font-size:12px;font-weight:600;letter-spacing:0.03em;font-variant-numeric:tabular-nums;color:var(--ink-2)}.ds-row-date{text-align:right;font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}.ds-unconfirmed{text-decoration:underline dotted var(--ink-3);text-decoration-thickness:1px;text-underline-offset:3px}"
+    },
+    {
+      "name": "Legend Strip",
+      "kind": "custom",
+      "description": "The signature: each state's symbol, name and count in one hairline-ruled key under the page header.",
+      "html": "<nav class=\"ds-strip\"><span class=\"ds-strip-caps\">Legend</span><span class=\"ds-strip-key\"><button class=\"ds-strip-e\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--status-started)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/><path d=\"M8 4.5A3.5 3.5 0 0 1 8 11.5Z\" fill=\"var(--status-started)\" stroke=\"none\"/></svg>In Progress <b>13</b></button><button class=\"ds-strip-e\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--status-unstarted)\" stroke-width=\"1.5\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/></svg>Todo <b>9</b></button><button class=\"ds-strip-e\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"var(--status-completed)\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"8\" cy=\"8\" r=\"6.25\"/><path d=\"M5.4 8.2l1.8 1.8 3.4-3.6\"/></svg>Done <b>6</b></button></span></nav>",
+      "css": ".ds-strip{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:flex;align-items:center;gap:12px;height:40px;padding:0 16px;border-bottom:1px solid var(--rule);background:var(--sheet);color:var(--ink);font-size:14px}.ds-strip-caps{font-size:10.5px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:var(--ink-2)}.ds-strip-key{display:flex;border:1px solid var(--rule);border-radius:3px;background:var(--field)}.ds-strip-e{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border:0;background:none;font:inherit;color:inherit;cursor:pointer;transition:background-color 160ms cubic-bezier(0.22,1,0.36,1)}.ds-strip-e+.ds-strip-e{border-left:1px solid var(--rule)}.ds-strip-e:hover{background:var(--hover)}.ds-strip-e:focus-visible{outline:2px solid var(--water);outline-offset:-2px}.ds-strip-e b{font-weight:600;font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "Label Chip",
+      "kind": "chip",
+      "refersTo": "label-chip",
+      "description": "Ink text on field with the label colour only in an 8px swatch (the chip contrast rule); at most two, then +n.",
+      "html": "<span class=\"ds-chip\"><i style=\"background:var(--label-teal)\"></i>backend</span> <span class=\"ds-chip\"><i style=\"background:var(--label-rose)\"></i>design</span> <span class=\"ds-chip\">+2</span>",
+      "css": ".ds-chip{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 6px;border:1px solid var(--rule);border-radius:3px;background:var(--field);color:var(--ink);font-size:11.5px;font-weight:600;white-space:nowrap}.ds-chip i{width:8px;height:8px;border-radius:2px}"
+    },
+    {
+      "name": "Agent Badge",
+      "kind": "chip",
+      "refersTo": "agent-badge",
+      "description": "After an actor's name when a coding agent acted for them.",
+      "html": "<span class=\"ds-agent-wrap\">Ana Ruiz <span class=\"ds-agent\">via Claude Code</span></span>",
+      "css": ".ds-agent-wrap{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;font-size:14px;color:var(--ink)}.ds-agent{display:inline-flex;align-items:center;height:18px;padding:0 5px;border:1px solid var(--rule);border-radius:3px;color:var(--ink-2);font-size:10.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase}"
+    },
+    {
+      "name": "Toast",
+      "kind": "custom",
+      "description": "A floating overlay; the rejected-change toast is the error toast: urgent icon, ink text.",
+      "html": "<div class=\"ds-toast\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"var(--urgent)\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z\"/><path d=\"m15 9-6 6M9 9l6 6\"/></svg>Change rejected: you can no longer edit this issue.</div>",
+      "css": ".ds-toast{font-family:\"Source Sans 3 Variable\",\"Source Sans 3\",system-ui,sans-serif;display:flex;align-items:center;gap:8px;width:340px;padding:14px 16px;border:1px solid var(--rule);border-radius:3px;background:var(--popover);color:var(--ink);font-size:14px;box-shadow:var(--overlay-shadow)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Survey Sheet",
+    "overview": "The workspace reads like a survey sheet. One fixed legend gives every workflow state, priority, label and project exactly one colour and one symbol, and a key such as `API-12` finds an issue the way a grid reference finds a place. Light is the sheet: a warm off-white ground, a slightly darker legend panel on the left, near-black ink and hairline rules. Dark is the night edition of the same sheet: the same legend, inks lightened for a dark ground. Both follow `prefers-color-scheme`; there is no theme switch.\n\nThe system is dense and quiet because the product is kept open all day and must feel as fast as it is. Rows are 40px, labels are small, and colour is spent only where it carries meaning from the legend. Decoration that suggests slowness is refused: no gradients, no glass or backdrop blur, no shadows on anything that sits on the sheet, no load choreography. It also refuses the category default of grey chrome with one violet accent: there is no violet anywhere.\n\nValues live in `apps/web/src/index.css` (the world's own names first, then the shadcn/ui semantic names mapped onto them). The server-rendered refusal page in `apps/worker/src/auth/oauth.ts` repeats the same values literally, light and dark; keep the two in step.",
+    "keyCharacteristics": [
+      "One face, Source Sans 3, self-hosted; keys in the same sans with tabular numerals.",
+      "One meaning per colour: water blue acts, wood green is done, contour brown is high, red-brown is urgent, ochre is in progress.",
+      "Every state and priority is a shape as well as a colour.",
+      "Hairline rules and tonal grounds carry structure; shadows exist only on floating overlays.",
+      "A 3px radius on every box, 2px on the smallest marks; avatars are the only circles.",
+      "A double neat-line (two hairlines 2px apart) along the top of the work area."
+    ],
+    "rules": [
+      {
+        "name": "The One Meaning Rule",
+        "body": "A legend colour means one thing everywhere. Contour brown is high priority, so in-progress is ochre; water is the only action and selection colour. Never borrow a legend ink for decoration.",
+        "section": "colors"
+      },
+      {
+        "name": "The Shape-and-Colour Rule",
+        "body": "A state, priority or label is never colour alone: states and priorities carry their shape, labels carry their name beside the swatch.",
+        "section": "colors"
+      },
+      {
+        "name": "The Chip Contrast Rule",
+        "body": "A label colour never carries text and never sits behind text. It appears only as an 8px square swatch before ink text on the field ground, so text contrast is ink on field whatever the key, and every swatch holds at least 3:1 against sheet, legend and field in both editions (measured at least 4.0:1 light, 5.3:1 night).",
+        "section": "colors"
+      },
+      {
+        "name": "The Water-Is-Rare Rule",
+        "body": "One water-blue fill per screen: the primary action. Everything else water touches is a ring, a tint, a 2px line or a link.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Face Rule",
+        "body": "Source Sans 3 is the only face. Monospace is for code in markdown, never for keys, numbers or chrome.",
+        "section": "typography"
+      },
+      {
+        "name": "The Grid Reference Rule",
+        "body": "Keys are set in the sans at 600 with tabular numerals and slight tracking, in fixed-width columns (64px in list rows, 36px in the sidebar), so they align down the sheet like grid references.",
+        "section": "typography"
+      },
+      {
+        "name": "The Density Rule",
+        "body": "List rows are 40px, nav rows 32px, group bands 34px. On coarse pointers and in the drawer, every row, group band, menu item, button, icon button and input grows to 44px; density never wins over touch.",
+        "section": "layout"
+      },
+      {
+        "name": "The Overlays-Only Rule",
+        "body": "If it sits on the sheet, it has no shadow. Cards, outline buttons and inputs are separated by rules, not lift.",
+        "section": "elevation"
+      },
+      {
+        "name": "The No-Glass Rule",
+        "body": "No backdrop blur, no translucency on surfaces; scrims are flat tints.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** give every state and priority its legend shape and its legend colour together, from `StatusIcon` and `PriorityIcon`.",
+      "**Do** set keys with `key-ref` in fixed-width columns (64px in rows, 36px in the sidebar).",
+      "**Do** use water-text, not water, whenever water is small text.",
+      "**Do** keep ink-3 for symbols and boundaries; secondary text is ink-2.",
+      "**Do** grow every row, menu item, button and input to 44px on coarse pointers and in the drawer.",
+      "**Do** mark unconfirmed values with the dotted `unconfirmed` underline and nothing else.",
+      "**Do** keep the refusal page in `oauth.ts` in step with `index.css` when a value changes."
+    ],
+    "donts": [
+      "**Don't** use violet, gradients, glass or backdrop blur anywhere.",
+      "**Don't** put a shadow on anything that sits on the sheet; shadows are for floating overlays.",
+      "**Don't** put text on a label colour or a label colour behind text.",
+      "**Don't** mark focus or selection with a one-sided coloured bar; use the tint and the full outline or the checkbox.",
+      "**Don't** show a spinner for a pending change or a navigation.",
+      "**Don't** use monospace for keys, numbers or chrome.",
+      "**Don't** fetch fonts from a CDN; the face is bundled.",
+      "**Don't** animate on load or give an entrance to the command palette."
+    ]
+  }
+}

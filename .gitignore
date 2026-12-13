@@ -10,3 +10,7 @@ playwright-report
 .superpowers/
 seed.json
 *.seed.json
+
+# impeccable runtime output (screenshots, hook cache)
+.impeccable/hook.cache.json
+apps/web/.impeccable/review/
