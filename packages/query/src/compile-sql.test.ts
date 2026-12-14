@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compileFacetSql, compileToSql, hasFreeText, SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE, searchPaging } from "./compile-sql";
+import { randomQueries } from "../test/random-query";
+import { compileFacetSql, compileToSql, costlyClauses, hasFreeText, SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE, searchPaging, worstCaseCost } from "./compile-sql";
 import { parseQuery } from "./parse";
 import { memberNameIndex, resolveQuery, type ResolveContext, type ResolvedQuery } from "./resolve";
 
@@ -249,6 +250,64 @@ describe("compileToSql", () => {
     expect(sqlOf("-login", { withRank: true }).sql).toMatch(/^SELECT i\.\* FROM issues i\n/);
     expect(sqlOf("state: open", { withRank: true }).sql).toMatch(/^SELECT i\.\* FROM issues i\n/);
     expect(sqlOf("login", { withRank: true }).params).toEqual(sqlOf("login").params);
+  });
+});
+
+describe("costlyClauses and worstCaseCost", () => {
+  const cost = (q: string) => costlyClauses(resolve(q));
+  const ast = (q: string) => {
+    const r = parseQuery(q);
+    if (!r.ok) throw new Error(q);
+    return r.ast;
+  };
+
+  it("count the per-candidate subqueries the compiled SQL evaluates", () => {
+    // Columns and the ranked join cost nothing.
+    expect(cost("")).toBe(0);
+    expect(cost("state: open priority: high assignee: me updated: >now-7d login bug")).toBe(0);
+    // A label value list is one, `empty` is one more.
+    expect(cost("label: bug")).toBe(1);
+    expect(cost("-label: bug, wontfix")).toBe(1);
+    expect(cost("label: empty")).toBe(1);
+    expect(cost("label: bug, empty")).toBe(2);
+    expect(cost("-label: bug, empty")).toBe(2);
+    // A free-text group under not or or is one FTS5 lookup.
+    expect(cost("-cache")).toBe(1);
+    expect(cost("-(cache sync)")).toBe(1);
+    expect(cost("-cache -sync")).toBe(2);
+    expect(cost("cache or state: open")).toBe(1);
+    expect(cost("cache or sync")).toBe(2);
+    // A key term is its own lookup wherever it is, beside the ranked join too.
+    expect(cost("WEB-12")).toBe(1);
+    expect(cost("web-1*")).toBe(1);
+    expect(cost("crash WEB-12")).toBe(1);
+    expect(cost("WEB-1* WEB-1*")).toBe(2);
+    expect(cost("-(cache WEB-12)")).toBe(2);
+    // What resolves to nothing compiles to nothing.
+    expect(cost("label: nosuch")).toBe(0);
+    expect(cost("NOPE-12")).toBe(0); // plain text: it ranks through the join
+  });
+
+  it("worstCaseCost counts as if every label and project key existed", () => {
+    expect(worstCaseCost(ast("label: nosuch"))).toBe(1);
+    expect(worstCaseCost(ast("label: a, empty -label: b"))).toBe(3);
+    expect(worstCaseCost(ast("NOPE-12 crash"))).toBe(1);
+    expect(worstCaseCost(ast("WEB-1* WEB-1* -(x API-2)"))).toBe(4);
+    expect(worstCaseCost(ast("state: nosuch assignee: nobody login"))).toBe(0);
+    for (const q of ["label: bug, empty", "-cache WEB-12", "crash"]) expect(worstCaseCost(ast(q)), q).toBe(cost(q));
+  });
+
+  it("equals the subqueries in the compiled statement, over random queries", () => {
+    let checked = 0;
+    for (const q of randomQueries(7, 2000)) {
+      const r = parseQuery(q);
+      if (!r.ok) continue;
+      const resolved = resolveQuery(r.ast, ctx);
+      const { sql } = compileToSql(resolved, { ...opts, includeArchived: true, ...(searchPaging(resolved) === "offset" ? { offset: 0 } : {}) });
+      expect(costlyClauses(resolved), q).toBe((sql.match(/\(SELECT /g) ?? []).length);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(500);
   });
 });
 

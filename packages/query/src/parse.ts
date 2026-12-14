@@ -18,9 +18,27 @@ export const QUERY_MAX_LENGTH = 1000;
  * Most terms in a query: each field value (`state: a, b` is two) and each free-text term (a word or a quoted
  * phrase). The next one is a parse error at its start. Keeps every query inside SQLite's expression depth
  * limit (100 in workerd; 48 top-level `label:` terms already failed to prepare, Task 3.6). The server also caps
- * costly clauses for CPU (SERVER_SEARCH_MAX_COSTLY_CLAUSES); the client does not.
+ * costly clauses and terms for CPU (SERVER_SEARCH_MAX_COSTLY_CLAUSES, SERVER_SEARCH_MAX_TERMS); the client does not.
  */
 export const QUERY_MAX_TERMS = 32;
+
+/**
+ * The terms of a parsed query, counted as the parser counts them against QUERY_MAX_TERMS: each field value item
+ * (a date range `a..b` is one item, though the AST holds both ends) and each free-text term.
+ */
+export function queryTerms(ast: QueryNode): number {
+  switch (ast.kind) {
+    case "and":
+    case "or":
+      return ast.children.reduce((n, c) => n + queryTerms(c), 0);
+    case "not":
+      return queryTerms(ast.child);
+    case "field":
+      return ast.op === ".." ? 1 : ast.values.length;
+    case "text":
+      return ast.terms.length;
+  }
+}
 
 export function parseQuery(input: string): ParseResult {
   if (input.length > QUERY_MAX_LENGTH) {

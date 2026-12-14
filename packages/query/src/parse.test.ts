@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { randomQueries } from "../test/random-query";
 import type { Field, QueryNode, Value } from "./ast";
-import { parseQuery, QUERY_MAX_LENGTH, QUERY_MAX_TERMS } from "./parse";
+import { parseQuery, queryTerms, QUERY_MAX_LENGTH, QUERY_MAX_TERMS } from "./parse";
 
 const t = (value: string): Value => ({ kind: "text", value });
 const me: Value = { kind: "me" };
@@ -172,6 +172,28 @@ describe("parseQuery", () => {
     const r = parseQuery(mixed);
     expect(r).toEqual({ ok: false, error: { message: `the query has more than ${QUERY_MAX_TERMS} terms`, offset: mixed.indexOf("z)") } });
     expect(parseQuery(mixed.replace(" or z", ""))).toMatchObject({ ok: true });
+  });
+
+  it("queryTerms counts terms as the parser does", () => {
+    const ast = (q: string) => {
+      const r = parseQuery(q);
+      if (!r.ok) throw new Error(q);
+      return r.ast;
+    };
+    expect(queryTerms(ast("state: a, b created: 2026-01-01..2026-02-01 updated: >now-7d login \"two words\" -x"))).toBe(7);
+    // Over random queries: topped up to exactly QUERY_MAX_TERMS by queryTerms the query parses; one more does not.
+    let checked = 0;
+    for (const q of randomQueries(3, 2000)) {
+      const r = parseQuery(q);
+      if (!r.ok || q.length > 600) continue;
+      const room = QUERY_MAX_TERMS - queryTerms(r.ast);
+      if (room < 1) continue;
+      const full = `${q} ${Array.from({ length: room }, () => "w").join(" ")}`;
+      expect(parseQuery(full).ok, full).toBe(true);
+      expect(parseQuery(`${full} w`), full).toMatchObject({ ok: false, error: { message: `the query has more than ${QUERY_MAX_TERMS} terms` } });
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(300);
   });
 
   it("a meaningful share of the random queries parse ok", () => {

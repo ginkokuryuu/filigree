@@ -185,7 +185,8 @@ function resolveField(node: Extract<QueryNode, { kind: "field" }>, ctx: ResolveC
   }
 }
 
-const KEY_TERM = /^([A-Za-z][A-Za-z0-9]*)-(\d+)(\*)?$/;
+/** A free-text term naming an issue key: `WEB-12`, `web-1*`. */
+export const KEY_TERM = /^([A-Za-z][A-Za-z0-9]*)-(\d+)(\*)?$/;
 
 function resolveTerm(text: string, projectIds: Map<string, string>): ResolvedTerm {
   const m = KEY_TERM.exec(text);

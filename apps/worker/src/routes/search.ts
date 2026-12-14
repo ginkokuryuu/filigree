@@ -9,10 +9,10 @@
 //
 // The contract callers (Task 3.7, MCP) rely on:
 // - `q` is at most QUERY_MAX_LENGTH characters and QUERY_MAX_TERMS terms; more is a 400 parse error with its offset.
-// - Server search also takes at most SERVER_SEARCH_MAX_COSTLY_CLAUSES costly clauses (`label:` clauses and free-text
-//   groups under `not`/`or`); more is 400 `{ error: { message: "Server search allows at most N label filters or
-//   negated/alternative text terms", offset: 0 } }`. The AST carries no source offsets, so the offset is 0.
-//   Checked here, before any object request, and again by the object.
+// - Server search also takes at most SERVER_SEARCH_MAX_TERMS terms and SERVER_SEARCH_MAX_COSTLY_CLAUSES costly
+//   clauses (per-row subqueries: `label:` value lists, `label: empty`, issue keys, free text under `not`/`or`);
+//   more is 400 `{ error: { message: "Server search allows at most …", offset: 0 } }`. The AST carries no source
+//   offsets, so the offset is 0. Checked here, before any object request, and again by the object.
 // - A page is exactly 50 with no lookahead, so the last page may be empty: a full page always has a `nextCursor`.
 //   An empty `cursor=` is the first page.
 // - Free text pages by offset up to 500 results; `capped` is true when paging stops there, including at exactly 500.

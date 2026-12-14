@@ -134,13 +134,21 @@ each rule below says what both do.
 
 ### Server search
 
-The search API (Task 3.6) takes at most `SERVER_SEARCH_MAX_COSTLY_CLAUSES` (2) costly clauses. A costly clause is
-each `label:` field clause, negated or not (`label: a, b` is one), and each free-text group under `not` or `or`
-(`-cache -sync` is two, `-(cache sync)` one): each compiles to its own subquery probed per candidate issue. Free
-text in the top-level AND ranks through the FTS5 join and is not costly. One more is a 400
-`{ error: { message: "Server search allows at most 2 label filters or negated/alternative text terms", offset: 0 } }`:
-the AST carries no source offsets, so the offset is 0. The Worker route checks it before any object request and the
-object checks it again before compiling. It is a CPU guard for the server only; the client compiler has no such cap.
+The search API (Task 3.6) adds two CPU guards of its own, below the parser's caps. The client compiler has neither.
+
+- `SERVER_SEARCH_MAX_TERMS` (12): terms counted as the parser counts them (`queryTerms`). More is a 400
+  `{ error: { message: "Server search allows at most 12 terms", offset: 0 } }`.
+- `SERVER_SEARCH_MAX_COSTLY_CLAUSES` (2): a costly clause is a subquery the compiled SQL evaluates per candidate issue,
+  counted by `costlyClauses` from the compiler's own fragments: each `label:` value list (`label: a, b` is one), each
+  `label: empty` lookup (so `label: a, empty` is two), each issue-key term (`WEB-12`, `WEB-1*`) wherever it is, and
+  each free-text group under `not` or `or` (`-cache -sync` is two, `-(cache sync)` one). Free text in the
+  top-level AND ranks through the FTS5 join and costs nothing; structured fields compare columns and cost nothing.
+  The guard counts as if every label and project key the query names existed (`worstCaseCost`), so the answer is
+  the same for every caller. More is a 400
+  `{ error: { message: "Server search allows at most 2 label filters, issue keys or negated/alternative text terms", offset: 0 } }`.
+
+The AST carries no source offsets, so both errors are at offset 0. The Worker route checks them before any object
+request and the object checks them again before compiling.
 
 ## Errors
 

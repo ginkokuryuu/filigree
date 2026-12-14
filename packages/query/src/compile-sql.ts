@@ -8,7 +8,9 @@
 // explicitly (`assignee_id IS NULL OR assignee_id <> ?`), so a missing assignee is "not in the list".
 
 import { compileTerm, type CompiledTerm } from "./compile-client";
-import { EPOCH_MAX, EPOCH_MIN, type IssueKeyAlt, type ResolvedQuery } from "./resolve";
+import { labelNameKey } from "@filigree/domain";
+import type { QueryNode } from "./ast";
+import { EPOCH_MAX, EPOCH_MIN, KEY_TERM, resolveQuery, type IssueKeyAlt, type ResolveContext, type ResolvedQuery } from "./resolve";
 
 /** Issues per search page (Global Constraints: search pages are `LIMIT 50`). The server passes exactly this. */
 export const SEARCH_PAGE_SIZE = 50;
@@ -42,8 +44,14 @@ export type SearchSqlOptions = SqlOptions & {
 
 export type FacetField = "state" | "assignee" | "priority" | "label";
 
-/** A piece of SQL and its parameters, in order. */
-type Frag = { sql: string; params: unknown[] };
+/**
+ * A piece of SQL and its parameters, in order. `cost`: the subqueries it holds that are evaluated per candidate
+ * issue (a label list or label EXISTS, an FTS5 lookup outside the ranked join); 0 when absent. `costlyClauses`
+ * reads it, so the count is taken from exactly the SQL the compiler emits.
+ */
+type Frag = { sql: string; params: unknown[]; cost?: number };
+
+const costOf = (parts: readonly Frag[]): number => parts.reduce((n, p) => n + (p.cost ?? 0), 0);
 
 const TRUE: Frag = { sql: "1", params: [] };
 const FALSE: Frag = { sql: "0", params: [] };
@@ -53,7 +61,7 @@ function and(parts: Frag[]): Frag {
   if (kept.some((p) => p.sql === "0")) return FALSE;
   if (kept.length === 0) return TRUE;
   if (kept.length === 1) return kept[0]!;
-  return { sql: `(${kept.map((p) => p.sql).join(" AND ")})`, params: kept.flatMap((p) => p.params) };
+  return { sql: `(${kept.map((p) => p.sql).join(" AND ")})`, params: kept.flatMap((p) => p.params), cost: costOf(kept) };
 }
 
 function or(parts: Frag[]): Frag {
@@ -61,7 +69,7 @@ function or(parts: Frag[]): Frag {
   if (kept.some((p) => p.sql === "1")) return TRUE;
   if (kept.length === 0) return FALSE;
   if (kept.length === 1) return kept[0]!;
-  return { sql: `(${kept.map((p) => p.sql).join(" OR ")})`, params: kept.flatMap((p) => p.params) };
+  return { sql: `(${kept.map((p) => p.sql).join(" OR ")})`, params: kept.flatMap((p) => p.params), cost: costOf(kept) };
 }
 
 /**
@@ -78,6 +86,8 @@ function inList(col: string, values: readonly unknown[], neg: boolean): Frag {
 }
 
 const LABELS_OF = "SELECT 1 FROM issue_labels WHERE issue_id = i.id";
+/** `label: empty`: the issue has no labels (`neg`: has some). A per-candidate lookup, so it costs 1. */
+const noLabels = (neg: boolean): Frag => ({ sql: `${neg ? "EXISTS" : "NOT EXISTS"} (${LABELS_OF})`, params: [], cost: 1 });
 
 /**
  * One FTS5 phrase per term: its tokens double-quoted (a `"` doubled, though tokens never hold one), a prefix
@@ -92,7 +102,7 @@ const matchString = (terms: readonly CompiledTerm[]): string => terms.map(phrase
 
 /** The issue's FTS5 document matches (`neg`: does not). Two-valued: the subquery's rowids are never NULL. */
 function ftsIn(match: string, neg: boolean): Frag {
-  return { sql: `i.rowid ${neg ? "NOT IN" : "IN"} (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?)`, params: [match] };
+  return { sql: `i.rowid ${neg ? "NOT IN" : "IN"} (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?)`, params: [match], cost: 1 };
 }
 
 /**
@@ -151,10 +161,11 @@ function compile(q: ResolvedQuery, neg: boolean, top: boolean, ctx: Ctx): Frag {
           : {
               sql: `i.id ${neg ? "NOT IN" : "IN"} (SELECT issue_id FROM issue_labels WHERE label_id ${q.ids.length === 1 ? "= ?" : `IN (${q.ids.map(() => "?").join(", ")})`})`,
               params: [...q.ids],
+              cost: 1,
             };
-      if (!neg) return or([any, q.none ? { sql: `NOT EXISTS (${LABELS_OF})`, params: [] } : FALSE]);
+      if (!neg) return or([any, q.none ? noLabels(false) : FALSE]);
       const notAny: Frag = any === FALSE ? TRUE : any;
-      return and([notAny, q.none ? { sql: `EXISTS (${LABELS_OF})`, params: [] } : TRUE]);
+      return and([notAny, q.none ? noLabels(true) : TRUE]);
     }
     case "date": {
       const col = q.field === "created" ? "i.created_at" : "i.updated_at";
@@ -190,6 +201,50 @@ function compile(q: ResolvedQuery, neg: boolean, top: boolean, ctx: Ctx): Frag {
 function topClauses(q: ResolvedQuery, ctx: Ctx): Frag[] {
   if (q.kind === "and") return q.children.flatMap((c) => topClauses(c, ctx));
   return [compile(q, false, true, ctx)];
+}
+
+/**
+ * The subqueries the compiled WHERE evaluates per candidate issue, for the server's cost guard (Task 3.6): each
+ * label value list (`label: a, b` is one), each `label: empty` lookup (so `label: a, empty` is two), and each
+ * FTS5 lookup outside the ranked join: a free-text group under `not` or `or`, and every term carrying an issue
+ * key, wherever it is (its text alternative is a lookup of its own). Free text in the top-level AND ranks through
+ * the join and costs nothing; structured fields compare columns and cost nothing. Taken from the fragments
+ * `compileToSql` builds, after constant folding, so the count is the statement's own.
+ */
+export function costlyClauses(q: ResolvedQuery): number {
+  return costOf(topClauses(q, { join: [] }));
+}
+
+/**
+ * `costlyClauses` of the query resolved as if every label and project key it names existed: the most subqueries
+ * it can compile to, whoever asks. The server checks this before resolving (the Worker cannot resolve), so the
+ * answer never depends on which labels or projects exist or are visible.
+ */
+export function worstCaseCost(ast: QueryNode): number {
+  const labels = new Map<string, string>();
+  const projects = new Map<string, string>();
+  const walk = (n: QueryNode): void => {
+    switch (n.kind) {
+      case "and":
+      case "or":
+        n.children.forEach(walk);
+        return;
+      case "not":
+        walk(n.child);
+        return;
+      case "field":
+        if (n.field === "label") for (const v of n.values) if (v.kind === "text") labels.set(labelNameKey(v.value), `label-${labels.size}`);
+        return;
+      case "text":
+        for (const t of n.terms) {
+          const key = KEY_TERM.exec(t);
+          if (key) projects.set(key[1]!, `project-${projects.size}`);
+        }
+    }
+  };
+  walk(ast);
+  const ctx: ResolveContext = { me: "", now: 0, projectsByKey: projects, membersByName: new Map(), statesByName: new Map(), labelsByName: labels };
+  return costlyClauses(resolveQuery(ast, ctx));
 }
 
 /** Whether the query has free text anywhere (a term with tokens or a key): it then needs the FTS5 index. */

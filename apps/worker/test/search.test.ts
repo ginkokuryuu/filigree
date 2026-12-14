@@ -4,7 +4,7 @@
 // Task 3.4 SQL. Structured queries page by keyset, free text by offset up to the 500-result cap.
 import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { compileToPredicate, parseQuery, QUERY_MAX_LENGTH, QUERY_MAX_TERMS, resolveQuery, SEARCH_PAGE_SIZE, type FacetField, type QueryNode } from "@filigree/query";
+import { compileToPredicate, parseQuery, QUERY_MAX_LENGTH, QUERY_MAX_TERMS, resolveQuery, SEARCH_PAGE_SIZE, worstCaseCost, type FacetField, type QueryNode } from "@filigree/query";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION, type Actor, type Op, type Transaction } from "@filigree/sync";
 import { describe, expect, it } from "vitest";
 import {
@@ -19,7 +19,7 @@ import {
 } from "../src/workspace/cross-project";
 import { migrate } from "../src/workspace/migrate";
 import { WORKSPACE_MIGRATIONS } from "../src/workspace/schema";
-import { costlyClauses, SERVER_SEARCH_MAX_COSTLY_CLAUSES, type FacetCount, type HostCursor, type HostSearchPage, type SearchIssue } from "../src/workspace/search";
+import { SERVER_SEARCH_MAX_COSTLY_CLAUSES, SERVER_SEARCH_MAX_TERMS, type FacetCount, type HostCursor, type HostSearchPage, type SearchIssue } from "../src/workspace/search";
 import { addMember, addProject, createWorkspace, okSubmit, ORIGIN, signIn, undoV9, type Stub } from "./helpers";
 
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
@@ -242,8 +242,20 @@ describe("search API", () => {
     const ws = await setup();
     await insertIssues(ws, [{ title: "Widget" }]);
     const terms = (n: number) => Array.from({ length: n }, (_, i) => `-state: s${i}`).join(" ");
-    const atTerms = terms(QUERY_MAX_TERMS);
-    const overTerms = `${atTerms} widget`;
+    // The parser's cap (32, client and server alike) is a parse error at the extra term; the server's own, lower
+    // term cap answers 400 at offset 0 for anything between the two.
+    const atTerms = terms(SERVER_SEARCH_MAX_TERMS);
+    const parserCap = terms(QUERY_MAX_TERMS);
+    expect(parseQuery(parserCap).ok).toBe(true);
+    for (const path of ["search", "facets"]) {
+      for (const q of [terms(SERVER_SEARCH_MAX_TERMS + 1), parserCap]) {
+        const res = await get(ws, path, { q, field: "state" });
+        expect(res.status, `${path} ${q.length}`).toBe(400);
+        expect(await res.json()).toEqual({ error: { message: `Server search allows at most ${SERVER_SEARCH_MAX_TERMS} terms`, offset: 0 } });
+      }
+    }
+    expect(await ws.stub.search(as(ws.owner), ast(parserCap), { projectIds: null, cursor: null })).toMatchObject({ error: "too_costly", offset: 0 });
+    const overTerms = `${parserCap} widget`;
     const atLength = `widget${" ".repeat(QUERY_MAX_LENGTH - "widget".length)}`;
     for (const path of ["search", "facets"]) {
       for (const [q, offset] of [
@@ -260,16 +272,15 @@ describe("search API", () => {
     expect(ids((await searchPage(ws, atLength)).issues)).toHaveLength(1);
   });
 
-  it("costly clauses are counted: label clauses, and free-text groups under not or or", () => {
-    const count = (q: string) => costlyClauses(ast(q));
+  it("the guard counts what the query compiles to, as if every label and project key existed", () => {
+    // The counting rules themselves are tested next to the compiler (packages/query compile-sql.test.ts).
+    const count = (q: string) => worstCaseCost(ast(q));
     expect(count("widget login state: Todo priority: high")).toBe(0); // top-level free text ranks through the join
-    expect(count("label: bug")).toBe(1);
-    expect(count("-label: bug, ui")).toBe(1); // one clause, however many values
-    expect(count("-cache")).toBe(1);
-    expect(count("-(cache sync login)")).toBe(1); // one group, one subquery
-    expect(count("-cache -sync")).toBe(2);
-    expect(count("cache or sync")).toBe(2);
-    expect(count("label: bug or -label: ui widget")).toBe(3);
+    expect(count("-label: bug, ui")).toBe(1); // one value list
+    expect(count("label: bug, empty")).toBe(2); // the list and the no-labels lookup
+    expect(count("WEB-1*")).toBe(1); // a key term, wherever it is
+    expect(count("NOSUCH-1 crash")).toBe(1); // counted as if NOSUCH existed: the same answer for every caller
+    expect(count("-(cache sync login)")).toBe(1);
     expect(count("(state: Todo or label: bug) -(widget gadget) login")).toBe(2);
   });
 
@@ -278,22 +289,31 @@ describe("search API", () => {
     const bug = await insertLabel(ws, "Bug");
     await insertIssues(ws, [{ title: "Widget", labels: [bug] }]);
     const max = SERVER_SEARCH_MAX_COSTLY_CLAUSES;
-    const message = `Server search allows at most ${max} label filters or negated/alternative text terms`;
+    const message = `Server search allows at most ${max} label filters, issue keys or negated/alternative text terms`;
     // One costly clause each; every one matches the issue (no other label, no "gadget" or "sprocket").
-    const units = ["label: bug", "-gadget", "-label: ui", "-(sprocket cog)", "(label: bug or zzz)"];
+    const units = ["label: bug", "-gadget", "-label: ui", "-(sprocket cog)", "-label: docs"];
     const of = (n: number) => `${units.slice(0, n).join(" ")} widget`;
-    expect(costlyClauses(ast(of(max)))).toBe(max);
-    expect(costlyClauses(ast(of(max + 1)))).toBe(max + 1);
-    const over = [of(max + 1), Array.from({ length: max + 1 }, (_, i) => `-w${i}`).join(" ")];
+    expect(worstCaseCost(ast(of(max)))).toBe(max);
+    expect(worstCaseCost(ast(of(max + 1)))).toBe(max + 1);
+    // Also: negated words, repeated key terms, and `label: x, empty` (two each).
+    const over = [
+      of(max + 1),
+      Array.from({ length: max + 1 }, (_, i) => `-w${i}`).join(" "),
+      Array.from({ length: max + 1 }, () => "WEB-1*").join(" "),
+      `label: bug, empty ${units.slice(1, max).join(" ")}`,
+    ];
+    for (const q of over) expect(worstCaseCost(ast(q)), q).toBe(max + 1);
+    const keysAtCap = Array.from({ length: max }, () => "WEB-1*").join(" ");
     for (const path of ["search", "facets"]) {
       for (const q of over) {
         const res = await get(ws, path, { q, field: "state" });
         expect(res.status, `${path} ${q}`).toBe(400);
         expect(await res.json(), `${path} ${q}`).toEqual({ error: { message, offset: 0 } });
       }
-      expect((await get(ws, path, { q: of(max), field: "state" })).status, `${path} at the cap`).toBe(200);
+      for (const q of [of(max), keysAtCap]) expect((await get(ws, path, { q, field: "state" })).status, `${path} at the cap: ${q}`).toBe(200);
     }
     expect(ids((await searchPage(ws, of(max))).issues)).toHaveLength(1);
+    expect(ids((await searchPage(ws, keysAtCap)).issues)).toHaveLength(1);
     // The object refuses too (the path MCP takes), before compiling anything.
     const actor = as(ws.owner);
     const refusal = { error: "too_costly", message, offset: 0 };

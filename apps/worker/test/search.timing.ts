@@ -8,10 +8,10 @@
 // rows (about 1 µs a row in rowid order, about 7 µs a row read through an index at random).
 import { env, runInDurableObject } from "cloudflare:test";
 import { generateWorkspace, PRESETS } from "@filigree/seed";
-import { parseQuery, QUERY_MAX_TERMS, type FacetField } from "@filigree/query";
+import { parseQuery, queryTerms, worstCaseCost, type FacetField } from "@filigree/query";
 import { describe, expect, it } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
-import { costlyClauses, facetsHost, searchHost, SERVER_SEARCH_MAX_COSTLY_CLAUSES, type HostCursor, type HostSearchPage } from "../src/workspace/search";
+import { facetsHost, searchHost, SERVER_SEARCH_MAX_COSTLY_CLAUSES, SERVER_SEARCH_MAX_TERMS, type HostCursor, type HostSearchPage } from "../src/workspace/search";
 import { createWorkspace, type Stub } from "./helpers";
 
 const DESIGN_LINE_MS = 7;
@@ -185,37 +185,56 @@ describe("search RPC CPU", { retry: 2, timeout: 60_000 }, () => {
     }
   });
 
-  it("the worst queries at both caps (QUERY_MAX_TERMS terms, SERVER_SEARCH_MAX_COSTLY_CLAUSES) stay under 10 ms", async () => {
-    // Controller ruling (Task 3.6, fix round 1): at both caps a server search is held to the 10 ms hard limit, not
-    // the 7 ms design line. The costly-clause cap was chosen by this test: at 3, "3 -label + 29 structured" measured
-    // 11 ms (8th of 9), so it is 2. The shapes are every one measured at the caps; each is exactly 32 terms where
-    // it can be, its costly clauses at the cap, the rest structured clauses or ranked free text (neither costly).
-    const c = SERVER_SEARCH_MAX_COSTLY_CLAUSES;
-    const STRUCT = ["-state: Done", "-priority: low", "-assignee: empty", "created: >2026-01-01", "-reporter: me", "updated: <2027-01-01", "-state: Canceled", "-priority: urgent"];
-    const struct = (n: number) => Array.from({ length: n }, (_, i) => STRUCT[i % STRUCT.length]).join(" ");
-    const labels = ["-label: Bug", "-label: Feature", "-label: Docs"].slice(0, c).join(" ");
-    const words = ["-cache", "-sync", "-login"].slice(0, c).join(" ");
-    const mixed = ["-label: Bug", "-cache", "-label: Feature"].slice(0, c).join(" ");
-    const anyOf = `(${["label: Bug", "label: Feature", "label: Docs"].slice(0, c).join(" or ")})`;
-    const shapes = [
-      labels,
-      `${labels} ${struct(QUERY_MAX_TERMS - c)}`,
-      `${labels} imp* ${struct(QUERY_MAX_TERMS - c - 1)}`,
-      `${labels} imp* support ${struct(QUERY_MAX_TERMS - c - 2)}`,
-      `${words} ${struct(QUERY_MAX_TERMS - c)}`,
-      `${words} imp* ${struct(QUERY_MAX_TERMS - c - 1)}`,
-      `${mixed} ${struct(QUERY_MAX_TERMS - c)}`,
-      `${anyOf} ${struct(QUERY_MAX_TERMS - c)}`,
-      `-label: empty ${labels.split(" -label")[0]} ${struct(QUERY_MAX_TERMS - 2)}`,
-      Array.from({ length: QUERY_MAX_TERMS }, (_, i) => `WEB-${i + 1}`).join(" "),
-      `imp* ${Array.from({ length: QUERY_MAX_TERMS - 1 }, (_, i) => `WEB-${i + 1}`).join(" ")}`,
-    ];
-    for (const q of shapes) {
+});
+
+// The worst queries at both caps (SERVER_SEARCH_MAX_TERMS, SERVER_SEARCH_MAX_COSTLY_CLAUSES), one test each, so each
+// shape gets its own retries as every other timing case does. Controller rulings (Task 3.6, fix rounds 1 and 2): at
+// both caps a server search is held to the 10 ms hard limit, not the 7 ms design line. These shapes chose both caps:
+// at 3 costly clauses "3 -label + 29 structured" measured 11 ms (8th of 9), so it is 2; at 32 terms, 2 costly
+// clauses + 30 clauses every row passes measured 11-12 ms, at 16 terms 10-11 ms, at 12 a median of at most 10 ms
+// and an 8th of 9 at 9-10 apart from isolated spikes, so server search takes 12. Every head costs exactly the cap
+// (`worstCaseCost`); each is timed alone, with filler every row passes (so every filler clause runs on every row),
+// with selective filler, and with a ranked term plus all-pass filler, to exactly the term cap.
+function atCapShapes(): string[] {
+  const c = SERVER_SEARCH_MAX_COSTLY_CLAUSES;
+  const terms = SERVER_SEARCH_MAX_TERMS;
+  const more = (n: number, xs: readonly string[]) => xs.slice(0, n).join(" ");
+  const negLabels = ["-label: Bug", "-label: Feature", "-label: Docs", "-label: Design"];
+  // [head, its terms]
+  const heads: [string, number][] = [
+    [more(c, negLabels), c],
+    [more(c, ["-cache", "-sync", "-login", "-router"]), c],
+    [more(c, ["-label: Bug", "-cache", "-label: Feature", "-sync"]), c],
+    [`(${["label: Bug", "label: Feature", "label: Docs", "label: Design"].slice(0, c).join(" or ")})`, c],
+    [Array.from({ length: c }, () => "WEB-1*").join(" "), c],
+    [`label: Bug, empty ${more(c - 2, negLabels.slice(1))}`.trim(), 2 + Math.max(0, c - 2)],
+    [`-label: Bug, empty ${more(c - 2, negLabels.slice(1))}`.trim(), 2 + Math.max(0, c - 2)],
+    [`label: empty ${more(c - 1, negLabels)}`, c],
+    [`(WEB-1* or cache) ${more(c - 2, negLabels)}`.trim(), 2 + Math.max(0, c - 2)],
+  ];
+  const cycle = (xs: readonly string[], n: number) => Array.from({ length: n }, (_, i) => xs[i % xs.length]).join(" ");
+  // Every seeded issue passes these: dates are all in 2026, and the owner (me) created and holds no issue.
+  const allPass = (n: number) => cycle(["created: >2025-01-01", "-reporter: me", "updated: <2030-01-01", "-assignee: me", "created: <2030-01-01", "updated: >2025-01-01"], n);
+  const selective = (n: number) => cycle(["-state: Done", "-priority: low", "-assignee: empty", "created: >2026-01-01", "-reporter: me", "updated: <2027-01-01", "-state: Canceled", "-priority: urgent"], n);
+  return heads.flatMap(([head, headTerms]) => [
+    head,
+    `${head} ${allPass(terms - headTerms)}`,
+    `${head} ${selective(terms - headTerms)}`,
+    `${head} imp* ${allPass(terms - headTerms - 1)}`,
+  ]);
+}
+
+describe("search RPC CPU at both caps", { retry: 2, timeout: 60_000 }, () => {
+  for (const q of atCapShapes()) {
+    it(`stays under 10 ms: ${q}`, async () => {
       const parsed = parseQuery(q);
       expect(parsed.ok, q).toBe(true);
-      if (parsed.ok) expect(costlyClauses(parsed.ast), q).toBeLessThanOrEqual(c);
+      if (parsed.ok) {
+        expect(queryTerms(parsed.ast), q).toBeLessThanOrEqual(SERVER_SEARCH_MAX_TERMS);
+        expect(worstCaseCost(parsed.ast), q).toBe(SERVER_SEARCH_MAX_COSTLY_CLAUSES);
+      }
       const { times, page } = await timeSearch(q);
-      expectUnderLine(times, `at the caps "${q.length > 70 ? `${q.slice(0, 70)}…` : q}" (${page.issues.length} on the page)`, HARD_LIMIT_MS);
-    }
-  });
+      expectUnderLine(times, `at the caps "${q.length > 90 ? `${q.slice(0, 90)}…` : q}" (${page.issues.length} on the page)`, HARD_LIMIT_MS);
+    });
+  }
 });

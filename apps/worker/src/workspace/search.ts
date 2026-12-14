@@ -21,6 +21,8 @@ import {
   type ResolveContext,
   type ResolvedQuery,
   type SearchPaging,
+  queryTerms,
+  worstCaseCost,
 } from "@filigree/query";
 import type { Actor } from "@filigree/sync";
 import { assertFtsReady, IndexBuildingError } from "./fts-backfill";
@@ -62,39 +64,35 @@ export const FACET_FIELDS: readonly FacetField[] = ["state", "assignee", "priori
 
 /**
  * Most costly clauses a server search or facets call takes: a CPU guard, server-only (the client compiler has
- * none). A costly clause is each `label:` field clause, negated or not (`label: a, b` is one), and each free-text
- * group under `not` or `or`: each is its own subquery (a pass over issue_labels, or an FTS5 MATCH outside the
- * ranked join) probed per candidate issue. Free text in the top-level AND ranks through the join and is not costly.
- * Controller ruling (Task 3.6): the value keeps the worst query at QUERY_MAX_TERMS (32) and this cap under the
- * 10 ms limit at 5,000 issues (search.timing.ts). 3 did not: 3 `-label:` clauses with 29 structured clauses
- * measured 11 ms (8th of 9); at 2 the worst shape measured 9 ms.
+ * none). A costly clause is a subquery the compiled SQL evaluates per candidate issue, counted by `worstCaseCost`
+ * (`@filigree/query`, from the compiler's own fragments): each `label:` value list, each `label: empty` (so
+ * `label: a, empty` is two), each issue-key term (`WEB-12`, `WEB-1*`) wherever it is, and each free-text group
+ * under `not` or `or`. Free text in the top-level AND ranks through the join and is not costly.
+ * Controller ruling (Task 3.6): the value keeps the worst query at the caps under the 10 ms limit at 5,000 issues
+ * (search.timing.ts). 3 did not: 3 `-label:` clauses with 29 structured clauses measured 11 ms (8th of 9).
  */
 export const SERVER_SEARCH_MAX_COSTLY_CLAUSES = 2;
 
-/** The costly clauses in a query (SERVER_SEARCH_MAX_COSTLY_CLAUSES). */
-export function costlyClauses(ast: QueryNode, underNotOrOr = false): number {
-  switch (ast.kind) {
-    case "and":
-      return ast.children.reduce((n, c) => n + costlyClauses(c, underNotOrOr), 0);
-    case "or":
-      return ast.children.reduce((n, c) => n + costlyClauses(c, true), 0);
-    case "not":
-      return costlyClauses(ast.child, true);
-    case "field":
-      return ast.field === "label" ? 1 : 0;
-    case "text":
-      return underNotOrOr ? 1 : 0;
-  }
-}
+/**
+ * Most terms (`queryTerms`, as the parser counts them) a server search or facets call takes, below the client's
+ * QUERY_MAX_TERMS (32): a CPU guard, server-only. Every structured clause is evaluated per candidate issue, so at the
+ * costly-clause cap 30 clauses every row passes took the worst head from 9 ms to 11-12 ms (8th of 9) at 5,000
+ * issues. At 16 the worst shape (`label: empty -label: Bug` + all-pass filler) measured 10-11 ms; at 12 every shape's
+ * median is at or under 10 ms and its 8th of 9 at 9-10, apart from isolated spikes (Task 3.6 fix round 2,
+ * search.timing.ts).
+ */
+export const SERVER_SEARCH_MAX_TERMS = 12;
 
 /**
- * The parse-style error for a query over SERVER_SEARCH_MAX_COSTLY_CLAUSES, or null. The AST carries no source
- * offsets, so the offset is 0 (the start of the query), not the extra clause's.
+ * The parse-style error for a query over SERVER_SEARCH_MAX_TERMS or SERVER_SEARCH_MAX_COSTLY_CLAUSES, or null.
+ * Costly clauses are counted as if every label and project key named existed, so the answer is the same for every
+ * caller. The AST carries no source offsets, so the offset is 0 (the start of the query), not the extra term's.
  */
 export function serverSearchGuard(ast: QueryNode): { message: string; offset: number } | null {
-  if (costlyClauses(ast) <= SERVER_SEARCH_MAX_COSTLY_CLAUSES) return null;
+  if (queryTerms(ast) > SERVER_SEARCH_MAX_TERMS) return { message: `Server search allows at most ${SERVER_SEARCH_MAX_TERMS} terms`, offset: 0 };
+  if (worstCaseCost(ast) <= SERVER_SEARCH_MAX_COSTLY_CLAUSES) return null;
   return {
-    message: `Server search allows at most ${SERVER_SEARCH_MAX_COSTLY_CLAUSES} label filters or negated/alternative text terms`,
+    message: `Server search allows at most ${SERVER_SEARCH_MAX_COSTLY_CLAUSES} label filters, issue keys or negated/alternative text terms`,
     offset: 0,
   };
 }

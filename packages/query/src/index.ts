@@ -1,5 +1,5 @@
 export * from "./ast";
-export { parseQuery, QUERY_MAX_LENGTH, QUERY_MAX_TERMS } from "./parse";
+export { parseQuery, queryTerms, QUERY_MAX_LENGTH, QUERY_MAX_TERMS } from "./parse";
 export { resolveQuery, memberNameIndex, EPOCH_MIN, EPOCH_MAX } from "./resolve";
 export type { ResolveContext, ResolvedQuery, ResolvedTerm, DateRange, IssueKeyAlt } from "./resolve";
 export { compileToPredicate, compileTerm } from "./compile-client";
@@ -7,5 +7,5 @@ export type { QueryIssue, IssueTokens, CompileOptions, IssuePredicate, CompiledT
 export { createTokenCache } from "./token-cache";
 export type { TokenCache } from "./token-cache";
 export { tokenize } from "./tokenize";
-export { compileToSql, compileFacetSql, hasFreeText, searchPaging, SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE } from "./compile-sql";
+export { compileToSql, compileFacetSql, costlyClauses, hasFreeText, searchPaging, worstCaseCost, SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE } from "./compile-sql";
 export type { SqlOptions, SearchSqlOptions, SearchPaging, FacetField } from "./compile-sql";
