@@ -3,7 +3,9 @@
 // never injects HTML, raw HTML in the source shows as the text it is (no `rehype-raw`), and a link keeps its
 // target only when that is an absolute http, https or mailto URL, or a place in the same document (a
 // footnote). An image shows inline only from this deployment's attachment route; another host's image is a
-// link to it, so no image request tells a third party who read the issue, or when.
+// link to it, so no image request tells a third party who read the issue, or when. A reference to an
+// attachment (a file URL of this deployment) shows as the file it points at when a `FileContext` says what
+// that is, and as "File removed" when it no longer shows; without a context it stays a plain image or link.
 //
 // A mention is the token `@[Name](userId)` (@filigree/domain), which markdown would read as a link. The
 // tokens are taken out before markdown parses the text, each replaced by a placeholder of private-use
@@ -11,9 +13,12 @@
 // mention never reaches link parsing or the link allowlist.
 import { mentionedUserIds, mentionPattern, type Member } from "@filigree/domain";
 import { observer } from "mobx-react-lite";
-import { useMemo } from "react";
+import { FileText } from "lucide-react";
+import { useContext, useMemo, type ContextType, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { FileContext } from "@/components/issues/file-context";
+import { fileUrl, formatBytes, parseFileUrl } from "@/components/issues/file-references";
 import { cn } from "@/lib/utils";
 
 /** The link targets kept: absolute http, https and mailto URLs, and a fragment of this document (footnotes). */
@@ -24,7 +29,7 @@ const WEB_URL = /^https?:/i;
 
 export const allowedUrl: UrlTransform = (url, key) => {
   if (key === "src") return ATTACHMENT_SRC.test(url) || WEB_URL.test(url) ? url : null;
-  return ALLOWED_HREF.test(url) ? url : null;
+  return ALLOWED_HREF.test(url) || parseFileUrl(url) !== null ? url : null;
 };
 
 // A mention's placeholder: OPEN, its index in the body's token list, CLOSE.
@@ -107,16 +112,78 @@ function remarkMentions(options: { tokens: Token[]; names: Record<string, string
   };
 }
 
+/** A plain primary click opens the viewer; a modified one keeps the browser's own behaviour (new tab, download). */
+function openOnClick(open: () => void) {
+  return (e: MouseEvent) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    open();
+  };
+}
+
+/**
+ * An attachment reference, shown as what the attachment is now: an image, a video, or a file chip, or "File
+ * removed" when the store no longer shows it. Observed, so a removal changes it at once.
+ */
+const FileEmbed = observer(function FileEmbed({
+  resolver,
+  workspaceId,
+  attachmentId,
+  label,
+}: {
+  resolver: NonNullable<ContextType<typeof FileContext>>;
+  workspaceId: string;
+  attachmentId: string;
+  label: ReactNode;
+}) {
+  const file = resolver.fileOf(workspaceId, attachmentId);
+  if (file === undefined) {
+    return (
+      <span className="file-missing" title={typeof label === "string" ? label : undefined}>
+        File removed
+      </span>
+    );
+  }
+  const url = fileUrl(workspaceId, attachmentId);
+  const onClick = openOnClick(() => resolver.open(attachmentId));
+  if (file.contentType.startsWith("video/")) {
+    return <video src={url} controls preload="metadata" className="max-h-60" />;
+  }
+  if (file.contentType.startsWith("image/")) {
+    return (
+      <a href={url} target="_blank" rel="noopener" onClick={onClick}>
+        <img src={url} alt={file.name} loading="lazy" referrerPolicy="no-referrer" className="max-h-80" />
+      </a>
+    );
+  }
+  return (
+    <a href={url} onClick={onClick} className="file-chip">
+      <FileText aria-hidden className="size-4 shrink-0" />
+      <span>{file.name}</span>
+      <span className="text-ink-2 tabular-nums">{formatBytes(file.size)}</span>
+    </a>
+  );
+});
+
+/** A reference with a context; without one (static renders) the caller keeps the plain element. */
+function FileRef({ url, label, plain }: { url: string; label: ReactNode; plain: ReactNode }) {
+  const resolver = useContext(FileContext);
+  const ref = parseFileUrl(url);
+  if (resolver === null || ref === null) return plain;
+  return <FileEmbed resolver={resolver} workspaceId={ref.workspaceId} attachmentId={ref.attachmentId} label={label} />;
+}
+
 const components: Components = {
   // A link whose target the allowlist dropped is its text alone. Web links open in a new tab.
   a: ({ href, title, children }) => {
     if (typeof href !== "string" || href === "") return <span>{children}</span>;
     const web = WEB_URL.test(href);
-    return (
+    const link = (
       <a href={href} title={title} {...(web ? { target: "_blank", rel: "noopener noreferrer nofollow" } : {})}>
         {children}
       </a>
     );
+    return web ? link : <FileRef url={href} label={children} plain={link} />;
   },
   img: ({ src, alt, title }) => {
     if (typeof src !== "string" || src === "") return <span>{alt}</span>;
@@ -127,7 +194,8 @@ const components: Components = {
         </a>
       );
     }
-    return <img src={src} title={title} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" />;
+    const image = <img src={src} title={title} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" />;
+    return <FileRef url={src} label={alt} plain={image} />;
   },
 };
 

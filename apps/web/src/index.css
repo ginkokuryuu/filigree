@@ -453,6 +453,22 @@
     max-width: 100%;
     border-radius: var(--radius-md);
   }
+  /* An attachment reference whose file is gone, and a file shown as a chip. */
+  & .file-missing {
+    display: inline-block;
+    padding: 0.25rem 0.5rem;
+    border: 1px dashed var(--rule);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+  }
+  & .file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 1.5rem;
+    max-width: 100%;
+  }
   /* A mention (`@[Name](userId)`): the name in semibold ink. Not a link, so never water. */
   & .mention {
     font-weight: 600;

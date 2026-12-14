@@ -1,6 +1,8 @@
 import type { Member } from "@filigree/domain";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { Attachment } from "@filigree/domain";
+import { FileContext, type FileResolver } from "./file-context";
 import { Markdown } from "./markdown";
 
 const ana: Member = { userId: "u-ana", role: "member", name: "Ana Ruiz", image: null, joinedAt: 1 };
@@ -106,5 +108,67 @@ describe("Markdown", () => {
     const root = render("| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done");
     expect(root.querySelector("table")).not.toBeNull();
     expect(root.querySelector("input[type=checkbox]")?.hasAttribute("disabled")).toBe(true);
+  });
+
+  describe("attachment references", () => {
+    const file = (id: string, name: string, contentType: Attachment["contentType"]): Attachment => ({
+      id,
+      issueId: "i1",
+      projectId: "p1",
+      name,
+      contentType,
+      size: 2048,
+      uploaderId: "u-ana",
+      createdAt: 1,
+      removedAt: null,
+    });
+    const files = new Map([
+      ["a1", file("a1", "shot.png", "image/png")],
+      ["a2", file("a2", "spec.pdf", "application/pdf")],
+      ["a4", file("a4", "clip.mp4", "video/mp4")],
+    ]);
+    const resolver: FileResolver = {
+      fileOf: (ws, id) => (ws === "ws1" ? files.get(id) : undefined),
+      open: () => undefined,
+    };
+    const renderWith = (source: string): HTMLElement => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(
+        <FileContext.Provider value={resolver}>
+          <Markdown source={source} members={members} />
+        </FileContext.Provider>,
+      );
+      return host;
+    };
+
+    it("shows an image reference as the attachment's image, linked to the file", () => {
+      const root = renderWith("![shot](/api/w/ws1/files/a1)");
+      const img = root.querySelector('a[href="/api/w/ws1/files/a1"] img')!;
+      expect(img.getAttribute("alt")).toBe("shot.png");
+    });
+
+    it("shows a file link with the attachment's name and size", () => {
+      const root = renderWith("[spec](/api/w/ws1/files/a2)");
+      const link = root.querySelector('a[href="/api/w/ws1/files/a2"]')!;
+      expect(link.textContent).toContain("spec.pdf");
+      expect(link.textContent).toContain("2 KB");
+    });
+
+    it("plays a video reference", () => {
+      const root = renderWith("[clip](/api/w/ws1/files/a4)");
+      expect(root.querySelector("video[controls]")?.getAttribute("src")).toBe("/api/w/ws1/files/a4");
+    });
+
+    it("says File removed for an unknown id or another workspace, and requests nothing", () => {
+      const root = renderWith("![gone](/api/w/ws1/files/a3) [other](/api/w/ws2/files/a2)");
+      expect(root.textContent?.match(/File removed/g)).toHaveLength(2);
+      expect(root.querySelector("img, a, video")).toBeNull();
+    });
+
+    it("keeps a file link as a plain link, and an image as an img, with no context", () => {
+      const root = render("[spec](/api/w/ws1/files/a2) ![shot](/api/w/ws1/files/a1)");
+      expect(root.querySelector("a")?.getAttribute("href")).toBe("/api/w/ws1/files/a2");
+      expect(root.querySelector("img")?.getAttribute("src")).toBe("/api/w/ws1/files/a1");
+    });
   });
 });

@@ -14,6 +14,7 @@ import { observable, runInAction } from "mobx";
 import { observer } from "mobx-react-lite";
 import { createContext, useContext, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { formatBytes } from "@/components/issues/file-references";
 import { useCanEdit } from "@/components/issues/pickers";
 import { Button } from "@/components/ui/button";
 import { attachmentsOn } from "@/lib/session";
@@ -79,6 +80,8 @@ function useUploads(workspaceId: string, issueId: string, canAdd: boolean): Uplo
   return { list, add, settle, canAdd };
 }
 
+export { formatBytes };
+
 /** How long "Attachment removed · Undo" waits before the removal is sent (layout spec §6). */
 export const REMOVE_UNDO_MS = 5_000;
 
@@ -138,13 +141,6 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     for (const id of [...pendingRemovals.keys()]) commitRemoval(id);
   });
-}
-
-/** `2.4 MB`, `830 KB`, `12 bytes`. */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return bytes === 1 ? "1 byte" : `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 const hasFiles = (types: readonly string[] | DOMStringList | undefined) => types !== undefined && Array.from(types).includes("Files");
