@@ -100,10 +100,9 @@ export function useFileInsert({
           // The row arrives over the socket a moment later: until it does, a reference to it reads as loading.
           const id = result.value.id;
           runInAction(() => arrivingFiles.add(id));
-          when(
-            () => store.attachmentKnown(id),
-            () => runInAction(() => arrivingFiles.delete(id)),
-          );
+          // A row that never arrives stops reading as loading after a minute, and then as removed.
+          const done = () => runInAction(() => arrivingFiles.delete(id));
+          when(() => store.attachmentKnown(id), done, { timeout: 60_000, onError: done });
           const reference = referenceFor(workspace.id, result.value);
           edit((text) => replaceFirst(text, placeholder, reference));
         } else {

@@ -145,6 +145,20 @@ describe("useFileInsert", () => {
     expect(arrivingFiles.has("a1")).toBe(false);
   });
 
+  it("stops counting an id as arriving when its row never comes", async () => {
+    vi.useFakeTimers();
+    try {
+      render();
+      act(() => hook.add([png("shot.png")]));
+      await resolve(0, { ok: true, value: stored("a1", "shot.png") });
+      expect(arrivingFiles.has("a1")).toBe(true);
+      act(() => void vi.advanceTimersByTime(60_001));
+      expect(arrivingFiles.has("a1")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("names its file input for the box", () => {
     render();
     const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;

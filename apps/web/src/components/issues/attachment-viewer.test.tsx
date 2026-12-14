@@ -118,23 +118,28 @@ describe("attachment viewer", () => {
     press("ArrowRight");
     expect(dialog()!.querySelector('img[alt="three.png"]')).not.toBeNull();
     expect(dialog()!.textContent).toContain("3 of 3");
-    expect((dialog()!.querySelector('[aria-label="Next file"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(dialog()!.querySelector('[aria-label="Next file"]')!.getAttribute("aria-disabled")).toBe("true");
     press("ArrowRight");
     expect(dialog()!.textContent).toContain("3 of 3");
   });
 
-  it("keeps focus in the dialog, and the arrows working, after stepping onto the last file", () => {
+  it("keeps Next focusable, aria-disabled and not disabled at the end of a two-file list", () => {
     render();
+    act(() => runInAction(() => all.delete("a3")));
     act(() => host.querySelector("button")!.click());
+    press("ArrowLeft");
+    expect(dialog()!.textContent).toContain("1 of 2");
     const next = dialog()!.querySelector<HTMLButtonElement>('[aria-label="Next file"]')!;
     next.focus();
     act(() => next.click());
-    expect(dialog()!.textContent).toContain("3 of 3");
-    expect(next.disabled).toBe(true);
-    expect(dialog()!.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).not.toBe(document.body);
+    expect(dialog()!.textContent).toContain("2 of 2");
+    expect(document.activeElement).toBe(next);
+    expect(next.hasAttribute("disabled")).toBe(false);
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    act(() => next.click());
+    expect(dialog()!.textContent).toContain("2 of 2");
     press("ArrowLeft");
-    expect(dialog()!.textContent).toContain("2 of 3");
+    expect(dialog()!.textContent).toContain("1 of 2");
   });
 
   it("closes when the open file is removed", () => {

@@ -70,16 +70,9 @@ const Viewer = observer(function Viewer({
     .filter((a) => !isRemovalPending(a.id))
     .sort(byCreated);
   const at = list.findIndex((a) => a.id === file.id);
-  const previous = useRef<HTMLButtonElement>(null);
-  const forward = useRef<HTMLButtonElement>(null);
   const step = (by: -1 | 1) => {
     const next = list[at + by];
-    if (next === undefined) return;
-    // The button that reaches an end is about to be disabled, and a disabled button drops focus to the page
-    // behind the dialog. Hand focus to the other one, which the step has just enabled.
-    const reachesEnd = by === 1 ? at + 1 === list.length - 1 : at - 1 === 0;
-    if (reachesEnd && document.activeElement === (by === 1 ? forward : previous).current) (by === 1 ? previous : forward).current?.focus();
-    onOpen(next.id);
+    if (next !== undefined) onOpen(next.id);
   };
   const url = fileUrl(workspace.id, file.id);
   const uploader = store.members.get(file.uploaderId)?.name ?? "a former member";
@@ -114,10 +107,25 @@ const Viewer = observer(function Viewer({
           {at >= 0 && (
             <>
               <span className="mr-auto shrink-0 text-xs text-ink-2 tabular-nums sm:mr-0">{`${at + 1} of ${list.length}`}</span>
-              <Button ref={previous} variant="ghost" size="icon-sm" aria-label="Previous file" disabled={at === 0} onClick={() => step(-1)}>
+              {/* aria-disabled, not disabled: a disabled button that has focus drops it to the page behind the dialog. */}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Previous file"
+                aria-disabled={at === 0 ? true : undefined}
+                className="aria-disabled:opacity-50"
+                onClick={() => step(-1)}
+              >
                 <ChevronLeft />
               </Button>
-              <Button ref={forward} variant="ghost" size="icon-sm" aria-label="Next file" disabled={at === list.length - 1} onClick={() => step(1)}>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Next file"
+                aria-disabled={at === list.length - 1 ? true : undefined}
+                className="aria-disabled:opacity-50"
+                onClick={() => step(1)}
+              >
                 <ChevronRight />
               </Button>
             </>
