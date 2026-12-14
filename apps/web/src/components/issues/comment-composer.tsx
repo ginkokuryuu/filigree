@@ -8,6 +8,7 @@ import { observer } from "mobx-react-lite";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { assignableMembers } from "@/components/issues/pickers";
+import { useFileInsert } from "@/components/issues/use-file-insert";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -124,6 +125,13 @@ export const CommentComposer = observer(function CommentComposer({
   const current = Math.min(active, options.length - 1);
   const empty = draft.text.trim() === "";
 
+  const files = useFileInsert({
+    issue,
+    field,
+    edit: (change) => setDraft((d) => ({ ...d, text: change(d.text) })),
+  });
+  const uploading = files.uploading;
+
   const readCaret = () => setCaret(field.current?.selectionStart ?? null);
 
   const choose = (member: Member) => {
@@ -147,7 +155,7 @@ export const CommentComposer = observer(function CommentComposer({
   };
 
   const submit = () => {
-    if (empty) return;
+    if (empty || uploading > 0) return;
     const body = bodyOf(draft);
     // The field counts what it shows; each mention's token adds the member's id.
     if (body.length > COMMENT_MAX) {
@@ -223,6 +231,7 @@ export const CommentComposer = observer(function CommentComposer({
             ))}
           </ul>
         )}
+        <div {...files.zoneProps}>
         <Textarea
           ref={field}
           aria-label={label}
@@ -248,12 +257,18 @@ export const CommentComposer = observer(function CommentComposer({
           onClick={readCaret}
           onBlur={() => setCaret(null)}
           onKeyDown={onKeyDown}
-          className="min-h-20 leading-relaxed md:text-base"
+          className={cn("min-h-20 leading-relaxed md:text-base", files.dragging && "border-water")}
         />
+        </div>
       </div>
       <div className="flex items-center justify-end gap-3">
-        <span id={hintId} className="mr-auto text-xs text-ink-2">
-          Markdown. Type @ to mention someone.
+        {files.attachButton}
+        <span id={hintId} role={uploading > 0 ? "status" : undefined} className="mr-auto min-w-0 text-xs text-ink-2">
+          {uploading > 0
+            ? `Uploading ${uploading === 1 ? "1 file" : `${uploading} files`}…`
+            : files.enabled
+              ? "Markdown. Type @ to mention someone, or paste a file."
+              : "Markdown. Type @ to mention someone."}
         </span>
         <span className="hidden text-xs text-ink-2 sm:inline">
           <kbd className="font-sans">Ctrl</kbd> + <kbd className="font-sans">Enter</kbd>
@@ -263,7 +278,7 @@ export const CommentComposer = observer(function CommentComposer({
             Cancel
           </Button>
         )}
-        <Button size="sm" disabled={empty} onClick={submit}>
+        <Button size="sm" disabled={empty || uploading > 0} onClick={submit}>
           {submitLabel}
         </Button>
       </div>

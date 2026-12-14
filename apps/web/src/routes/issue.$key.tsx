@@ -123,6 +123,7 @@ export const IssueDetail = observer(function IssueDetail({ issue, pane = false }
                 <div className="flex flex-col gap-4">
                   <IssueTitle title={issue.title} pending={pending.has("title")} editable={canEdit} onSave={(title) => save({ title })} />
                   <IssueDescription
+                    issue={issue}
                     description={issue.description}
                     pending={pending.has("description")}
                     editable={canEdit}

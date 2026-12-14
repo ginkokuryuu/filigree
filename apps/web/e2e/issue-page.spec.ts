@@ -349,3 +349,45 @@ test("a comment draft stays with its issue when the Inbox pane switches", async 
   await expect(paneTitle).toHaveText("First for B");
   await expect(activity(b.page).getByRole("listitem", { name: /^Comment by/ })).toHaveCount(0);
 });
+
+test("paste into the comment uploads once", async ({ team }) => {
+  const { a, b } = team;
+  await openNewIssue(team, "Paste a screenshot", [a, b]);
+  let posts = 0;
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await a.page.route("**/attachments", async (route) => {
+    if (route.request().method() === "POST") {
+      posts++;
+      await held;
+    }
+    await route.continue();
+  });
+  const box = composer(a.page);
+  await box.click();
+  await box.evaluate((el, bytes) => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array(bytes)], "shot.png", { type: "image/png" }));
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, [...PNG]);
+  // In flight: the placeholder is in the text, the status says so, and the comment cannot be sent.
+  await expect(box).toHaveValue("![Uploading shot.png\u2026]()\n");
+  await expect(a.page.getByRole("status").filter({ hasText: "Uploading 1 file\u2026" })).toBeVisible();
+  await expect(a.page.getByRole("button", { name: "Comment", exact: true })).toBeDisabled();
+  release();
+  await expect(box).toHaveValue(/^!\[shot\.png\]\(\/api\/w\/[^/]+\/files\/[^)]+\)\n$/);
+  await a.page.getByRole("button", { name: "Comment", exact: true }).click();
+  for (const page of [a.page, b.page]) {
+    const card = activity(page).getByRole("listitem", { name: `Comment by ${a.userId}` });
+    await expect(card.locator('img[alt="shot.png"]')).toBeVisible({ timeout: 10_000 });
+    await expect(attachments(page).getByRole("listitem")).toHaveCount(1);
+  }
+  expect(posts).toBe(1);
+});
+
+test("attach files button in the comment box", async ({ team }) => {
+  const { a } = team;
+  await openNewIssue(team, "Attach from the comment", [a]);
+  await a.page.getByLabel("Attach files to comment").setInputFiles({ name: "clip.png", mimeType: "image/png", buffer: PNG });
+  await expect(composer(a.page)).toHaveValue(/^!\[clip\.png\]\(\/api\/w\/[^/]+\/files\/[^)]+\)\n$/, { timeout: 10_000 });
+});

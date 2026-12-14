@@ -4,11 +4,13 @@
 // not confirmed yet carries the `unconfirmed` underline.
 import { Pencil } from "lucide-react";
 import type { MouseEvent } from "react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
+import { useFileInsert } from "@/components/issues/use-file-insert";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-runtime";
+import type { IssueView } from "@/store/workspace-store";
 import { Markdown } from "./markdown";
 
 /** The most a description holds (`issueDescription` in @filigree/domain). */
@@ -22,11 +24,13 @@ export function clickMeansEdit(e: MouseEvent): boolean {
 }
 
 export function IssueDescription({
+  issue,
   description,
   pending,
   editable,
   onSave,
 }: {
+  issue: IssueView;
   description: string;
   pending: boolean;
   /** False for a viewer: the text only, with no way in to edit and no hover cue. */
@@ -36,7 +40,11 @@ export function IssueDescription({
   const { store } = useWorkspace();
   const [draft, setDraft] = useState<string | null>(null);
   const hintId = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const files = useFileInsert({ issue, field, edit: (change) => setDraft((d) => (d === null ? d : change(d))) });
+  const uploading = files.uploading;
   const save = () => {
+    if (uploading > 0) return;
     if (draft !== null && draft !== description) onSave(draft);
     setDraft(null);
   };
@@ -44,7 +52,9 @@ export function IssueDescription({
   if (draft !== null) {
     return (
       <div className="flex flex-col gap-2">
+        <div {...files.zoneProps}>
         <Textarea
+          ref={field}
           aria-label="Description"
           aria-describedby={hintId}
           autoFocus
@@ -60,17 +70,23 @@ export function IssueDescription({
               setDraft(null);
             }
           }}
-          className="min-h-40 leading-relaxed md:text-base"
+          className={cn("min-h-40 leading-relaxed md:text-base", files.dragging && "border-water")}
         />
+        </div>
         <div className="flex items-center justify-between gap-2">
-          <span id={hintId} className="text-xs text-ink-2">
-            Markdown. Ctrl+Enter saves, Esc cancels.
+          {files.attachButton}
+          <span id={hintId} role={uploading > 0 ? "status" : undefined} className="mr-auto min-w-0 text-xs text-ink-2">
+            {uploading > 0
+              ? `Uploading ${uploading === 1 ? "1 file" : `${uploading} files`}…`
+              : files.enabled
+                ? "Markdown. Paste a file to attach it. Ctrl+Enter saves, Esc cancels."
+                : "Markdown. Ctrl+Enter saves, Esc cancels."}
           </span>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>
               Cancel
             </Button>
-            <Button size="sm" onClick={save}>
+            <Button size="sm" disabled={uploading > 0} onClick={save}>
               Save
             </Button>
           </div>

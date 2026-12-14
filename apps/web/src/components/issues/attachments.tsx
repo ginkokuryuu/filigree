@@ -154,6 +154,9 @@ export function byCreated(a: Attachment, b: Attachment): number {
   return a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1);
 }
 
+/** Inside a box that inserts its own uploads (use-file-insert.tsx), which handles its pastes and drops. */
+const inFileInsert = (target: EventTarget | null) => target instanceof Element && target.closest("[data-file-insert]") !== null;
+
 const hasFiles = (types: readonly string[] | DOMStringList | undefined) => types !== undefined && Array.from(types).includes("Files");
 
 /** A text field, where a paste of text must stay a paste of text. */
@@ -217,9 +220,11 @@ export const AttachmentDropZone = observer(function AttachmentDropZone({
     e.preventDefault();
     depth.current = 0;
     setRing(null);
+    if (inFileInsert(e.target)) return;
     uploads.add([...e.dataTransfer.files]);
   };
   const onPaste = (e: ClipboardEvent) => {
+    if (inFileInsert(e.target)) return;
     const files = [...(e.clipboardData?.files ?? [])];
     if (files.length === 0) return;
     // Into a field, a clipboard that also holds text (an office app copies both) pastes the text.
