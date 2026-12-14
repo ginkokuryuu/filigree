@@ -1,6 +1,6 @@
 # 0007: Query parser
 
-Status: decided 2026-12-14 (spike + controller ruling); plan edits applied in commit `docs(plan): phase 3 pre-flight rulings and decision 0007`; user may override. Evidence: `spikes/query-parser/` (code, and raw results in `spikes/query-parser/results/`).
+Status: decided 2026-12-14 (spike + controller ruling); plan edits applied in commit `233ad0e`; user may override. Evidence: `spikes/query-parser/` (code, and raw results in `spikes/query-parser/results/`).
 
 ## Question
 
@@ -64,7 +64,7 @@ Every parser's speed is far inside the budget: the worst p99, 65 µs, is under 1
 
 ## Plan edits needed
 
-Not applied: these are proposals for the user or controller.
+Applied in commit `233ad0e` (see Status).
 
 - **Phase 3 preamble** (line "*Before starting: settle the query parser …*"). Replace with: *Query parser: hand-written recursive descent (decision 0007).*
 - **Task 3.1 Files.** Change `packages/query/src/{grammar.peggy,ast.ts,parse.ts}` to `packages/query/src/{ast.ts,parse.ts}`. Keep `docs/query-language.md` and describe it as "the grammar spec in EBNF; `parse.ts` has one function per rule". No build script and no generated file.

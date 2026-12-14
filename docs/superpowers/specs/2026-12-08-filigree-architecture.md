@@ -130,7 +130,7 @@ project: WEB assignee: me state: Open, "In Progress" label: -wontfix updated: >n
 **Pipeline:**
 
 - **Grammar.** Fields (`project`, `assignee`, `state`, `label`, `priority`, `created`, `updated`, `reporter`), operators (`:`, `>` and `<` for dates, `-` for negation only, ranges, `and`, `or`, parentheses), and special values (`me`, `now-7d` for relative dates, `empty`). A leading `-` always means negation, so a date value never starts with one. Anything left over is free text.
-- **Parser.** A hand-written recursive-descent parser turns the string into a typed syntax tree (decision 0007). Both run in the browser and in Workers, so the client and server share one parser.
+- **Parser.** A hand-written recursive-descent parser turns the string into a typed syntax tree (decision 0007). It runs in the browser and in Workers, so the client and server share one parser.
 - **Editor.** CodeMirror 6 with a Lezer version of the grammar. It highlights fields and suggests values as you type (`assignee:` lists members, `state:` lists workflow states).
 - **Server compiler.** The syntax tree becomes parameterized SQL. Structured fields become indexed `WHERE` clauses; free text becomes an FTS5 `MATCH` joined on the issue's rowid. User text never goes into the SQL string directly. Results are paged (LIMIT 50) to keep each query well inside the Free plan's 10 ms of CPU time.
 - **Client compiler.** The same syntax tree becomes a filter function over the local store, so results show in the same frame you type. The server query is used for archived data and anything not synced yet.
