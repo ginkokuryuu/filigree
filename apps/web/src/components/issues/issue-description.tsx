@@ -41,7 +41,7 @@ export function IssueDescription({
   const [draft, setDraft] = useState<string | null>(null);
   const hintId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
-  const files = useFileInsert({ issue, field, edit: (change) => setDraft((d) => (d === null ? d : change(d))) });
+  const files = useFileInsert({ issue, field, label: "Attach files to the description", edit: (change) => setDraft((d) => (d === null ? d : change(d))) });
   const uploading = files.uploading;
   const save = () => {
     if (uploading > 0) return;
@@ -75,12 +75,12 @@ export function IssueDescription({
         </div>
         <div className="flex items-center justify-between gap-2">
           {files.attachButton}
-          <span id={hintId} role={uploading > 0 ? "status" : undefined} className="mr-auto min-w-0 text-xs text-ink-2">
-            {uploading > 0
-              ? `Uploading ${uploading === 1 ? "1 file" : `${uploading} files`}…`
-              : files.enabled
-                ? "Markdown. Paste a file to attach it. Ctrl+Enter saves, Esc cancels."
-                : "Markdown. Ctrl+Enter saves, Esc cancels."}
+          <span id={hintId} className="min-w-0 text-xs text-ink-2">
+            {files.enabled ? "Markdown. Paste a file to attach it. Ctrl+Enter saves, Esc cancels." : "Markdown. Ctrl+Enter saves, Esc cancels."}
+          </span>
+          {/* Always rendered, so a screen reader announces the text when it changes. */}
+          <span role="status" className="mr-auto min-w-0 text-xs text-ink-2">
+            {uploading > 0 ? `Uploading ${uploading === 1 ? "1 file" : `${uploading} files`}…` : ""}
           </span>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>

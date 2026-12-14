@@ -1,4 +1,5 @@
 import type { Attachment, Member } from "@filigree/domain";
+import { observable, runInAction } from "mobx";
 import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { toast } from "sonner";
@@ -7,6 +8,7 @@ import { setMe } from "@/lib/session";
 import { uploadAttachment, type UploadResult } from "@/lib/upload";
 import { WorkspaceRuntimeProvider, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
+import { arrivingFiles } from "./file-context";
 import { useFileInsert } from "./use-file-insert";
 
 vi.mock("@/lib/upload", () => ({ uploadAttachment: vi.fn() }));
@@ -27,13 +29,14 @@ let host: HTMLDivElement;
 let root: Root;
 let pending: ((r: UploadResult<Attachment>) => void)[];
 let signals: AbortSignal[];
+const known = observable.set<string>();
 
 function Harness({ initial }: { initial: string }) {
   const [text, set] = useState(initial);
   const ref = useRef<HTMLTextAreaElement>(null);
   setText = set;
   textOf = () => text;
-  hook = useFileInsert({ issue, field: ref, edit: (change) => set(change) });
+  hook = useFileInsert({ issue, field: ref, label: "Attach files", edit: (change) => set(change) });
   return (
     <div {...hook.zoneProps}>
       <textarea ref={ref} value={text} onChange={(e) => set(e.target.value)} />
@@ -47,7 +50,7 @@ function render(role: Member["role"] = "member", initial = ""): void {
   const runtime = {
     workspace: { id: "ws1", name: "T", slug: "t" },
     user: { id: "u1", name: "Ana", email: "a@example.com", image: null },
-    store: { members },
+    store: { members, attachmentKnown: (id: string) => known.has(id) },
     client: {},
   } as unknown as WorkspaceRuntime;
   act(() =>
@@ -64,6 +67,8 @@ beforeEach(() => {
   setMe({ user: { id: "u1", name: "Ana", email: "a@example.com", image: null }, workspaces: [{ id: "ws1", name: "T", slug: "t" }], features: { attachments: true } });
   pending = [];
   signals = [];
+  known.clear();
+  arrivingFiles.clear();
   vi.mocked(uploadAttachment).mockImplementation(
     (_w, _i, _f, signal) =>
       new Promise((resolve) => {
@@ -128,6 +133,24 @@ describe("useFileInsert", () => {
     expect(hook.uploading).toBe(2);
     await resolve(0, { ok: true, value: stored("a1", "a.png") });
     expect(hook.uploading).toBe(1);
+  });
+
+  it("counts an uploaded id as arriving until the store holds its row", async () => {
+    render();
+    act(() => hook.add([png("shot.png")]));
+    expect(arrivingFiles.has("a1")).toBe(false);
+    await resolve(0, { ok: true, value: stored("a1", "shot.png") });
+    expect(arrivingFiles.has("a1")).toBe(true);
+    act(() => runInAction(() => known.add("a1")));
+    expect(arrivingFiles.has("a1")).toBe(false);
+  });
+
+  it("names its file input for the box", () => {
+    render();
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(input.getAttribute("aria-label")).toBe("Attach files");
+    expect(input.getAttribute("aria-hidden")).toBe("true");
+    expect(input.tabIndex).toBe(-1);
   });
 
   it("aborts in-flight uploads on unmount", () => {

@@ -129,6 +129,9 @@ const FileEmbed = observer(function FileEmbed({
 }) {
   const file = resolver.fileOf(workspaceId, attachmentId);
   if (file === undefined) {
+    if (resolver.arriving(workspaceId, attachmentId)) {
+      return <span className="file-missing">Loading file…</span>;
+    }
     return (
       <span className="file-missing" title={typeof label === "string" ? label : undefined}>
         File removed
@@ -138,7 +141,7 @@ const FileEmbed = observer(function FileEmbed({
   const url = fileUrl(workspaceId, attachmentId);
   const onClick = openOnClick(() => resolver.open(attachmentId));
   if (file.contentType.startsWith("video/")) {
-    return <video src={url} controls preload="metadata" className="max-h-60" />;
+    return <video src={url} controls preload="metadata" className="max-h-60 max-w-full" />;
   }
   if (file.contentType.startsWith("image/")) {
     return (

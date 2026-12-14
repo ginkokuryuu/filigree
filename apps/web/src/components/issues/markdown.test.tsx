@@ -130,6 +130,7 @@ describe("Markdown", () => {
     ]);
     const resolver: FileResolver = {
       fileOf: (ws, id) => (ws === "ws1" ? files.get(id) : undefined),
+      arriving: (ws, id) => ws === "ws1" && id === "a5",
       open: () => undefined,
     };
     const renderWith = (source: string): HTMLElement => {
@@ -158,6 +159,16 @@ describe("Markdown", () => {
     it("plays a video reference", () => {
       const root = renderWith("[clip](/api/w/ws1/files/a4)");
       expect(root.querySelector("video[controls]")?.getAttribute("src")).toBe("/api/w/ws1/files/a4");
+    });
+
+    it("says Loading file, not File removed, for an id this client just uploaded", () => {
+      const root = renderWith("![new](/api/w/ws1/files/a5)");
+      expect(root.textContent).toContain("Loading file");
+      expect(root.textContent).not.toContain("File removed");
+    });
+
+    it("gives a video reference a max width", () => {
+      expect(renderWith("[clip](/api/w/ws1/files/a4)").querySelector("video")?.getAttribute("class")).toContain("max-w-full");
     });
 
     it("says File removed for an unknown id or another workspace, and requests nothing", () => {

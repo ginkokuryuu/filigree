@@ -128,6 +128,7 @@ export const CommentComposer = observer(function CommentComposer({
   const files = useFileInsert({
     issue,
     field,
+    label: "Attach files to the comment",
     edit: (change) => setDraft((d) => ({ ...d, text: change(d.text) })),
   });
   const uploading = files.uploading;
@@ -263,12 +264,12 @@ export const CommentComposer = observer(function CommentComposer({
       </div>
       <div className="flex items-center justify-end gap-3">
         {files.attachButton}
-        <span id={hintId} role={uploading > 0 ? "status" : undefined} className="mr-auto min-w-0 text-xs text-ink-2">
-          {uploading > 0
-            ? `Uploading ${uploading === 1 ? "1 file" : `${uploading} files`}…`
-            : files.enabled
-              ? "Markdown. Type @ to mention someone, or paste a file."
-              : "Markdown. Type @ to mention someone."}
+        <span id={hintId} className="min-w-0 text-xs text-ink-2">
+          {files.enabled ? "Markdown. Type @ to mention someone, or paste a file." : "Markdown. Type @ to mention someone."}
+        </span>
+        {/* Always rendered, so a screen reader announces the text when it changes. */}
+        <span role="status" className="mr-auto min-w-0 text-xs text-ink-2">
+          {uploading > 0 ? `Uploading ${uploading === 1 ? "1 file" : `${uploading} files`}…` : ""}
         </span>
         <span className="hidden text-xs text-ink-2 sm:inline">
           <kbd className="font-sans">Ctrl</kbd> + <kbd className="font-sans">Enter</kbd>

@@ -4,8 +4,10 @@
 // own placeholder: a placeholder the user deleted or edited is simply not found, and nothing is inserted.
 import { ATTACHMENT_TYPES } from "@filigree/domain";
 import { Paperclip } from "lucide-react";
+import { runInAction, when } from "mobx";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode, type RefObject } from "react";
 import { toast } from "sonner";
+import { arrivingFiles } from "@/components/issues/file-context";
 import { insertBlock, referenceFor, replaceFirst, uploadingPlaceholder } from "@/components/issues/file-references";
 import { useCanEdit } from "@/components/issues/pickers";
 import { Button } from "@/components/ui/button";
@@ -39,13 +41,16 @@ export function useFileInsert({
   issue,
   field,
   edit,
+  label,
 }: {
   issue: IssueView;
+  /** The hidden file input's name, e.g. "Attach files to the comment". */
+  label: string;
   field: RefObject<HTMLTextAreaElement | null>;
   /** Applies a change to the box's current text (a functional update: uploads finish later). */
   edit: (change: (text: string) => string) => void;
 }): FileInsert {
-  const { workspace } = useWorkspace();
+  const { workspace, store } = useWorkspace();
   const canEdit = useCanEdit();
   const enabled = attachmentsOn() && canEdit;
   const [uploading, setUploading] = useState(0);
@@ -92,6 +97,13 @@ export function useFileInsert({
         if (controller.signal.aborted) return;
         setUploading((n) => n - 1);
         if (result.ok) {
+          // The row arrives over the socket a moment later: until it does, a reference to it reads as loading.
+          const id = result.value.id;
+          runInAction(() => arrivingFiles.add(id));
+          when(
+            () => store.attachmentKnown(id),
+            () => runInAction(() => arrivingFiles.delete(id)),
+          );
           const reference = referenceFor(workspace.id, result.value);
           edit((text) => replaceFirst(text, placeholder, reference));
         } else {
@@ -148,7 +160,8 @@ export function useFileInsert({
         type="file"
         multiple
         accept={ATTACHMENT_TYPES.join(",")}
-        aria-label="Attach files to comment"
+        aria-label={label}
+        aria-hidden
         className="sr-only"
         tabIndex={-1}
         onChange={(e) => {
