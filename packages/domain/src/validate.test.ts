@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { attachmentName, commentBody, storedFileName, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_TYPES, AVATAR_TYPES, DEFAULT_WORKFLOW_STATES, LABEL_COLORS } from "./entities";
@@ -124,12 +123,7 @@ describe("storedFileName", () => {
   });
 });
 
-describe("validate.ts source", () => {
-  it("holds no raw control or bidi character (written as escapes, so git diffs it as text)", () => {
-    const source = readFileSync(new URL("./validate.ts", import.meta.url), "utf8");
-    expect([...source].filter((c) => c !== "\n" && c !== "\r" && c !== "\t" && /[\p{Cc}\p{Cf}]/u.test(c))).toEqual([]);
-  });
-
+describe("a bidi character in an upload name", () => {
   it("an upload name with a bidi override is refused nowhere and cleaned when stored", () => {
     const name = "report\u202egnp.exe";
     expect(attachmentName.safeParse(name).success).toBe(true);

@@ -716,7 +716,7 @@ describe("workspace store", () => {
     store.applyChanges(W, [
       change({ syncId: 11, action: "update", data: { stateId: "s3", updatedAt: 50 } }),
       change({ syncId: 12, action: "update", data: { updatedAt: 60 } }),
-      change({ syncId: 13, action: "insert", entity: "issue_label", entityId: "i1 l2", data: { issueId: "i1", labelId: "l2", projectId: "p1" } }),
+      change({ syncId: 13, action: "insert", entity: "issue_label", entityId: "i1\u0000l2", data: { issueId: "i1", labelId: "l2", projectId: "p1" } }),
       // A later change the snapshot does not hold still gets its line.
       change({ syncId: 14, action: "update", data: { stateId: "s2", updatedAt: 70 } }),
     ]);
