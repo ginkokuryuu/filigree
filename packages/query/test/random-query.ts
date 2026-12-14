@@ -1,5 +1,6 @@
 // A seeded random-query generator: each string is 1-10 pieces of the query language, glued together with no
-// separator beyond the pieces' own spaces, so it hits both valid and broken input. Deterministic for a seed.
+// separator beyond the pieces' own spaces (or with `sep` between them), so it hits both valid and broken input.
+// Deterministic for a seed and separator.
 // Task 3.7 reuses it for the serializer round trip.
 
 export const PIECES: readonly string[] = [
@@ -20,13 +21,14 @@ function prng(seed: number): () => number {
   };
 }
 
-export function randomQueries(seed: number, n: number): string[] {
+/** `sep` goes between pieces: "" (the default) glues them into long words, " " gives mostly well-formed queries. */
+export function randomQueries(seed: number, n: number, sep = ""): string[] {
   const rnd = prng(seed);
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
     const len = 1 + Math.floor(rnd() * 10);
     let q = "";
-    for (let j = 0; j < len; j++) q += PIECES[Math.floor(rnd() * PIECES.length)]!;
+    for (let j = 0; j < len; j++) q += (j > 0 ? sep : "") + PIECES[Math.floor(rnd() * PIECES.length)]!;
     out.push(q);
   }
   return out;

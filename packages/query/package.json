@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./test/parity-cases": "./test/parity-cases.ts",
+    "./test/random-query": "./test/random-query.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

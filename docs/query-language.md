@@ -123,7 +123,8 @@ each rule below says what both do.
 - Pages: with free text, `OFFSET` up to `SEARCH_MAX_OFFSET` (450, 10 pages of 50); without, a keyset on
   `(updated_at DESC, id)`.
 - Known gap: FTS5 truncates a token longer than 32,768 bytes on index and query alike and `tokenize` does not, so
-  a single word over 32 KB can match differently on the server and the client (Task 3.5 decides on a parity case).
+  a single word over 32 KB can match differently on the server and the client. Task 3.5 leaves it out of the parity
+  test (`apps/worker/test/query-parity.test.ts`), which checks every other rule here on both compilers.
 
 ## Errors
 
