@@ -1,0 +1,26 @@
+{
+  "name": "filigree-spike-query-parser",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "test": "node scripts/build.ts && node --test src/parse.test.ts",
+    "agree": "node scripts/agree.ts",
+    "errors": "node scripts/errors.ts",
+    "lezer": "node scripts/lezer-check.ts",
+    "size": "node scripts/size.ts",
+    "bench": "node scripts/bench.ts",
+    "cold": "node scripts/cold.ts",
+    "all": "pnpm test && pnpm agree && pnpm errors && pnpm lezer && pnpm size && pnpm bench && pnpm cold",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "chevrotain": "13.3.0",
+    "@lezer/lr": "1.4.13"
+  },
+  "devDependencies": {
+    "peggy": "5.1.1",
+    "esbuild": "0.28.2",
+    "@lezer/generator": "1.8.1"
+  }
+}

@@ -1,0 +1,88 @@
+random queries: 20000; parsed ok (hand): 8410
+hand vs peggy: different AST or ok/error on 0
+chevrotain vs hand: different AST or ok/error on 167
+same outcome everywhere but a different error offset: 901
+
+## hand vs peggy (first 20)
+
+## chevrotain vs hand (first 20)
+">now-7dlogin*- project:project:updated:"
+  hand       {"kind":"and","children":[{"kind":"text","terms":[">now-7dlogin*-"]},{"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"project:updated:"}]}]}
+  peggy      {"kind":"and","children":[{"kind":"text","terms":[">now-7dlogin*-"]},{"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"project:updated:"}]}]}
+  chevrotain error@23
+"State:project:project:bugandmeproject:<2026-01-01>now-7d"
+  hand       {"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"project:project:bugandmeproject:<2026-01-01>now-7d"}]}
+  peggy      {"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"project:project:bugandmeproject:<2026-01-01>now-7d"}]}
+  chevrotain error@6
+"project: created:<2026-01-012026-01-01..2026-02-01"
+  hand       {"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"created:<2026-01-012026-01-01..2026-02-01"}]}
+  peggy      {"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"created:<2026-01-012026-01-01..2026-02-01"}]}
+  chevrotain error@9
+"project: State:"
+  hand       {"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"State:"}]}
+  peggy      {"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"State:"}]}
+  chevrotain error@9
+"me State:project:or>-"
+  hand       {"kind":"and","children":[{"kind":"text","terms":["me"]},{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"project:or>-"}]}]}
+  peggy      {"kind":"and","children":[{"kind":"text","terms":["me"]},{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"project:or>-"}]}]}
+  chevrotain error@9
+"State: created:"
+  hand       {"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"created:"}]}
+  peggy      {"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"created:"}]}
+  chevrotain error@7
+"and,foo:"
+  hand       {"kind":"text","terms":["and","foo:"]}
+  peggy      {"kind":"text","terms":["and","foo:"]}
+  chevrotain error@0
+"-OR,,  a-bbugproject: "
+  hand       {"kind":"and","children":[{"kind":"not","child":{"kind":"text","terms":["OR"]}},{"kind":"text","terms":["a-bbugproject:"]}]}
+  peggy      {"kind":"and","children":[{"kind":"not","child":{"kind":"text","terms":["OR"]}},{"kind":"text","terms":["a-bbugproject:"]}]}
+  chevrotain error@1
+"State:-created:"
+  hand       {"kind":"not","child":{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"created:"}]}}
+  peggy      {"kind":"not","child":{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"created:"}]}}
+  chevrotain error@7
+"project:project: State:emptyproject:a-b"
+  hand       {"kind":"and","children":[{"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"project:"}]},{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"emptyproject:a-b"}]}]}
+  peggy      {"kind":"and","children":[{"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"project:"}]},{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"emptyproject:a-b"}]}]}
+  chevrotain error@8
+"and,\"In Progress\"foo:-"
+  hand       {"kind":"text","terms":["and","In Progress","foo:-"]}
+  peggy      {"kind":"text","terms":["and","In Progress","foo:-"]}
+  chevrotain error@0
+"project:created:\"In Progress\"WEBx:y2026-01-01..2026-02-01 "
+  hand       {"kind":"and","children":[{"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"created:"}]},{"kind":"text","terms":["In Progress","WEBx:y2026-01-01..2026-02-01"]}]}
+  peggy      {"kind":"and","children":[{"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"created:"}]},{"kind":"text","terms":["In Progress","WEBx:y2026-01-01..2026-02-01"]}]}
+  chevrotain error@8
+"now-14d..now\"In Progress\">empty\"In Progress\"State:updated:bug>"
+  hand       {"kind":"and","children":[{"kind":"text","terms":["now-14d..now","In Progress",">empty","In Progress"]},{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:bug>"}]}]}
+  peggy      {"kind":"and","children":[{"kind":"text","terms":["now-14d..now","In Progress",">empty","In Progress"]},{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:bug>"}]}]}
+  chevrotain error@50
+"State:created:WEB2026-01-01..2026-02-01-project:and"
+  hand       {"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"created:WEB2026-01-01..2026-02-01-project:and"}]}
+  peggy      {"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"created:WEB2026-01-01..2026-02-01-project:and"}]}
+  chevrotain error@6
+"OR, empty2026-01-01..2026-02-01,empty>"
+  hand       {"kind":"text","terms":["OR","empty2026-01-01..2026-02-01","empty>"]}
+  peggy      {"kind":"text","terms":["OR","empty2026-01-01..2026-02-01","empty>"]}
+  chevrotain error@0
+"State:updated:State:now-14d..nowupdated:-and"
+  hand       {"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:State:now-14d..nowupdated:-and"}]}
+  peggy      {"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:State:now-14d..nowupdated:-and"}]}
+  chevrotain error@6
+"OR, project:a-bWEBupdated:,<2026-01-01bug"
+  hand       {"kind":"and","children":[{"kind":"text","terms":["OR"]},{"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"a-bWEBupdated:"},{"kind":"text","value":"<2026-01-01bug"}]}]}
+  peggy      {"kind":"and","children":[{"kind":"text","terms":["OR"]},{"kind":"field","field":"project","op":":","values":[{"kind":"text","value":"a-bWEBupdated:"},{"kind":"text","value":"<2026-01-01bug"}]}]}
+  chevrotain error@0
+"State:updated:empty\"In Progress\">"
+  hand       {"kind":"and","children":[{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:empty"}]},{"kind":"text","terms":["In Progress",">"]}]}
+  peggy      {"kind":"and","children":[{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:empty"}]},{"kind":"text","terms":["In Progress",">"]}]}
+  chevrotain error@6
+"State:updated:<2026-01-01updated:created:  State:>now-7d"
+  hand       {"kind":"and","children":[{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:<2026-01-01updated:created:"}]},{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":">now-7d"}]}]}
+  peggy      {"kind":"and","children":[{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:<2026-01-01updated:created:"}]},{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":">now-7d"}]}]}
+  chevrotain error@6
+"State:updated:\"In Progress\" emptya-bnow-14d..now-<2026-01-01"
+  hand       {"kind":"and","children":[{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:"}]},{"kind":"text","terms":["In Progress","emptya-bnow-14d..now-<2026-01-01"]}]}
+  peggy      {"kind":"and","children":[{"kind":"field","field":"state","op":":","values":[{"kind":"text","value":"updated:"}]},{"kind":"text","terms":["In Progress","emptya-bnow-14d..now-<2026-01-01"]}]}
+  chevrotain error@6

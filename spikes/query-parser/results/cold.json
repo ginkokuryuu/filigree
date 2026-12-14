@@ -1,0 +1,637 @@
+{
+  "ast-only": [
+    {
+      "importMs": 0.8433999999999884,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.8511000000000024,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0827000000000027,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.104600000000005,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0529999999999973,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.120500000000007,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.8445999999999998,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.8315000000000055,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0662999999999982,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.9630999999999972,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.9444000000000017,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.8719999999999999,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0792999999999893,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0342999999999876,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.9772000000000105,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0838999999999999,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.9267999999999859,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.1234000000000037,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0520999999999958,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0776000000000039,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.098399999999998,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.8545999999999978,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 0.8665999999999983,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.1663999999999959,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    },
+    {
+      "importMs": 1.0838999999999999,
+      "firstParseMs": 0,
+      "secondParseMs": 0
+    }
+  ],
+  "hand": [
+    {
+      "importMs": 1.2214000000000027,
+      "firstParseMs": 1.2875999999999976,
+      "secondParseMs": 0.265199999999993
+    },
+    {
+      "importMs": 1.0948999999999955,
+      "firstParseMs": 0.9989000000000061,
+      "secondParseMs": 0.24989999999999668
+    },
+    {
+      "importMs": 1.146799999999999,
+      "firstParseMs": 1.4543000000000035,
+      "secondParseMs": 0.2720999999999947
+    },
+    {
+      "importMs": 1.1469000000000023,
+      "firstParseMs": 1.5501000000000005,
+      "secondParseMs": 0.31560000000000343
+    },
+    {
+      "importMs": 0.9556999999999931,
+      "firstParseMs": 1.0238999999999976,
+      "secondParseMs": 0.2545000000000073
+    },
+    {
+      "importMs": 1.0157000000000096,
+      "firstParseMs": 1.4531999999999954,
+      "secondParseMs": 0.29359999999999786
+    },
+    {
+      "importMs": 1.1584999999999894,
+      "firstParseMs": 1.3881000000000085,
+      "secondParseMs": 0.30809999999999604
+    },
+    {
+      "importMs": 1.164999999999992,
+      "firstParseMs": 1.456700000000012,
+      "secondParseMs": 0.2530999999999892
+    },
+    {
+      "importMs": 1.214199999999991,
+      "firstParseMs": 1.2292000000000058,
+      "secondParseMs": 0.2535000000000025
+    },
+    {
+      "importMs": 1.0424000000000007,
+      "firstParseMs": 1.3246000000000038,
+      "secondParseMs": 0.2530999999999892
+    },
+    {
+      "importMs": 1.002600000000001,
+      "firstParseMs": 1.0260999999999996,
+      "secondParseMs": 0.17499999999999716
+    },
+    {
+      "importMs": 1.1375000000000028,
+      "firstParseMs": 1.2569000000000017,
+      "secondParseMs": 0.2751999999999981
+    },
+    {
+      "importMs": 1.1591000000000093,
+      "firstParseMs": 1.37469999999999,
+      "secondParseMs": 0.252200000000002
+    },
+    {
+      "importMs": 1.0200999999999993,
+      "firstParseMs": 1.0365000000000038,
+      "secondParseMs": 0.26019999999999754
+    },
+    {
+      "importMs": 0.97229999999999,
+      "firstParseMs": 1.0183999999999997,
+      "secondParseMs": 0.2501000000000033
+    },
+    {
+      "importMs": 1.1029999999999944,
+      "firstParseMs": 1.000700000000009,
+      "secondParseMs": 0.25560000000000116
+    },
+    {
+      "importMs": 1.2824999999999989,
+      "firstParseMs": 1.415700000000001,
+      "secondParseMs": 0.27479999999999905
+    },
+    {
+      "importMs": 0.9483000000000033,
+      "firstParseMs": 1.0144999999999982,
+      "secondParseMs": 0.2536000000000058
+    },
+    {
+      "importMs": 0.9519999999999982,
+      "firstParseMs": 1.4954000000000036,
+      "secondParseMs": 0.29469999999999175
+    },
+    {
+      "importMs": 0.8970000000000056,
+      "firstParseMs": 0.9950000000000045,
+      "secondParseMs": 0.2552999999999912
+    },
+    {
+      "importMs": 1.1870000000000118,
+      "firstParseMs": 1.3596999999999895,
+      "secondParseMs": 0.24720000000000653
+    },
+    {
+      "importMs": 0.9605999999999995,
+      "firstParseMs": 0.999299999999991,
+      "secondParseMs": 0.24970000000000425
+    },
+    {
+      "importMs": 1.0142999999999915,
+      "firstParseMs": 1.3736999999999995,
+      "secondParseMs": 0.2769000000000119
+    },
+    {
+      "importMs": 1.2933999999999912,
+      "firstParseMs": 1.0356000000000023,
+      "secondParseMs": 0.2511000000000081
+    },
+    {
+      "importMs": 1.1779999999999973,
+      "firstParseMs": 1.5962999999999994,
+      "secondParseMs": 0.29340000000000543
+    }
+  ],
+  "peggy": [
+    {
+      "importMs": 1.1899000000000086,
+      "firstParseMs": 2.5049999999999955,
+      "secondParseMs": 0.41100000000000136
+    },
+    {
+      "importMs": 1.2745000000000033,
+      "firstParseMs": 1.9311000000000007,
+      "secondParseMs": 0.3819000000000017
+    },
+    {
+      "importMs": 1.529600000000002,
+      "firstParseMs": 2.1114000000000033,
+      "secondParseMs": 0.3246999999999929
+    },
+    {
+      "importMs": 1.390500000000003,
+      "firstParseMs": 1.9382999999999981,
+      "secondParseMs": 0.4001999999999981
+    },
+    {
+      "importMs": 1.1966000000000037,
+      "firstParseMs": 2.3511000000000024,
+      "secondParseMs": 0.33559999999999945
+    },
+    {
+      "importMs": 1.4162000000000035,
+      "firstParseMs": 2.16579999999999,
+      "secondParseMs": 0.373100000000008
+    },
+    {
+      "importMs": 1.5522999999999882,
+      "firstParseMs": 2.509600000000006,
+      "secondParseMs": 0.3766999999999996
+    },
+    {
+      "importMs": 1.269299999999987,
+      "firstParseMs": 1.8134000000000015,
+      "secondParseMs": 0.3317000000000121
+    },
+    {
+      "importMs": 1.544700000000006,
+      "firstParseMs": 1.8228000000000009,
+      "secondParseMs": 0.3837999999999937
+    },
+    {
+      "importMs": 1.4930999999999983,
+      "firstParseMs": 2.095100000000002,
+      "secondParseMs": 0.33089999999999975
+    },
+    {
+      "importMs": 1.4373999999999967,
+      "firstParseMs": 2.1006,
+      "secondParseMs": 0.32280000000000086
+    },
+    {
+      "importMs": 1.4376999999999924,
+      "firstParseMs": 2.354600000000005,
+      "secondParseMs": 0.37290000000000134
+    },
+    {
+      "importMs": 1.529600000000002,
+      "firstParseMs": 2.5493999999999915,
+      "secondParseMs": 0.4024000000000001
+    },
+    {
+      "importMs": 1.217800000000011,
+      "firstParseMs": 1.755899999999997,
+      "secondParseMs": 0.4562999999999988
+    },
+    {
+      "importMs": 1.2748999999999882,
+      "firstParseMs": 1.727700000000013,
+      "secondParseMs": 0.3219999999999885
+    },
+    {
+      "importMs": 1.4125999999999976,
+      "firstParseMs": 2.135300000000001,
+      "secondParseMs": 0.3558000000000021
+    },
+    {
+      "importMs": 1.2933000000000021,
+      "firstParseMs": 1.6187999999999931,
+      "secondParseMs": 0.24230000000000018
+    },
+    {
+      "importMs": 1.2254000000000076,
+      "firstParseMs": 2.3950999999999993,
+      "secondParseMs": 0.3265999999999991
+    },
+    {
+      "importMs": 1.2129000000000048,
+      "firstParseMs": 1.8780000000000001,
+      "secondParseMs": 0.3517999999999972
+    },
+    {
+      "importMs": 1.7428000000000026,
+      "firstParseMs": 2.2239000000000004,
+      "secondParseMs": 0.3340000000000032
+    },
+    {
+      "importMs": 1.2786000000000115,
+      "firstParseMs": 1.7072000000000003,
+      "secondParseMs": 0.32509999999999195
+    },
+    {
+      "importMs": 1.5729999999999933,
+      "firstParseMs": 2.0626000000000033,
+      "secondParseMs": 0.3205999999999989
+    },
+    {
+      "importMs": 1.3264000000000067,
+      "firstParseMs": 1.7774999999999892,
+      "secondParseMs": 0.33850000000001046
+    },
+    {
+      "importMs": 1.3875000000000028,
+      "firstParseMs": 2.1336000000000013,
+      "secondParseMs": 0.3550999999999931
+    },
+    {
+      "importMs": 1.5760000000000076,
+      "firstParseMs": 1.7172999999999945,
+      "secondParseMs": 0.33840000000000714
+    }
+  ],
+  "chevrotain": [
+    {
+      "importMs": 24.4195,
+      "firstParseMs": 2.5959000000000003,
+      "secondParseMs": 0.33039999999999736
+    },
+    {
+      "importMs": 28.018500000000003,
+      "firstParseMs": 2.5501000000000005,
+      "secondParseMs": 0.34139999999999304
+    },
+    {
+      "importMs": 25.496899999999997,
+      "firstParseMs": 1.8089999999999975,
+      "secondParseMs": 0.25560000000000116
+    },
+    {
+      "importMs": 27.593900000000005,
+      "firstParseMs": 2.246300000000005,
+      "secondParseMs": 0.31569999999999254
+    },
+    {
+      "importMs": 25.523799999999994,
+      "firstParseMs": 1.9802000000000106,
+      "secondParseMs": 0.33259999999999934
+    },
+    {
+      "importMs": 26.415400000000005,
+      "firstParseMs": 2.5019999999999953,
+      "secondParseMs": 0.47230000000000416
+    },
+    {
+      "importMs": 24.51830000000001,
+      "firstParseMs": 2.4998999999999967,
+      "secondParseMs": 0.339500000000001
+    },
+    {
+      "importMs": 24.408500000000004,
+      "firstParseMs": 2.491799999999998,
+      "secondParseMs": 0.32379999999999143
+    },
+    {
+      "importMs": 25.2783,
+      "firstParseMs": 2.2879999999999967,
+      "secondParseMs": 0.46230000000001326
+    },
+    {
+      "importMs": 26.6383,
+      "firstParseMs": 1.9525000000000006,
+      "secondParseMs": 0.31450000000000955
+    },
+    {
+      "importMs": 25.060300000000012,
+      "firstParseMs": 2.099099999999993,
+      "secondParseMs": 0.4403999999999968
+    },
+    {
+      "importMs": 24.006600000000006,
+      "firstParseMs": 1.8870000000000005,
+      "secondParseMs": 0.31210000000000093
+    },
+    {
+      "importMs": 22.492800000000003,
+      "firstParseMs": 2.409000000000006,
+      "secondParseMs": 0.3293999999999926
+    },
+    {
+      "importMs": 26.604600000000005,
+      "firstParseMs": 2.482600000000005,
+      "secondParseMs": 0.4309999999999974
+    },
+    {
+      "importMs": 25.492400000000004,
+      "firstParseMs": 1.9913999999999987,
+      "secondParseMs": 0.3603999999999985
+    },
+    {
+      "importMs": 26.165599999999998,
+      "firstParseMs": 2.5183999999999997,
+      "secondParseMs": 0.41899999999999693
+    },
+    {
+      "importMs": 26.0419,
+      "firstParseMs": 1.937899999999999,
+      "secondParseMs": 0.3213000000000079
+    },
+    {
+      "importMs": 22.646900000000002,
+      "firstParseMs": 2.652799999999999,
+      "secondParseMs": 0.42600000000000193
+    },
+    {
+      "importMs": 23.64219999999999,
+      "firstParseMs": 2.18010000000001,
+      "secondParseMs": 0.3813999999999993
+    },
+    {
+      "importMs": 25.92819999999999,
+      "firstParseMs": 2.1186000000000007,
+      "secondParseMs": 0.4532000000000096
+    },
+    {
+      "importMs": 24.770599999999988,
+      "firstParseMs": 2.4188000000000045,
+      "secondParseMs": 0.3207000000000022
+    },
+    {
+      "importMs": 23.9735,
+      "firstParseMs": 2.574399999999997,
+      "secondParseMs": 0.3935999999999922
+    },
+    {
+      "importMs": 27.70450000000001,
+      "firstParseMs": 2.003299999999996,
+      "secondParseMs": 0.32679999999999154
+    },
+    {
+      "importMs": 25.344399999999993,
+      "firstParseMs": 1.740700000000004,
+      "secondParseMs": 0.31390000000000384
+    },
+    {
+      "importMs": 24.831799999999987,
+      "firstParseMs": 1.907500000000013,
+      "secondParseMs": 0.314399999999992
+    }
+  ],
+  "chevrotain-skipvalidations": [
+    {
+      "importMs": 19.766900000000007,
+      "firstParseMs": 1.9527999999999963,
+      "secondParseMs": 0.32030000000000314
+    },
+    {
+      "importMs": 20.24600000000001,
+      "firstParseMs": 2.4823999999999984,
+      "secondParseMs": 0.37829999999999586
+    },
+    {
+      "importMs": 22.8335,
+      "firstParseMs": 2.0334000000000003,
+      "secondParseMs": 0.45819999999999084
+    },
+    {
+      "importMs": 18.531599999999997,
+      "firstParseMs": 1.8944999999999936,
+      "secondParseMs": 0.31870000000000687
+    },
+    {
+      "importMs": 22.338099999999997,
+      "firstParseMs": 2.4953000000000003,
+      "secondParseMs": 0.40800000000000125
+    },
+    {
+      "importMs": 17.8883,
+      "firstParseMs": 1.9250000000000114,
+      "secondParseMs": 0.32459999999998956
+    },
+    {
+      "importMs": 20.477599999999995,
+      "firstParseMs": 2.71520000000001,
+      "secondParseMs": 0.4084999999999894
+    },
+    {
+      "importMs": 19.170500000000004,
+      "firstParseMs": 2.1096999999999895,
+      "secondParseMs": 0.31870000000000687
+    },
+    {
+      "importMs": 22.65740000000001,
+      "firstParseMs": 2.5800999999999874,
+      "secondParseMs": 0.39970000000000994
+    },
+    {
+      "importMs": 21.7727,
+      "firstParseMs": 2.607299999999995,
+      "secondParseMs": 0.4070999999999998
+    },
+    {
+      "importMs": 20.1695,
+      "firstParseMs": 2.626199999999997,
+      "secondParseMs": 0.4269000000000034
+    },
+    {
+      "importMs": 20.4456,
+      "firstParseMs": 1.9329999999999927,
+      "secondParseMs": 0.32280000000000086
+    },
+    {
+      "importMs": 20.0809,
+      "firstParseMs": 2.5545000000000044,
+      "secondParseMs": 0.41199999999999193
+    },
+    {
+      "importMs": 20.71260000000001,
+      "firstParseMs": 2.5357999999999947,
+      "secondParseMs": 0.4106000000000023
+    },
+    {
+      "importMs": 23.517899999999997,
+      "firstParseMs": 2.595400000000012,
+      "secondParseMs": 0.38419999999999277
+    },
+    {
+      "importMs": 21.94829999999999,
+      "firstParseMs": 2.1036,
+      "secondParseMs": 0.45240000000001146
+    },
+    {
+      "importMs": 20.134599999999992,
+      "firstParseMs": 2.305800000000005,
+      "secondParseMs": 0.3534999999999968
+    },
+    {
+      "importMs": 19.0287,
+      "firstParseMs": 2.526600000000002,
+      "secondParseMs": 0.38819999999999766
+    },
+    {
+      "importMs": 19.308800000000005,
+      "firstParseMs": 2.209699999999998,
+      "secondParseMs": 0.3920999999999992
+    },
+    {
+      "importMs": 20.444699999999997,
+      "firstParseMs": 2.2099000000000046,
+      "secondParseMs": 0.38419999999999277
+    },
+    {
+      "importMs": 18.807000000000002,
+      "firstParseMs": 2.4412999999999982,
+      "secondParseMs": 0.32750000000000057
+    },
+    {
+      "importMs": 19.826300000000003,
+      "firstParseMs": 2.353899999999996,
+      "secondParseMs": 0.35259999999999536
+    },
+    {
+      "importMs": 20.80300000000001,
+      "firstParseMs": 2.44789999999999,
+      "secondParseMs": 0.3597000000000037
+    },
+    {
+      "importMs": 23.1926,
+      "firstParseMs": 1.8278000000000105,
+      "secondParseMs": 0.3924999999999983
+    },
+    {
+      "importMs": 20.226299999999995,
+      "firstParseMs": 1.9147999999999996,
+      "secondParseMs": 0.31280000000000996
+    }
+  ]
+}

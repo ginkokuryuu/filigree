@@ -1,0 +1,5 @@
+# node --test src/parse.test.ts (pnpm test)
+# 34 cases (23 ASTs, 11 error offsets) x 4 parsers (hand, peggy, chevrotain, chevrotain-skipvalidations) + 1 three-way agreement test on the ~300-char query
+ℹ tests 137
+ℹ pass 137
+ℹ fail 0

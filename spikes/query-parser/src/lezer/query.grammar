@@ -1,0 +1,29 @@
+// Lezer grammar for highlighting (Task 3.7), mirroring the parsers' language.
+// A highlighter is tolerant: it only needs the token kinds right, not the AST.
+@precedence { list }
+
+@top Query { item* }
+
+item { OrKw | AndKw | Not | Group | Field | Text | "," }
+
+Group { "(" item* ")" }
+Not { "-" }
+Field { FieldColon Not? Value (!list "," Value)* }
+Value { Word | String | Me | Empty }
+Text { Word | String }
+
+OrKw { @specialize<Word, "or"> | @specialize<Word, "OR"> }
+AndKw { @specialize<Word, "and"> | @specialize<Word, "AND"> }
+Me { @specialize<Word, "me"> }
+Empty { @specialize<Word, "empty"> }
+
+@tokens {
+  FieldColon { ("project" | "assignee" | "state" | "label" | "priority" | "created" | "updated" | "reporter") ":" }
+  Word { ![ \t\n\r(),"\-] ![ \t\n\r(),"]* }
+  String { '"' (![\\"] | "\\" _)* '"'? }
+  space { $[ \t\n\r]+ }
+  "(" ")" "," "-"
+  @precedence { FieldColon, Word }
+}
+
+@skip { space }

@@ -1,0 +1,37 @@
+{
+  "hand": {
+    "min": 4828,
+    "gzip": 1822,
+    "brotli": 1637
+  },
+  "peggy": {
+    "min": 11827,
+    "gzip": 4383,
+    "brotli": 3932
+  },
+  "chevrotain": {
+    "min": 113408,
+    "gzip": 31195,
+    "brotli": 27132
+  },
+  "chevrotain-skipvalidations": {
+    "min": 113446,
+    "gzip": 31202,
+    "brotli": 27128
+  },
+  "ast-only (baseline)": {
+    "min": 2028,
+    "gzip": 980,
+    "brotli": 856
+  },
+  "lezer highlighter (3.7)": {
+    "min": 50412,
+    "gzip": 16610,
+    "brotli": 14970
+  },
+  "lezer-tables (3.7, @lezer/* external: CodeMirror's @codemirror/language already depends on them)": {
+    "min": 4018,
+    "gzip": 1379,
+    "brotli": 1192
+  }
+}

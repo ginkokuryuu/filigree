@@ -1,0 +1,29 @@
+24/24 inputs without Lezer error nodes; 1 with a different field count
+
+ok  fields lezer=5 parser=5  spec example: "project: WEB assignee: me state: Open, \"In Progress\" label: -wontfix updated: >now-7d login bug"
+ok  fields lezer=1 parser=1  -assignee: me is not: "-assignee: me"
+ok  fields lezer=0 parser=0  a or b: "a or b"
+ok  fields lezer=0 parser=0  or binds looser than and: "a b OR c"
+ok  fields lezer=2 parser=2  parentheses: "(state: Open or state: Done) bug"
+ok  fields lezer=0 parser=0  negated group: "-(a b)"
+ok  fields lezer=1 parser=1  date range: "updated: 2026-01-01..2026-02-01"
+ok  fields lezer=1 parser=1  relative range: "created: now-14d..now"
+ok  fields lezer=1 parser=1  assignee: empty: "assignee: empty"
+ok  fields lezer=0 parser=0  unknown field "foo:" is free text: "foo: bar"
+ok  fields lezer=0 parser=0  unknown field without space: "foo:bar baz"
+ok  fields lezer=0 parser=0  empty string: ""
+ok  fields lezer=0 parser=0  whitespace only: "   "
+ok  fields lezer=0 parser=0  quoted free text is one term: "\"login bug\" crash*"
+ok  fields lezer=1 parser=1  quoted me is text: "assignee: \"me\""
+ok  fields lezer=0 parser=1  <-- differs  field without space, case-insensitive: "State:Open,Done"
+ok  fields lezer=0 parser=0  explicit and: "a and b"
+ok  fields lezer=0 parser=0  word that starts with or: "order oracle"
+ok  fields lezer=1 parser=1  escaped quote: "state: \"say \\\"hi\\\"\""
+ok  fields lezer=0 parser=0  negated free text: "bug -flaky"
+ok  fields lezer=1 parser=1  date list: "created: 2026-01-01, 2026-01-02"
+ok  fields lezer=1 parser=1  hours: "updated: <now-12h"
+ok  fields lezer=0 parser=0  stray commas are separators: "a, b"
+ok  fields lezer=11 parser=11  ~300-char query: "(project: WEB or project: API) assignee: me, alice, \"Bob Smith\" state: Open, \"In Progress\", Review -label: wontfix, duplicate priority: high, urgent updated: >now-14d created: 2026-01-01..2026-06-30 reporter: -empty \"login page\" crash* timeout or (label: regression state: -Done) safari mobile -flaky"
+
+Spec example tree:
+Query(Field(FieldColon,Value(Word)),Field(FieldColon,Value(Me)),Field(FieldColon,Value(Word),",",Value(String)),Field(FieldColon,Not("-"),Value(Word)),Field(FieldColon,Value(Word)),Text(Word),Text(Word))
