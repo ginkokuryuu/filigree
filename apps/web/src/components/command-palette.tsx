@@ -42,7 +42,7 @@ import { PRIORITY_LABELS, PRIORITY_ORDER } from "@/lib/display";
 import { projectSwatch, swatchColor } from "@/lib/legend";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
-import { afterNextFrame, markNavStart } from "@/perf/nav-timing";
+import { afterNextFrame, markNavStart, settleNavStart } from "@/perf/nav-timing";
 import type { IssueView } from "@/store/workspace-store";
 import { ShortcutHelp } from "./shortcut-help";
 import { keysOf, matchBinding, type PickerField, type ShortcutAction } from "./shortcuts";
@@ -143,7 +143,8 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
             key={session.key}
             initialPage={session.page}
             issueId={session.issueId}
-            onClose={() => setSession(null)}
+            // Closes this session only: a close scheduled by one opening never closes the next one.
+            onClose={() => setSession((open) => (open?.key === session.key ? null : open))}
             onHelp={() => {
               setSession(null);
               setHelp(true);
@@ -259,11 +260,13 @@ const PaletteContent = observer(function PaletteContent({
    * new page has rendered, the palette leaves the screen in that same frame (its scrim and panel are hidden, a
    * style change and no render), and unmounts in the task after the frame: the dialog's teardown (focus restore,
    * `aria-hidden` and scroll-lock cleanup, the results' unmount) is not part of the page change. Closed before
-   * the navigation, that teardown restyled the old page for nothing (Task 2.8).
+   * the navigation, that teardown restyled the old page for nothing (Task 2.8). A "go to" the page already shown
+   * commits nothing: its start mark is dropped once the navigation settles.
    */
   const goTo = (to: () => Promise<void>) => {
-    markNavStart();
+    const start = markNavStart();
     void to().finally(() => {
+      settleNavStart(start);
       for (const el of [overlay.current, content.current]) el?.style.setProperty("display", "none");
       afterNextFrame(onClose);
     });

@@ -86,8 +86,8 @@ export const IssueDetail = observer(function IssueDetail({ issue, pane = false }
     pane
       ? {}
       : {
-          back: () => {
-            markNavStart();
+          back: (e) => {
+            markNavStart(e.timeStamp);
             if (router.history.canGoBack()) router.history.back();
             else {
               const project = store.projects.get(issue.projectId);

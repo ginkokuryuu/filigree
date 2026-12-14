@@ -101,6 +101,19 @@ describe("listView", () => {
     expect(cleared.shown).toEqual([]);
   });
 
+  it("a member's edit gives a new view (assignee groups are named by member)", async () => {
+    const store = await storeWith([issue("a", 1, { assigneeId: ME })]);
+    const byAssignee = inputs({ display: { ...DEFAULT_DISPLAY, groupBy: "assignee" } });
+    const before = listView(store, byAssignee);
+    expect(before.groups.map((g) => g.label)).toContain("Ada");
+    store.applyChanges("w1", [
+      { txId: "server-2", actor: { userId: "u2", via: null }, entity: "member", entityId: ME, projectId: null, action: "update", syncId: 2, data: { name: "Ada L." } },
+    ]);
+    const after = listView(store, byAssignee);
+    expect(after).not.toBe(before);
+    expect(after.groups.map((g) => g.label)).toContain("Ada L.");
+  });
+
   it("a page observes the store's change counter, not each issue, and re-renders on a change", async () => {
     const store = await storeWith([issue("a", 1), issue("b", 2)]);
     const seen: number[] = [];
@@ -120,6 +133,12 @@ describe("findIssue", () => {
     expect(findIssue(store, "WEB-9")).toBeUndefined();
     // A pending create has no key until the server assigns one; it is found by id meanwhile.
     store.applyLocal({ id: "tx-c", projectId: "p1", ops: [{ kind: "issue.create", issueId: "c", projectId: "p1", title: "New" }] });
+    expect(findIssue(store, "c")?.id).toBe("c");
+    expect(store.issues.get("c")?.key).toBeNull();
+    // The server's ack assigns the key: the index follows, and the id still works.
+    store.confirm({ t: "ack", txId: "tx-c", syncId: 2, created: [{ issueId: "c", key: "WEB-9" }] });
+    expect(store.issues.get("c")?.key).toBe("WEB-9");
+    expect(findIssue(store, "WEB-9")?.id).toBe("c");
     expect(findIssue(store, "c")?.id).toBe("c");
   });
 

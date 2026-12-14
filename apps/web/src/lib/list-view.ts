@@ -80,10 +80,20 @@ function cacheOf(store: WorkspaceStore): Cache {
   return cache;
 }
 
-function derive(store: WorkspaceStore, { mine, userId, projectId, display, filter }: ListInputs): ListView {
+/** Issues scanned between two yields of `deriveSteps`: well under a millisecond each. */
+const SCAN_CHUNK = 1000;
+
+/**
+ * A view's derivation as steps: it yields after each chunk of the issue scan and after each later phase (filters
+ * and legend, then the sort and groups), so idle-time preparation can stop at any yield and go on in the next idle
+ * period. `listView` runs it through at once.
+ */
+function* deriveSteps(store: WorkspaceStore, { mine, userId, projectId, display, filter }: ListInputs): Generator<void, ListView> {
   const base: IssueView[] = [];
+  let scanned = 0;
   for (const issue of store.issues.values()) {
     if (mine ? issue.assigneeId === userId : projectId === undefined || issue.projectId === projectId) base.push(issue);
+    if (++scanned % SCAN_CHUNK === 0) yield;
   }
   const states = [...store.workflowStates.values()].filter((s) => projectId === undefined || s.projectId === projectId);
   const ctx: DisplayContext = { states, members: store.members, labels: store.labels, labelIds: store.labelIds, filter };
@@ -91,7 +101,29 @@ function derive(store: WorkspaceStore, { mine, userId, projectId, display, filte
   const withoutStates: IssueFilter = { text: filter.text, clauses: filter.clauses.filter((c) => c.field !== "state") };
   const entries = legendOf(states, filterIssues(base, withoutStates, ctx)).sort(byOrder(WORKFLOW));
   const shown = filterIssues(base, filter, ctx);
+  yield;
   return { states, hasIssues: base.length > 0, entries, shown, groups: groupIssues(shown, display, ctx) };
+}
+
+function derive(store: WorkspaceStore, inputs: ListInputs): ListView {
+  const steps = deriveSteps(store, inputs);
+  for (;;) {
+    const step = steps.next();
+    if (step.done === true) return step.value;
+  }
+}
+
+const viewKey = (inputs: ListInputs) =>
+  JSON.stringify([inputs.mine ? inputs.userId : null, inputs.projectId ?? null, inputs.display, inputs.filter]);
+
+/** Keeps `view` as the current one for `key` (most recently used), dropping the least recently used beyond the cap. */
+function keep(cache: Cache, key: string, version: number, view: ListView): void {
+  cache.views.delete(key);
+  cache.views.set(key, { version, view });
+  for (const old of cache.views.keys()) {
+    if (cache.views.size <= KEPT + cache.prepared) break;
+    cache.views.delete(old);
+  }
 }
 
 /**
@@ -101,7 +133,7 @@ function derive(store: WorkspaceStore, { mine, userId, projectId, display, filte
 export function listView(store: WorkspaceStore, inputs: ListInputs): ListView {
   const cache = cacheOf(store);
   const version = cache.version.get();
-  const key = JSON.stringify([inputs.mine ? inputs.userId : null, inputs.projectId ?? null, inputs.display, inputs.filter]);
+  const key = viewKey(inputs);
   const hit = cache.views.get(key);
   // Re-inserted on each use, so the map's order is least recently used first.
   cache.views.delete(key);
@@ -110,11 +142,7 @@ export function listView(store: WorkspaceStore, inputs: ListInputs): ListView {
     return hit.view;
   }
   const view = untracked(() => derive(store, inputs));
-  cache.views.set(key, { version, view });
-  for (const old of cache.views.keys()) {
-    if (cache.views.size <= KEPT + cache.prepared) break;
-    cache.views.delete(old);
-  }
+  keep(cache, key, version, view);
   return view;
 }
 
@@ -136,8 +164,9 @@ export function findIssue(store: WorkspaceStore, param: string): IssueView | und
 
 /** How long the store must be quiet before views are prepared: a snapshot's pages, a burst of pushed changes. */
 const SETTLE_MS = 300;
-/** The idle time a view's derivation needs (a few milliseconds over 10,000 issues); less, and it waits. */
-const IDLE_NEEDED_MS = 8;
+/** Idle time left below which preparation stops and waits for the next idle period: the largest single step (the
+ * sort of 10,000 issues, a few milliseconds) still fits. */
+const IDLE_MARGIN_MS = 6;
 const NOTHING_COLLAPSED: ReadonlySet<string> = new Set();
 
 /** Runs `run` in the browser's next idle period (`requestIdleCallback`, else a short timeout). Returns its cancel. */
@@ -146,39 +175,54 @@ function whenIdle(run: (deadline: { timeRemaining(): number }) => void): () => v
     const handle = requestIdleCallback(run);
     return () => cancelIdleCallback(handle);
   }
-  const timer = setTimeout(() => run({ timeRemaining: () => IDLE_NEEDED_MS }), 50);
+  const timer = setTimeout(() => {
+    const end = performance.now() + 8;
+    run({ timeRemaining: () => Math.max(0, end - performance.now()) });
+  }, 50);
   return () => clearTimeout(timer);
 }
 
 /**
  * Prepares what a first visit to these pages (the sidebar's list pages, as they open) would compute anyway: each
  * page's list view and the list's flat items. It starts once the store has been quiet for `SETTLE_MS` (after the
- * first snapshot lands, after a burst of changes), and does one page per idle period, only with enough idle time
- * left and never while `busy()` (a navigation in flight), so it never takes a frame's time. Those views are kept
- * on top of the cache's own. Returns the function that stops it.
+ * first snapshot lands, after a burst of changes) and works only in idle periods, in steps of well under a
+ * millisecond (`deriveSteps`), stopping while less than `IDLE_MARGIN_MS` of the period is left or a navigation is in
+ * flight (`busy()`) and going on in the next one, so it never delays a frame or a click. A store change meanwhile
+ * drops the work in progress (the next quiet period starts over). Prepared views are kept on top of the cache's own.
+ * Returns the function that stops it.
  */
 export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[], busy: () => boolean = () => false): () => void {
   const cache = cacheOf(store);
   let settle: ReturnType<typeof setTimeout> | undefined;
   let cancelIdle: (() => void) | null = null;
-  const step = (queue: ListInputs[]) => {
-    cancelIdle = whenIdle((deadline) => {
+  const run = (queue: ListInputs[], version: number) => {
+    let current: { inputs: ListInputs; steps: Generator<void, ListView> } | null = null;
+    const work = (deadline: { timeRemaining(): number }) => {
       cancelIdle = null;
-      if (busy() || deadline.timeRemaining() < IDLE_NEEDED_MS) {
-        step(queue);
-        return;
+      if (cache.version.get() !== version) return;
+      while (!busy() && deadline.timeRemaining() > IDLE_MARGIN_MS) {
+        if (current === null) {
+          const inputs = queue.shift();
+          if (inputs === undefined) return;
+          // Already current (a visit derived it): nothing to do for this page.
+          if (cache.views.get(viewKey(inputs))?.version === version) continue;
+          current = { inputs, steps: untracked(() => deriveSteps(store, inputs)) };
+        }
+        const step = untracked(() => current!.steps.next());
+        if (step.done !== true) continue;
+        const { inputs } = current;
+        current = null;
+        keep(cache, viewKey(inputs), version, step.value);
+        if (inputs.display.layout !== "board") flatOf(step.value.groups, NOTHING_COLLAPSED, inputs.display.groupBy !== "none");
       }
-      const inputs = queue.shift();
-      if (inputs === undefined) return;
-      const view = listView(store, inputs);
-      if (inputs.display.layout !== "board") flatOf(view.groups, NOTHING_COLLAPSED, inputs.display.groupBy !== "none");
-      if (queue.length > 0) step(queue);
-    });
+      cancelIdle = whenIdle(work);
+    };
+    cancelIdle = whenIdle(work);
   };
   const start = () => {
     const queue = pages();
     cache.prepared = queue.length;
-    step(queue);
+    run(queue, cache.version.get());
   };
   const stopIdle = () => {
     clearTimeout(settle);

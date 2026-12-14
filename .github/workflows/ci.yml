@@ -50,8 +50,8 @@ jobs:
       # Playwright's global setup (apps/web/e2e/global-setup.ts) loads the `perf` seed preset into the e2e
       # server first: 10,000 issues in one project, a few labels, no comments or activity (Task 2.5). The list,
       # board and display specs, and Task 2.8's, run on it; `large` (40,000 issues) is never loaded here.
-      # The perf spec (click to new page: p95 16 ms to an issue or the Inbox, 33 ms to a list or from the
-      # palette, Task 2.8) runs last and alone, PERF_REPEAT times: 10 to record its spread on this machine
+      # The perf spec (click to new page: an issue or the Inbox painted in the first frame after the click, a
+      # list or the palette's issue within 33 ms p95, Task 2.8) runs last and alone, PERF_REPEAT times: 10 to record its spread on this machine
       # before it gates merges, then 1.
       - run: pnpm e2e
         env:
@@ -59,7 +59,7 @@ jobs:
       - name: Click-to-page timings
         if: ${{ !cancelled() }}
         run: |
-          find apps/web/test-results -name nav-timings.json -print0 | sort -z | xargs -0 -r jq -c '{repeat, p95: (.kinds | map_values(.p95)), values}' | tee -a "$GITHUB_STEP_SUMMARY"
+          find apps/web/test-results -name nav-timings.json -print0 | sort -z | xargs -0 -r jq -c '{repeat, issueFrames: .issue.framesHistogram, issueMs: [.issue.medianMs, .issue.p95Ms], listMs: [.list.medianMs, .list.p95Ms, .list.maxMs]}' | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Playwright report
         if: failure()

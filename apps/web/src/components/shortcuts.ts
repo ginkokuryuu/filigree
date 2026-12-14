@@ -301,7 +301,7 @@ function builtIn(action: ShortcutAction, e: KeyboardEvent, globals: KeymapGlobal
       const id = selection?.focusedId;
       if (id == null) return false;
       // The keydown that navigates starts the click-to-page measure (perf/nav-timing.ts).
-      markNavStart();
+      markNavStart(e.timeStamp);
       globals.openIssue(id);
       return true;
     }

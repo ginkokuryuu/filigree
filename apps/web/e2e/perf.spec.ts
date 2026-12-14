@@ -1,14 +1,16 @@
 // Task 2.8, on the `perf` seed (10,000 issues in one project): every page change appears fast and makes no HTTP
-// request. The app marks `nav-start` on the pointerdown or keydown that navigates and `nav-end` in the first task
-// after the frame that draws the destination route's commit (src/perf/nav-timing.ts), and measures `nav` between
-// them. This drives 123 navigations (a row, a sidebar link, the breadcrumb, Esc back, J then Enter, the palette, the
-// Inbox), discards the first 3 as warm-up and gates the other 120, 60 of each kind, by kind (the user's ruling,
-// 2026-12-14; 60 a kind by controller ruling, so the p95 is a real percentile):
-//   - to an issue page or the Inbox: p95 ≤ 16 ms (one frame);
+// request. The app marks `nav-start` on the input that navigates and `nav-end` in the first task after the frame
+// that draws the destination route's commit, with the number of frames since the click (src/perf/nav-timing.ts).
+// This drives 123 navigations (a row, a sidebar link, the breadcrumb, Esc back, J then Enter, the palette, the
+// Inbox), discards the first 3 as warm-up and gates the other 120, 60 of each kind (controller ruling, so a p95 is
+// a real percentile), by kind (the user's rulings of 2026-12-14):
+//   - to an issue page or the Inbox: the new page is painted in the first frame after the click, no frame skipped
+//     (frames = 1), for every one of the 60; the milliseconds are recorded for information;
 //   - to a list page, and from the palette to an issue: p95 ≤ 33 ms (two frames), on this 10,000-issue seed.
 //
-// Settings is not among the navigations: Settings → Members asks the server for its pending invites when it
-// opens (server-only data the page renders around), so it is a page that fetches by design.
+// Settings is not among the navigations (controller ruling): Settings → Members renders from local data in its
+// navigation frame and asks the server for its pending invites only after the page is shown, so that request does
+// not sit between the click and the page. It is allowed, and left out of this zero-request run.
 //
 // Runs as its own Playwright project (`perf`, playwright.config.ts): after every other spec, one worker, no
 // retries, repeated `PERF_REPEAT` times. Each run writes its numbers to `nav-timings.json` in its output folder.
@@ -20,11 +22,14 @@ import { expect, openPerf, PERF_TIMEOUT_MS, perfSeed, personAs, SEED_AVATAR_HOST
 const WARM_UP = 3;
 const PER_KIND = 60;
 const MEASURED = 2 * PER_KIND;
-/** The budgets (user ruling, 2026-12-14): one frame to an issue page or the Inbox, two to a list or from the palette. */
+/** The kinds and their budgets (the user's rulings of 2026-12-14). */
 type Kind = "issue or Inbox" | "list or palette";
-const BUDGET_MS: Record<Kind, number> = { "issue or Inbox": 16, "list or palette": 33 };
+/** Issue pages and the Inbox: painted in the first frame after the click. */
+const ISSUE_FRAMES = 1;
+/** Lists and palette → issue: p95 in milliseconds. */
+const LIST_P95_MS = 33;
 
-/** The 95th percentile by nearest rank: of 20 values, the 19th smallest; of fewer than 20, the largest. */
+/** The 95th percentile by nearest rank: of 60 values, the 57th smallest. */
 function p95(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.ceil(0.95 * sorted.length) - 1]!;
@@ -36,6 +41,8 @@ interface NavEnd {
   heading: string | null;
   /** Whether a dialog (the palette) was still on screen. */
   dialog: boolean;
+  /** Frames from the click to the frame that drew the destination (`nav-end`'s detail); 1 is the first frame. */
+  frames: number | null;
 }
 
 /**
@@ -54,6 +61,7 @@ function recordNavEnds() {
         heading: document.querySelector("main h1")?.textContent ?? null,
         // On screen: the palette may still be mounted, hidden, until the task after the frame.
         dialog: [...document.querySelectorAll("[role=dialog]")].some((d) => d.getClientRects().length > 0),
+        frames: (options?.detail as { frames?: number } | undefined)?.frames ?? null,
       });
     }
     return entry;
@@ -206,7 +214,7 @@ async function drive(a: Person): Promise<Run> {
     await page.evaluate(() => (window as unknown as { __nextNav: Promise<void> }).__nextNav);
     const at = await arrive(path);
     expect(await page.evaluate(() => performance.getEntriesByName("nav", "measure").length)).toBe(i + 1);
-    navs.push({ name: step.name, kind: step.kind, ...at, ms: 0, atEnd: { path: "", heading: null, dialog: false } });
+    navs.push({ name: step.name, kind: step.kind, ...at, ms: 0, atEnd: { path: "", heading: null, dialog: false, frames: null } });
   }
   // Anything a measured navigation started has had time to go out.
   await page.waitForTimeout(500);
@@ -227,18 +235,20 @@ async function drive(a: Person): Promise<Run> {
 
 interface Timings {
   repeat: number;
-  /** Per kind: its p95, its budget and its values, in order. */
-  kinds: Record<Kind, { p95: number; budget: number; values: number[] }>;
-  /** All 20 measured, in order (as before the split, for comparison). */
-  p95: number;
-  values: number[];
+  /** Issue pages and the Inbox: each navigation's frames (the gate) and milliseconds (for information). */
+  issue: { frames: number[]; framesHistogram: Record<string, number>; medianMs: number; p95Ms: number; ms: number[] };
+  /** Lists and palette → issue: the milliseconds (the gate is their p95). */
+  list: { medianMs: number; p95Ms: number; maxMs: number; ms: number[] };
+  /** All 120 measured, in order. */
   navigations: string[];
   warmUp: string[];
 }
 
+const median = (values: readonly number[]) => [...values].sort((a, b) => a - b)[Math.ceil(values.length / 2) - 1]!;
+
 test.describe("click to new page", () => {
   // Not serial: each test reads the one run `beforeAll` made (one worker), so a failing one skips none of the others.
-  // 123 navigations on 10,000 issues: about a minute locally.
+  // 123 navigations on 10,000 issues: about 15 s locally.
   test.describe.configure({ timeout: 3 * PERF_TIMEOUT_MS });
 
   let run: Run | null = null;
@@ -256,30 +266,31 @@ test.describe("click to new page", () => {
     // Written before any test can fail, so every run's numbers are kept (CI prints them: ci.yml).
     const measured = run.navs.slice(WARM_UP);
     const round = (ms: number) => Math.round(ms * 10) / 10;
-    const kindOf = (kind: Kind) => {
-      const values = measured.filter((n) => n.kind === kind).map((n) => round(n.ms));
-      return { p95: p95(values), budget: BUDGET_MS[kind], values };
-    };
-    const values = measured.map((n) => round(n.ms));
+    const issue = measured.filter((n) => n.kind === "issue or Inbox");
+    const list = measured.filter((n) => n.kind === "list or palette");
+    const issueMs = issue.map((n) => round(n.ms));
+    const listMs = list.map((n) => round(n.ms));
+    const frames = issue.map((n) => n.atEnd.frames ?? -1);
+    const framesHistogram: Record<string, number> = {};
+    for (const f of frames) framesHistogram[String(f)] = (framesHistogram[String(f)] ?? 0) + 1;
     timings = {
       repeat: testInfo.repeatEachIndex,
-      kinds: { "issue or Inbox": kindOf("issue or Inbox"), "list or palette": kindOf("list or palette") },
-      p95: p95(values),
-      values,
-      navigations: measured.map((n) => `${n.name}: ${n.ms.toFixed(1)} ms`),
+      issue: { frames, framesHistogram, medianMs: median(issueMs), p95Ms: p95(issueMs), ms: issueMs },
+      list: { medianMs: median(listMs), p95Ms: p95(listMs), maxMs: Math.max(...listMs), ms: listMs },
+      navigations: measured.map((n) => `${n.name}: ${n.ms.toFixed(1)} ms, ${n.atEnd.frames} frame(s)`),
       warmUp: run.navs.slice(0, WARM_UP).map((n) => `${n.name}: ${n.ms.toFixed(1)} ms`),
     };
     writeFileSync(testInfo.outputPath("nav-timings.json"), JSON.stringify(timings, null, 2));
-    const k = timings.kinds;
+    const t = timings;
     console.log(
-      `nav p95 (repeat ${timings.repeat}): issue or Inbox ${k["issue or Inbox"].p95} ms, list or palette ${k["list or palette"].p95} ms, all ${timings.p95} ms: ${values.join(", ")}`,
+      `nav (repeat ${t.repeat}): issue or Inbox frames ${JSON.stringify(t.issue.framesHistogram)}, ${t.issue.medianMs}/${t.issue.p95Ms} ms median/p95; list or palette ${t.list.medianMs}/${t.list.p95Ms}/${t.list.maxMs} ms median/p95/max`,
     );
   });
 
   test("every navigation's measure ends on its destination", () => {
     for (const n of run!.navs) {
-      // The destination's path and heading, and no palette left open over it.
-      expect(n.atEnd, n.name).toEqual({ path: n.path, heading: n.heading, dialog: false });
+      // The destination's path and heading, and no palette left on screen over it.
+      expect({ path: n.atEnd.path, heading: n.atEnd.heading, dialog: n.atEnd.dialog }, n.name).toEqual({ path: n.path, heading: n.heading, dialog: false });
     }
   });
 
@@ -295,18 +306,20 @@ test.describe("click to new page", () => {
     expect(others.map((r) => `${r.type} ${r.url}`)).toEqual([]);
   });
 
-  // Parked (controller ruling: never loosen; fixme the failing kind and report): issue or Inbox. Round 2, 10 local
-  // runs of 60 navigations a kind (Ryzen 5 5600H, PERF_REPEAT=10): p95 15.5-16.6 ms, over 16 in 3 of 10 runs; the
-  // Inbox alone has a median of 14.8 ms and a p95 of 15.6, J+Enter to an issue a p95 of 17.0. List or palette meets
-  // its budget in every run (p95 25.1-27.2 ms) and is live. Unpark a kind (false below) once it passes.
-  const PARKED: Record<Kind, boolean> = { "issue or Inbox": true, "list or palette": false };
-  for (const kind of ["issue or Inbox", "list or palette"] as const) {
-    (PARKED[kind] ? test.fixme : test)(`click to new page, ${kind}: p95 ≤ ${BUDGET_MS[kind]} ms`, async () => {
-      const { p95: value, budget, values } = timings!.kinds[kind];
-      expect(values).toHaveLength(PER_KIND);
-      const body = JSON.stringify(timings, null, 2);
-      await test.info().attach("nav-timings.json", { body, contentType: "application/json" });
-      expect(value, `${kind}: p95 ${value} ms over ${values.join(", ")}`).toBeLessThanOrEqual(budget);
-    });
-  }
+  test("an issue page or the Inbox is painted in the first frame after the click", async () => {
+    const { frames, framesHistogram } = timings!.issue;
+    expect(frames).toHaveLength(PER_KIND);
+    await test.info().attach("nav-timings.json", { body: JSON.stringify(timings, null, 2), contentType: "application/json" });
+    const late = run!.navs
+      .slice(WARM_UP)
+      .filter((n) => n.kind === "issue or Inbox" && n.atEnd.frames !== ISSUE_FRAMES)
+      .map((n) => `${n.name}: ${n.atEnd.frames} frames, ${n.ms.toFixed(1)} ms`);
+    expect(late, `frames: ${JSON.stringify(framesHistogram)}`).toEqual([]);
+  });
+
+  test(`a list page or palette → issue: p95 ≤ ${LIST_P95_MS} ms`, async () => {
+    const { p95Ms, ms } = timings!.list;
+    expect(ms).toHaveLength(PER_KIND);
+    expect(p95Ms, `list or palette: p95 ${p95Ms} ms over ${ms.join(", ")}`).toBeLessThanOrEqual(LIST_P95_MS);
+  });
 });

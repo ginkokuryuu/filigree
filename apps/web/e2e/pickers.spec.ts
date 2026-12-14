@@ -88,3 +88,37 @@ test("the keyboard opens a sleeping picker, and Space toggles the row's checkbox
   await expect(page.getByRole("menu")).toBeHidden();
   await expect(row.getByRole("button", { name: /^Priority: / })).toBeFocused();
 });
+
+test("a mouse press that beats the hover's render opens the picker at once", async ({ team }) => {
+  const page = team.a.page;
+  const row = await openWithIssue(page, team.issuesUrl, "Press me before the hover renders");
+  const status = row.getByRole("button", { name: /^Status: / });
+  await expectSleeping(status);
+  // The pointer enters and presses in the same task, so React has not rendered the hover's wake when the press
+  // lands on the sleeping button: the press itself must open the menu (its click would reach no trigger).
+  await status.evaluate((button) => {
+    const at = { bubbles: true, cancelable: true, composed: true, pointerType: "mouse", isPrimary: true, pointerId: 1 };
+    button.dispatchEvent(new PointerEvent("pointerover", { ...at, relatedTarget: document.body }));
+    button.dispatchEvent(new PointerEvent("pointerdown", { ...at, button: 0, buttons: 1 }));
+  });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(page.getByRole("menuitemradio", { name: "Backlog" })).toBeVisible();
+});
+
+test("a mouse passing over a picker that has the keyboard focus keeps the focus on it", async ({ team }) => {
+  const page = team.a.page;
+  const row = await openWithIssue(page, team.issuesUrl, "Hover me while focused");
+  await row.getByRole("checkbox").focus();
+  await page.keyboard.press("Tab");
+  const priority = row.getByRole("button", { name: /^Priority: / });
+  await expect(priority).toBeFocused();
+  await expectSleeping(priority);
+  // The hover mounts the menu closed in place of the sleeping button: the new trigger takes the focus back.
+  await priority.hover();
+  await expect(priority).toHaveAttribute("id", /.+/);
+  await expect(priority).toBeFocused();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  // And it still opens from the keyboard.
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+});

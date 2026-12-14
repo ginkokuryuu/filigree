@@ -193,9 +193,9 @@ export const InboxPage = observer(function InboxPage() {
       if (n === undefined) return false;
       markRead(client, n);
     },
-    back: () => {
+    back: (e) => {
       if (selectedId === undefined) return false;
-      markNavStart();
+      markNavStart(e.timeStamp);
       void navigate({ to: "/w/$slug/inbox", params: { slug: workspace.slug }, search: {} });
     },
   });

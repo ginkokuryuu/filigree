@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installNavTiming, markNavEnd, markNavStart, NAV_START_TTL_MS, scheduleNavEnd } from "./nav-timing";
+import { installNavTiming, markNavEnd, markNavStart, NAV_START_TTL_MS, navigationPending, scheduleNavEnd, settleNavStart } from "./nav-timing";
 
-/** The animation frames requested so far, and the tasks posted (MessageChannel) meanwhile. */
-let frames: FrameRequestCallback[] = [];
+/** The animation frames requested so far (by handle), and the tasks posted (MessageChannel) meanwhile. */
+let frames = new Map<number, FrameRequestCallback>();
+let nextHandle = 1;
 let tasks: (() => void)[] = [];
-/** The browser's next frame: its rAF callbacks, its rendering, then the tasks queued after it. */
+/** The browser's next frame: its rAF callbacks in order, its rendering, then the tasks queued after it. */
 const frame = () => {
-  const run = frames;
-  frames = [];
+  const run = [...frames.values()];
+  frames = new Map();
   for (const cb of run) cb(performance.now());
   const after = tasks;
   tasks = [];
@@ -22,12 +23,25 @@ class FakeChannel {
 
 const navs = () => performance.getEntriesByName("nav", "measure");
 const marks = (name: string) => performance.getEntriesByName(name, "mark");
+/** The frame counts of the `nav-end` marks made (read through a spy: the marks are cleared once measured). */
+let endFrames: (number | undefined)[] = [];
 
 beforeEach(() => {
-  frames = [];
+  frames = new Map();
   tasks = [];
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+  endFrames = [];
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    const handle = nextHandle++;
+    frames.set(handle, cb);
+    return handle;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (handle: number) => frames.delete(handle));
   vi.stubGlobal("MessageChannel", FakeChannel);
+  const mark = performance.mark.bind(performance);
+  vi.spyOn(performance, "mark").mockImplementation((name: string, options?: PerformanceMarkOptions) => {
+    if (name === "nav-end") endFrames.push((options?.detail as { frames?: number } | undefined)?.frames);
+    return mark(name, options);
+  });
   performance.clearMarks();
   performance.clearMeasures();
 });
@@ -48,11 +62,7 @@ describe("nav timing", () => {
     scheduleNavEnd();
     // The commit alone ends nothing, nor does the frame's rAF: the first task after the frame does.
     expect(navs()).toHaveLength(0);
-    expect(frames).toHaveLength(1);
-    frames.shift()!(performance.now());
-    expect(navs()).toHaveLength(0);
-    expect(tasks).toHaveLength(1);
-    tasks.shift()!();
+    frame();
     expect(navs()).toHaveLength(1);
     expect(navs()[0]!.duration).toBeGreaterThanOrEqual(0);
     // The marks go once measured, so the next navigation pairs its own.
@@ -60,9 +70,31 @@ describe("nav timing", () => {
     expect(marks("nav-end")).toHaveLength(0);
   });
 
+  it("counts the frames from the start to the frame that drew the destination: 1 when no frame is skipped", () => {
+    markNavStart();
+    scheduleNavEnd(); // committed before the first frame
+    frame();
+    expect(endFrames).toEqual([1]);
+
+    markNavStart();
+    frame(); // a frame goes by before the commit
+    scheduleNavEnd();
+    frame();
+    expect(endFrames).toEqual([1, 2]);
+  });
+
+  it("starts at the input event's time when given one", () => {
+    const at = performance.now() - 5;
+    markNavStart(at);
+    expect(marks("nav-start")[0]!.startTime).toBe(at);
+    // A time from another clock (a future one) is not used.
+    markNavStart(performance.now() + 1e9);
+    expect(marks("nav-start")[0]!.startTime).toBeLessThanOrEqual(performance.now());
+  });
+
   it("measures nothing for a commit no click or key started (first load, a filter change)", () => {
     scheduleNavEnd();
-    expect(frames).toHaveLength(0);
+    frame();
     markNavEnd();
     expect(navs()).toHaveLength(0);
   });
@@ -77,7 +109,7 @@ describe("nav timing", () => {
     expect(navs()).toHaveLength(1);
   });
 
-  it("drops a start older than the TTL (a press on a link that did not navigate)", () => {
+  it("drops a start older than the TTL (a press that never navigated)", () => {
     markNavStart();
     const started = marks("nav-start")[0]!.startTime;
     vi.spyOn(performance, "now").mockReturnValue(started + NAV_START_TTL_MS + 1);
@@ -97,6 +129,23 @@ describe("nav timing", () => {
     frame();
     expect(navs()).toHaveLength(1);
   });
+
+  it("settling a start that committed nothing drops it; one that committed is kept", () => {
+    const idle = markNavStart();
+    expect(navigationPending()).toBe(true);
+    settleNavStart(idle); // a palette "go to" the page already shown
+    expect(navigationPending()).toBe(false);
+    expect(marks("nav-start")).toHaveLength(0);
+    scheduleNavEnd(); // a later, unrelated commit (a filter change) ends nothing
+    frame();
+    expect(navs()).toHaveLength(0);
+
+    const real = markNavStart();
+    scheduleNavEnd(); // its destination committed
+    settleNavStart(real);
+    frame();
+    expect(navs()).toHaveLength(1);
+  });
 });
 
 describe("installNavTiming", () => {
@@ -104,9 +153,9 @@ describe("installNavTiming", () => {
   beforeEach(() => {
     document.body.innerHTML = `
       <a href="/w/acme/issues" id="link"><span id="inner">All issues</span></a>
-      <a href="${location.href}" id="here">This page</a>
       <a href="https://example.com/" id="external">Elsewhere</a>
       <a href="/w/acme/issues" target="_blank" id="blank">New tab</a>
+      <a href="${location.href}" id="here">This page</a>
       <button id="button">Menu</button>
       <input id="field" />`;
     uninstall = installNavTiming(document);
@@ -116,7 +165,9 @@ describe("installNavTiming", () => {
   const el = (id: string) => document.getElementById(id)!;
   const press = (id: string, init: PointerEventInit = {}) =>
     el(id).dispatchEvent(new (globalThis.PointerEvent ?? MouseEvent)("pointerdown", { bubbles: true, button: 0, ...init }));
+  const release = (id: string) => el(id).dispatchEvent(new (globalThis.PointerEvent ?? MouseEvent)("pointerup", { bubbles: true, button: 0 }));
   const key = (id: string, k: string, init: KeyboardEventInit = {}) => el(id).dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: k, ...init }));
+  const tasksRun = () => new Promise((resolve) => setTimeout(resolve, 5));
 
   it("marks nav-start on the primary pointerdown of an in-app link (or anything inside one)", () => {
     press("inner");
@@ -133,6 +184,25 @@ describe("installNavTiming", () => {
     press("external");
     press("blank");
     expect(marks("nav-start")).toHaveLength(0);
+  });
+
+  it("drops the start of a press dragged off its link (no click, no navigation)", async () => {
+    press("link");
+    expect(navigationPending()).toBe(true);
+    release("button"); // released elsewhere: no click, the URL never changes
+    await tasksRun();
+    expect(navigationPending()).toBe(false);
+    expect(marks("nav-start")).toHaveLength(0);
+  });
+
+  it("keeps the start of a press whose click changed the URL", async () => {
+    const before = location.href;
+    press("link");
+    release("link");
+    history.pushState(null, "", "/w/acme/issues"); // what the router does for the click
+    await tasksRun();
+    expect(navigationPending()).toBe(true);
+    history.pushState(null, "", before);
   });
 
   it("marks nav-start on the Enter that opens a focused link, not on other keys or fields", () => {
