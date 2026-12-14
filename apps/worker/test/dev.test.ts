@@ -4,6 +4,7 @@ import { PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
 import { describe, expect, it } from "vitest";
 import { app } from "../src/app";
 import type { Env } from "../src/env";
+import { quotaStub } from "../src/quota/stub";
 import { workspaceStub } from "../src/workspace/cross-project";
 import { SEED_ISSUE_ROWS_MAX, SEED_ROWS_MAX } from "../src/workspace/dev-seed";
 import { DEV_SYNC_LOG_MAX } from "../src/workspace/object";
@@ -451,6 +452,36 @@ describe("dev endpoints", () => {
     expect(capped.changes).toHaveLength(DEV_SYNC_LOG_MAX);
     expect(capped.truncated).toBe(true);
     expect(capped.changes[0]!.action).toBe("insert");
+  });
+
+  it("dev quota reset clears today's counters and is 404 unless enabled", async () => {
+    type Counters = { uploads_day: number; day: string; stored_bytes: number; class_a_month: number; registrations: number; user_count: number };
+    const read = () =>
+      runInDurableObject(quotaStub(env), (_instance, state) => {
+        const sql = state.storage.sql;
+        const usage = sql.exec<{ uploads_day: number; day: string; stored_bytes: number; class_a_month: number }>("SELECT uploads_day, day, stored_bytes, class_a_month FROM usage WHERE id = 1").one();
+        const registrations = sql.exec<{ count: number }>("SELECT count FROM registrations WHERE id = 1").one().count;
+        const user = sql.exec<{ count: number }>("SELECT count FROM user_uploads WHERE user_id = 'quota-reset-user'").toArray()[0];
+        return { ...usage, registrations, user_count: user?.count ?? -1 } as Counters;
+      });
+    // Today's caps spent, as repeated local e2e runs leave them; plus counters the reset must keep.
+    await runInDurableObject(quotaStub(env), (_instance, state) => {
+      const sql = state.storage.sql;
+      const day = new Date().toISOString().slice(0, 10);
+      sql.exec("UPDATE usage SET uploads_day = 300, day = ?, stored_bytes = 1234, class_a_month = 56 WHERE id = 1", day);
+      sql.exec("UPDATE registrations SET day = ?, count = 30 WHERE id = 1", day);
+      sql.exec("INSERT OR REPLACE INTO user_uploads (user_id, hour, count) VALUES ('quota-reset-user', ?, 30)", Math.floor(Date.now() / 3_600_000));
+    });
+    const before = await read();
+    for (const { name, opts } of DISABLED) expect((await dev("quota/reset-daily", {}, opts)).status, name).toBe(404);
+    expect(await read(), "a refused call changes nothing").toEqual(before);
+
+    const res = await dev("quota/reset-daily", {});
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ reset: true });
+    // The daily upload count and today's registrations are back to 0; stored bytes, the monthly operation counts
+    // and the hourly per-user counts are left alone.
+    expect(await read()).toEqual({ ...before, uploads_day: 0, registrations: 0 });
   });
 });
 

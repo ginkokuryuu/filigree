@@ -508,6 +508,20 @@ export class QuotaObject extends DurableObject<Env> {
     return takeRegistration(this.ctx.storage.sql, limit, Date.now()).ok;
   }
 
+  /**
+   * Dev only (`POST /api/dev/quota/reset-daily`, behind the dev-endpoint guard): sets today's upload count and
+   * today's client registrations back to 0, so repeated local e2e runs never spend a UTC day's caps. Stored
+   * bytes, the monthly operation counts and the hourly per-user counts are left alone.
+   */
+  async devResetDailyCounters(): Promise<void> {
+    markRoute(this.env, "quota rpc devResetDailyCounters", isolateStart.next());
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("UPDATE usage SET uploads_day = 0 WHERE id = 1");
+      sql.exec("UPDATE registrations SET count = 0 WHERE id = 1");
+    });
+  }
+
   /** Starts the reconcile sweep now instead of at its daily time (Task 4.2's cron, tests). */
   async startSweep(): Promise<void> {
     markRoute(this.env, "quota rpc startSweep", isolateStart.next());

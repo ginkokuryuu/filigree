@@ -2,6 +2,10 @@
 // activity) into the e2e server once per run, through the dev endpoints, under a fresh slug. The list,
 // board and display specs (and Task 2.8's) open it as its owner or one of its members (`perfSeed()` in
 // fixtures.ts). Runs after Playwright has started the web server.
+//
+// First it resets the local deployment's daily quota counters (POST /api/dev/quota/reset-daily): the local state
+// persists across runs, and repeated runs would otherwise spend the UTC day's upload cap (and, since Task 3.9,
+// its client registration cap), failing the attachment specs and blocking the perf gate until midnight UTC.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -9,7 +13,19 @@ import { BASE_URL, PERF_SEED_ENV, type PerfSeed } from "./fixtures";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
-export default function globalSetup(): void {
+/** Sets the local quota object's daily counters back to 0 (a dev endpoint, behind the dev key). */
+async function resetDailyQuotas(): Promise<void> {
+  const origin = new URL(BASE_URL).origin;
+  const res = await fetch(`${origin}/api/dev/quota/reset-daily`, {
+    method: "POST",
+    headers: { origin, "content-type": "application/json", "x-filigree-dev-key": process.env.DEV_ENDPOINTS_KEY ?? "" },
+    body: "{}",
+  });
+  if (!res.ok) throw new Error(`resetting the local quotas failed: ${res.status} ${await res.text()}`);
+}
+
+export default async function globalSetup(): Promise<void> {
+  await resetDailyQuotas();
   const slug = `perf-${randomUUID().slice(0, 8)}`;
   const started = Date.now();
   const out = execFileSync(process.execPath, ["tools/seed/src/load.ts", "--url", BASE_URL, "--preset", "perf", "--slug", slug], {

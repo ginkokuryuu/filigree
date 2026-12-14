@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { createDevSession } from "../auth/session";
 import type { Env } from "../env";
+import { quotaStub } from "../quota/stub";
 import { workspaceStub } from "../workspace/cross-project";
 import { SEED_ROWS_MAX, SEED_TABLES, role, seedRowSchemas, seedRowsMax } from "../workspace/dev-seed";
 import { createWorkspace, firstProject, workspaceSlug } from "./workspaces";
@@ -49,6 +50,16 @@ devRoutes.post("/session", async (c) => {
   if (!body.success) return c.json({ error: "invalid", message: body.error.issues[0]?.message ?? "invalid" }, 400);
   const { token } = await createDevSession(c.env.DB, body.data.userId);
   return c.json({ cookie: token }, 201);
+});
+
+/**
+ * Sets the deployment's daily quota counters (today's uploads, today's client registrations) back to 0. The e2e
+ * global setup calls it before each run: repeated local runs would otherwise spend a UTC day's caps, and the
+ * attachment specs (and the perf gate after them) would fail for the rest of the day.
+ */
+devRoutes.post("/quota/reset-daily", async (c) => {
+  await quotaStub(c.env).devResetDailyCounters();
+  return c.json({ reset: true });
 });
 
 const workspaceExists = async (env: Env, workspaceId: string) =>
