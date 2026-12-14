@@ -261,6 +261,9 @@ describe("the filter model (one query string)", () => {
     expect(withoutFreeText("login")).toBe(EMPTY_QUERY);
     expect(withoutFreeText("state: Todo -label: bug")).toBe("state:Todo -label:bug");
     expect(withoutFreeText("state: (")).toBe(EMPTY_QUERY);
+    // Half-typed: the clauses of the last query that parsed stay (fix round 2).
+    expect(withoutFreeText("state:Todo label:", "state:Todo")).toBe("state:Todo");
+    expect(withoutFreeText("login state:Todo label:", "login state:Todo")).toBe("state:Todo");
   });
 
   it("the word being typed matches as a prefix in the list only (user ruling 2026-12-15)", () => {
@@ -272,12 +275,27 @@ describe("the filter model (one query string)", () => {
     expect(liveQuery("cach ", 5)).toBe("cach ");
     expect(liveQuery("cach*", 5)).toBe("cach*");
     expect(liveQuery("cach", null)).toBe("cach");
-    // Not a field's value, a quoted phrase or a keyword.
+    // Not a field's value or a quoted phrase.
     expect(liveQuery("state: Tod", 10)).toBe("state: Tod");
     expect(liveQuery('"cach', 5)).toBe('"cach');
-    expect(liveQuery("a or", 4)).toBe("a or");
+    // A trailing `or` may be the start of `order` (fix round 2): a word with its `*`.
+    expect(liveQuery("a or", 4)).toBe("a or*");
     // Typing a key finds every issue whose number starts with what is typed so far.
     expect(liveQuery("web-1", 5)).toBe("web-1*");
+    // A word whose start lexes as a keyword (fix round 2): me, empty, a non-leading or/and with nothing after it.
+    for (const word of ["meeting", "order", "android", "emptying"]) {
+      for (let n = 1; n <= word.length; n++) {
+        const q = `login ${word.slice(0, n)}`;
+        expect(liveQuery(q, q.length), q).toBe(`${q}*`);
+      }
+    }
+    expect(liveQuery("me", 2)).toBe("me*");
+    expect(liveQuery("or", 2)).toBe("or*");
+    expect(liveQuery("empty", 5)).toBe("empty*");
+    // A finished field value is never prefixed; nor a keyword with a term after it.
+    expect(liveQuery("assignee: me", 12)).toBe("assignee: me");
+    expect(liveQuery("label: empty", 12)).toBe("label: empty");
+    expect(liveQuery("a or b", 4)).toBe("a or b");
     // Under the cap only: a query at QUERY_MAX_LENGTH stays exact.
     const full = "x".repeat(1000);
     expect(liveQuery(full, 1000)).toBe(full);

@@ -297,9 +297,14 @@ const IssueListPage = observer(function IssueListPage({
   const parsed = parseQuery(query);
   const lastValid = useRef(parsed.ok ? query : EMPTY_QUERY);
   if (parsed.ok) lastValid.current = query;
-  const filtered = parsed.ok ? query : lastValid.current;
-  // The word being typed matches as a prefix in the list only (user ruling 2026-12-15).
-  const live = liveQuery(filtered, caret !== null && caret.query === filtered ? caret.at : null);
+  // The word being typed matches as a prefix in the list only (user ruling 2026-12-15). Applied to the text as typed:
+  // a word that is a keyword alone (`or` on the way to `order`) reads as a word with its `*`, so a query the parser
+  // refuses as typed may still filter while it is being typed.
+  const typed = liveQuery(query, caret !== null && caret.query === query ? caret.at : null);
+  const typedOk = typed === query ? parsed.ok : parseQuery(typed).ok;
+  /** The query the list shows: the one typed (prefix applied), or the last that parsed. */
+  const filtered = typedOk ? query : lastValid.current;
+  const live = typedOk ? typed : lastValid.current;
 
   // The page's issues (one project's, every visible one's, or the user's own), the legend and the groups:
   // derived once per inputs and store change (list-view.ts), so a return to this page recomputes nothing.
@@ -370,7 +375,7 @@ const IssueListPage = observer(function IssueListPage({
           aria-label="Close the filter box"
           onClick={() => {
             // As the old filter box's close: the typed text goes, the Filter menu's and the legend's clauses stay.
-            setQuery(withoutFreeText(query));
+            setQuery(withoutFreeText(query, lastValid.current));
             setSearchOpen(false);
           }}
         >
@@ -424,7 +429,7 @@ const IssueListPage = observer(function IssueListPage({
           ) : board ? (
             <Board columns={groups} states={states} display={display} selection={selection} label={listLabel} onNewIssue={newIn} />
           ) : (
-            <VirtualIssueList groups={groups} display={display} selection={selection} label={listLabel} onNewIssue={newIn} handle={listHandle} />
+            <VirtualIssueList groups={groups} display={display} selection={selection} label={listLabel} onNewIssue={newIn} handle={listHandle} filterKey={live} />
           )
         ) : firstLoad ? (
           <SkeletonRows />

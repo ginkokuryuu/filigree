@@ -26,7 +26,7 @@ import {
   Users,
 } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useCommandPalette } from "@/components/command-palette";
 import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { focusedIssue, keysOf } from "@/components/shortcuts";
@@ -43,6 +43,8 @@ import { projectSwatch } from "@/lib/legend";
 import { displayName, me } from "@/lib/session";
 import { signOut, useWorkspace } from "@/lib/workspace-runtime";
 import { cn, initialOf } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { UNDO_MS } from "@/lib/undo";
 import { uuidv7 } from "@/sync/sync-client";
 import { toast } from "sonner";
@@ -102,6 +104,9 @@ const ViewRow = observer(function ViewRow({
   const { workspace, client, store } = useWorkspace();
   const owner = own ? null : store.members.get(view.ownerId)?.name;
   const menu = own || (manages && view.shared);
+  // Another member's shared view (an owner's or admin's delete, M2) asks first: its owner cannot get it back, and Undo
+  // could only save it again as the admin's own (fix round 2).
+  const [confirming, setConfirming] = useState(false);
   return (
     <div className="group/view relative flex items-center">
       <Link
@@ -134,13 +139,42 @@ const ViewRow = observer(function ViewRow({
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
-              onSelect={() => (own ? deleteOwnView(client, view) : client.mutate([{ kind: "savedSearch.delete", savedSearchId: view.id }]))}
+              onSelect={() => (own ? deleteOwnView(client, view) : setConfirming(true))}
             >
               <Trash2 aria-hidden />
               Delete view
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+      )}
+      {!own && (
+        <Dialog open={confirming} onOpenChange={setConfirming}>
+          <DialogContent className="gap-0 p-0 sm:max-w-md">
+            <div className="flex flex-col gap-2 px-5 pt-5 pb-4">
+              <DialogTitle className="text-lg font-bold">Delete view</DialogTitle>
+              <DialogDescription className="text-sm text-ink">
+                Delete {view.name}, shared by {owner ?? "a former member"}? It leaves everyone's Views, its owner's too, and
+                can't be brought back.
+              </DialogDescription>
+            </div>
+            <DialogFooter className="items-center border-t px-5 py-3 sm:justify-end">
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setConfirming(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => {
+                    client.mutate([{ kind: "savedSearch.delete", savedSearchId: view.id }]);
+                    setConfirming(false);
+                  }}
+                >
+                  Delete view
+                </Button>
+              </div>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

@@ -204,10 +204,11 @@ export function filterCount(ast: QueryNode | null): number {
 
 /**
  * "Close the filter box" on a narrow screen (Task 2.5's close cleared only the typed text): the query without its
- * top-level free text, every clause kept. A query that does not parse is cleared, as there is no clause to keep.
+ * top-level free text, every clause kept. A query that does not parse (`state:Todo label:`, half-typed) keeps the
+ * clauses of `lastValid`, the last query that parsed (what the list shows): fix round 2.
  */
-export function withoutFreeText(query: string): string {
-  const ast = queryAst(query);
+export function withoutFreeText(query: string, lastValid: string = EMPTY_QUERY): string {
+  const ast = queryAst(query) ?? queryAst(lastValid);
   if (ast === null) return EMPTY_QUERY;
   const rest = topLevel(ast).filter((n) => n.kind !== "text");
   return serialize(mkRoot(rest.length === 0 ? null : mkAnd(rest)));
@@ -226,6 +227,18 @@ export function stateClauseNames(ast: QueryNode | null): ReadonlySet<string> {
 }
 
 /**
+ * Whether the token ending at the caret is a free-text word being typed. Its partial form may lex as a keyword
+ * (fix round 2): `me` and `empty` outside a field (on the way to `meeting`, `emptying`), and `or` or `and` with
+ * nothing typed after them (`order`, `android`); with the `*` they read as words. A field's `me` (`assignee: me`)
+ * is a value, never prefixed.
+ */
+function typedWord(name: string, parent: string | undefined, after: string): boolean {
+  if (name === "Word" || name === "Me" || name === "Empty") return parent === "Text";
+  if (name === "OrKw" || name === "AndKw") return after.trim() === "";
+  return false;
+}
+
+/**
  * The query the list filters by while the user types (user ruling 2026-12-15, Task 3.7 fix round 1): the free-text
  * word that ends at the caret is matched as a prefix, so `cach` already finds `cache`. Only for the live list: the
  * bar, the URL, a saved search and server search keep the query exactly as typed (no `*` is ever written). Not
@@ -235,7 +248,7 @@ export function stateClauseNames(ast: QueryNode | null): ReadonlySet<string> {
 export function liveQuery(query: string, caret: number | null): string {
   if (caret === null || caret <= 0 || caret > query.length) return query;
   const node = queryGrammar.parse(query).resolveInner(caret, -1);
-  if (node.name !== "Word" || node.to !== caret || node.parent?.name !== "Text" || query[caret - 1] === "*") return query;
+  if (node.to !== caret || query[caret - 1] === "*" || !typedWord(node.name, node.parent?.name, query.slice(caret))) return query;
   const live = `${query.slice(0, caret)}*${query.slice(caret)}`;
   return parseQuery(live).ok ? live : query;
 }

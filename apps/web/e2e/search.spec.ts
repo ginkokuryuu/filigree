@@ -186,6 +186,31 @@ test.describe("the query bar", () => {
     await expect(nav(a.page).getByRole("link", { name: "Login triage" })).toHaveCount(0);
   });
 
+  test("an owner deletes another member's shared view only after confirming (fix round 2)", async ({ team }) => {
+    const { a, b } = team;
+    await Promise.all([openLive(a.page, team.issuesUrl), openLive(b.page, team.issuesUrl)]);
+    await createIssue(b.page, "Crash on login");
+    await typeQuery(b.page, "crash");
+    await b.page.getByRole("button", { name: "Save as a view" }).click();
+    await b.page.getByLabel("View name").fill("Crashes");
+    await b.page.getByRole("switch").click();
+    await b.page.getByRole("button", { name: "Save view" }).click();
+    const views = (page: Page) => nav(page).getByRole("region", { name: "Views" });
+    await expect(views(a.page).getByRole("link", { name: /^Crashes/ })).toBeVisible();
+
+    await views(a.page).getByRole("button", { name: "Crashes: view options" }).click();
+    await a.page.getByRole("menuitem", { name: "Delete view" }).click();
+    const dialog = a.page.getByRole("dialog", { name: "Delete view" });
+    await expect(dialog).toContainText(`shared by ${b.userId}`);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(views(b.page).getByRole("link", { name: /^Crashes/ })).toBeVisible();
+    await views(a.page).getByRole("button", { name: "Crashes: view options" }).click();
+    await a.page.getByRole("menuitem", { name: "Delete view" }).click();
+    await a.page.getByRole("dialog", { name: "Delete view" }).getByRole("button", { name: "Delete view" }).click();
+    await expect(nav(b.page).getByRole("link", { name: /^Crashes/ })).toHaveCount(0);
+    await expect(nav(a.page).getByRole("link", { name: /^Crashes/ })).toHaveCount(0);
+  });
+
   test("Include archived shows server matches under the list, and the server's refusal in their place", async ({ team }) => {
     const page = team.a.page;
     await openLive(page, team.issuesUrl);

@@ -1,29 +1,15 @@
 // Task 3.3: per-issue tokens for the client predicate. Descriptions go up to 100,000 characters, so the
 // tokens are computed once per issue and again only when its title or description changes. The web
-// store owns one cache (Task 3.7) and calls `forget` when an issue leaves it; its idle prewarm fills every
-// title first (`warmTitle`, cheap), then the descriptions (`tokensOf`).
+// store owns one cache (Task 3.7) and calls `forget` when an issue leaves it.
 
 import { indexTokens, type IssueTokens, type QueryIssue } from "./compile-client";
 import { tokenize } from "./tokenize";
 
-export type TokenCache = {
-  tokensOf(issue: QueryIssue): IssueTokens;
-  /** Tokenizes the title only, if it is not cached for this text yet; `tokensOf` then adds the description. */
-  warmTitle(issue: Pick<QueryIssue, "id" | "title">): void;
-  forget(issueId: string): void;
-};
-
-/** Per issue: each column's text and tokens (the description's once computed), and both as `IssueTokens`. */
-type Entry = {
-  title: string;
-  titleTokens: string[];
-  description: string | null;
-  descriptionTokens: string[] | null;
-  tokens: IssueTokens | null;
-};
+export type TokenCache = { tokensOf(issue: QueryIssue): IssueTokens; forget(issueId: string): void };
 
 export function createTokenCache(): TokenCache {
-  const entries = new Map<string, Entry>();
+  // Per issue ID: the texts the tokens were computed from, and the tokens.
+  const entries = new Map<string, { title: string; description: string; tokens: IssueTokens }>();
   // One string object per distinct token across the cache: less memory, and a prefix search over 10,000
   // issues keeps touching the same few strings instead of a separate copy in each issue.
   const interned = new Map<string, string>();
@@ -37,24 +23,18 @@ export function createTokenCache(): TokenCache {
     return tokens;
   };
   return {
-    // Arrow functions, so `cache.tokensOf` can be passed on unbound.
+    // An arrow function, so `cache.tokensOf` can be passed on unbound.
     tokensOf: (issue) => {
       const e = entries.get(issue.id);
       const sameTitle = e !== undefined && e.title === issue.title;
-      const sameDescription = e !== undefined && e.descriptionTokens !== null && e.description === issue.description;
-      if (sameTitle && sameDescription && e.tokens !== null) return e.tokens;
-      // Only a changed (or missing) column is tokenized again.
-      const title = sameTitle ? e.titleTokens : intern(tokenize(issue.title));
-      const description = sameDescription ? e.descriptionTokens! : intern(tokenize(issue.description));
+      const sameDescription = e !== undefined && e.description === issue.description;
+      if (sameTitle && sameDescription) return e.tokens;
+      // Only the changed column is tokenized again.
+      const title = sameTitle ? e.tokens.title : intern(tokenize(issue.title));
+      const description = sameDescription ? e.tokens.description : intern(tokenize(issue.description));
       const tokens = indexTokens(title, description);
-      entries.set(issue.id, { title: issue.title, titleTokens: title, description: issue.description, descriptionTokens: description, tokens });
+      entries.set(issue.id, { title: issue.title, description: issue.description, tokens });
       return tokens;
-    },
-    warmTitle: (issue) => {
-      const e = entries.get(issue.id);
-      if (e !== undefined && e.title === issue.title) return;
-      const titleTokens = intern(tokenize(issue.title));
-      entries.set(issue.id, { title: issue.title, titleTokens, description: e?.description ?? null, descriptionTokens: e?.descriptionTokens ?? null, tokens: null });
     },
     forget: (issueId) => {
       entries.delete(issueId);

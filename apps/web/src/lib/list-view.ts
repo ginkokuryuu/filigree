@@ -390,8 +390,6 @@ export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[
 
 /** Issues tokenized between two deadline checks: about 2 ms on a desktop (70 µs an issue on the perf seed). */
 const TOKEN_CHUNK = 25;
-/** Titles tokenized between two deadline checks (a title is a few words). */
-const TITLE_CHUNK = 250;
 
 /**
  * Keeps the search tokens of every issue ready (Task 3.7), so typing in the query bar never tokenizes 10,000 issues
@@ -405,36 +403,26 @@ export function prewarmTokens(store: WorkspaceStore, busy: () => boolean = () =>
   const cache = cacheOf(store);
   let settle: ReturnType<typeof setTimeout> | undefined;
   let cancelIdle: (() => void) | null = null;
-  /** The due issues whose titles come first (fix round 1, M4): titles are short, so every title is ready soon. */
-  let titles: string[] = [];
   const work = (deadline: { timeRemaining(): number }) => {
     cancelIdle = null;
     const due = store.tokensDue;
-    while ((titles.length > 0 || due.size > 0) && !busy() && deadline.timeRemaining() > IDLE_MARGIN_MS) {
+    while (due.size > 0 && !busy() && deadline.timeRemaining() > IDLE_MARGIN_MS) {
       const t0 = performance.now();
-      if (titles.length > 0) {
-        for (const id of titles.splice(0, TITLE_CHUNK)) {
-          const issue = untracked(() => store.issues.get(id));
-          if (issue !== undefined) store.tokens.warmTitle(issue);
-        }
-      } else {
-        let n = 0;
-        for (const id of due) {
-          due.delete(id);
-          const issue = untracked(() => store.issues.get(id));
-          if (issue !== undefined) store.tokens.tokensOf(issue);
-          if (++n === TOKEN_CHUNK) break;
-        }
+      let n = 0;
+      for (const id of due) {
+        due.delete(id);
+        const issue = untracked(() => store.issues.get(id));
+        if (issue !== undefined) store.tokens.tokensOf(issue);
+        if (++n === TOKEN_CHUNK) break;
       }
       measureIdleStep("token-chunk", t0);
     }
-    if (titles.length > 0 || due.size > 0) cancelIdle = whenIdle(work);
+    if (due.size > 0) cancelIdle = whenIdle(work);
   };
   const start = () => {
-    titles = [...store.tokensDue];
-    if (cancelIdle === null && titles.length > 0) cancelIdle = whenIdle(work);
+    if (cancelIdle === null && store.tokensDue.size > 0) cancelIdle = whenIdle(work);
   };
-  // The first fill starts at once (M4: a keystroke right after load should find titles ready); later ones once the
+  // The first fill starts at once (M4: a keystroke right after load meets fewer untokenized issues); later ones once the
   // store has been quiet for `SETTLE_MS`, as `prepareListViews` does.
   let first = true;
   const stop = reaction(

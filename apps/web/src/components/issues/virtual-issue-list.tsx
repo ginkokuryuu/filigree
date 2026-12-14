@@ -49,20 +49,21 @@ export function rememberedRect(): Pick<VirtualizerOptions<HTMLDivElement, Elemen
 
 /**
  * The list's overscan: none in the first frame (only the rows in view), `OVERSCAN` from the frame after it. Again
- * whenever `content` changes (a keystroke in the query bar changes the groups, Task 3.7 fix round 1): the frame that
- * shows the new list builds only the rows in view, and the rows around them follow in the task after it.
+ * whenever `filter` changes (a keystroke in the query bar, Task 3.7 fix round 1): the frame that shows the new list
+ * builds only the rows in view, and the rows around them follow in the task after it. Not for any other change to the
+ * groups (another member's edit): a focused row in the overscan band stays mounted and keeps the focus (fix round 2).
  */
-export function useDeferredOverscan(content?: unknown): number {
-  const [ready, setReady] = useState<{ content: unknown } | null>(null);
+export function useDeferredOverscan(filter?: unknown): number {
+  const [ready, setReady] = useState<{ filter: unknown } | null>(null);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => (timer = setTimeout(() => setReady({ content }))));
+    const frame = requestAnimationFrame(() => (timer = setTimeout(() => setReady({ filter }))));
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, [content]);
-  return ready !== null && ready.content === content ? OVERSCAN : 0;
+  }, [filter]);
+  return ready !== null && ready.filter === filter ? OVERSCAN : 0;
 }
 
 
@@ -144,8 +145,14 @@ export const VirtualIssueList = observer(function VirtualIssueList({
   label,
   onNewIssue,
   handle,
+  filterKey,
 }: {
   groups: IssueGroup[];
+  /**
+   * What the groups were filtered by (the page's query): when it changes, the overscan rows wait for the task after
+   * the frame (`useDeferredOverscan`). Groups changed by anything else (a remote edit) keep them.
+   */
+  filterKey?: string;
   display: IssueDisplay;
   selection: Selection;
   /** The list's accessible name ("Issues in Website"). */
@@ -181,7 +188,7 @@ export const VirtualIssueList = observer(function VirtualIssueList({
   const barSpace = bulkBarSpace.get();
   // The first frame draws the rows in view only; the overscan follows right after it (Task 2.8: a page change
   // fits in one frame, and the rows out of view are not part of what the user sees change).
-  const overscan = useDeferredOverscan(groups);
+  const overscan = useDeferredOverscan(filterKey);
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scroller.current,
