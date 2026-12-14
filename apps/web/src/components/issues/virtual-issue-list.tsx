@@ -127,8 +127,7 @@ export const VirtualIssueList = observer(function VirtualIssueList({
   const headers = display.groupBy !== "none";
 
   const flat = useMemo(() => flatOf(groups, collapsed, headers), [groups, collapsed, headers]);
-  const { items, keys, headerIndexes, positions } = flat;
-  const rowCount = positions.size;
+  const { items, keys, headerIndexes } = flat;
 
   // The issues as shown, for J/K and range selection, and every issue the filter holds, which a selection keeps.
   useEffect(() => selection.setOrder(flat.shown, flat.present), [flat, selection]);
@@ -277,7 +276,11 @@ export const VirtualIssueList = observer(function VirtualIssueList({
             <div
               key={v.key}
               data-index={v.index}
-              {...(item.kind === "row" ? { role: "listitem", "aria-setsize": rowCount, "aria-posinset": positions.get(v.index) } : {})}
+              // Bands and rows are all list items (a list holds only list items: axe aria-required-children),
+              // counted together, as the virtualizer renders only some of them.
+              role="listitem"
+              aria-setsize={items.length}
+              aria-posinset={v.index + 1}
               className={cn("left-0 w-full", sticky ? "sticky top-0 z-20" : "absolute top-0", item.kind === "group" && !sticky && "z-10")}
               style={sticky ? { height: v.size } : { height: v.size, transform: `translateY(${v.start}px)` }}
             >

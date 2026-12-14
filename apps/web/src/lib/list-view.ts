@@ -256,8 +256,6 @@ export interface ListFlat {
   keys: string[];
   /** The bands' indexes, in order. */
   headerIndexes: number[];
-  /** Each row's position among the rows (bands left out), for `aria-posinset`, by item index. */
-  positions: Map<number, number>;
   /** The issues as shown (J/K's order), and every issue the filter holds (a collapsed group's too); each once. */
   shown: string[];
   present: string[];
@@ -267,7 +265,6 @@ function flatten(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, 
   const items: ListItem[] = [];
   const keys: string[] = [];
   const headerIndexes: number[] = [];
-  const positions = new Map<number, number>();
   for (const group of groups) {
     if (headers) {
       headerIndexes.push(items.length);
@@ -276,7 +273,6 @@ function flatten(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, 
     }
     if (collapsed.has(group.groupId)) continue;
     for (const id of group.issueIds) {
-      positions.set(items.length, positions.size + 1);
       keys.push(`r:${group.groupId}:${id}`);
       items.push({ kind: "row", id, groupId: group.groupId });
     }
@@ -284,7 +280,7 @@ function flatten(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, 
   // An issue in two label groups counts once.
   const shown = [...new Set(items.flatMap((item) => (item.kind === "row" ? [item.id] : [])))];
   const present = [...new Set(groups.flatMap((g) => g.issueIds))];
-  return { items, keys, headerIndexes, positions, shown, present };
+  return { items, keys, headerIndexes, shown, present };
 }
 
 /**

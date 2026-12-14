@@ -45,6 +45,14 @@ test("scrolling to the end shows the last issue", async ({ browser, request }) =
     await expect(last.getByRole("link")).toBeInViewport();
     expect(await a.page.locator(`[data-index="${lastIndex + 1}"]`).count()).toBe(0);
     expect(await rows(a.page).count()).toBeLessThan(100);
+    // The list holds list items only (axe aria-required-children): bands and rows, counted together.
+    const children = await list.getByRole("list").evaluate((el) =>
+      [...el.children].map((c) => ({ role: c.getAttribute("role"), setsize: c.getAttribute("aria-setsize"), posinset: c.getAttribute("aria-posinset"), index: c.getAttribute("data-index") })),
+    );
+    expect(children.length).toBeGreaterThan(0);
+    for (const c of children) {
+      expect(c).toEqual({ role: "listitem", setsize: String(seed.issues + bands), posinset: String(Number(c.index) + 1), index: c.index });
+    }
   } finally {
     await a.context.close();
   }
