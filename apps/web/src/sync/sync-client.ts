@@ -194,8 +194,9 @@ interface Backfill {
 export type NotificationsState = "idle" | "loading" | "failed" | "done";
 
 export class SyncClient {
-  // `connecting` from the start (final review 2026-12-14): until the first connection, nothing says "Offline",
-  // which the client has not found out yet. `stop()` sets `offline`.
+  // `connecting` from the start (final review 2026-12-14): until the first connection the client has found out
+  // nothing. The runtime sets `offline` before it starts when the network cannot be reached (`setWaitingStatus`);
+  // `stop()` sets `offline`.
   private currentStatus: SyncStatus = "connecting";
   /** Whether this client has been `live` once, so a later `connecting` is a reconnection. */
   private wasLive = false;
@@ -267,6 +268,15 @@ export class SyncClient {
   /** Observable. */
   get status(): SyncStatus {
     return this.currentStatus;
+  }
+
+  /**
+   * Before `start`, the status says what the runtime knows while it waits for `/api/me`: `offline` when the
+   * network cannot be reached (`unreachable`), else `connecting`. Ignored once started: the connection decides.
+   */
+  setWaitingStatus(unreachable: boolean): void {
+    if (this.running) return;
+    this.setStatus(unreachable ? "offline" : "connecting");
   }
 
   /** Whether the client has been live once (it changes only with `status`, which is observable). */

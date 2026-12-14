@@ -1,6 +1,6 @@
 // The sync status in the sidebar footer (UI layout spec §1): Live · Syncing (with first-load
-// progress) · Offline, with the number of issues whose changes are not sent yet · Connecting (before the first
-// connection; never "Offline" on open) or Reconnecting.
+// progress) · Offline, with the number of issues whose changes are not sent yet (also before the first connection
+// when the network cannot be reached) · Connecting (before the first connection) or Reconnecting.
 // While a local write has failed and is not made good (store/persist.ts `UnsavedWrites`, Task 2.9), a second
 // line says "Changes could not be saved on this device" under the network status, which stays: the urgent
 // error symbol (the error toast's), the sentence in semibold ink, wrapping rather than truncating, since it

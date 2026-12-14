@@ -185,6 +185,45 @@ describe("session and local data", () => {
     expect(runtime.client.status).toBe("syncing");
   });
 
+  it("waiting on /api/me with no network reads offline, and connecting again once an answer comes", async () => {
+    cacheUser("x");
+    restoreSession();
+    await localCopy("x");
+    const down = Promise.reject(new TypeError("Failed to fetch"));
+    down.catch(() => undefined);
+    stubFetch(down);
+    const net = network();
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, net.deps);
+    await loadMe();
+    await flush();
+    // No answer at all: "Offline" (with the unsent-changes count), not "Connecting" forever.
+    expect(runtime.client.status).toBe("offline");
+    expect(net.sockets).toEqual([]);
+    // The server answers (a 503 is an answer): back to connecting, still waiting.
+    stubFetch(503);
+    await loadMe(true);
+    await flush();
+    expect(runtime.client.status).toBe("connecting");
+    // It confirms the user: sync starts.
+    stubFetch(meOf("x"));
+    await loadMe(true);
+    await flush();
+    expect(runtime.client.status).toBe("syncing");
+  });
+
+  it("the browser going offline before the first connection reads offline; back online, connecting", async () => {
+    cacheUser("x");
+    restoreSession();
+    await localCopy("x");
+    stubFetch(new Promise<Response>(() => undefined));
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, network().deps);
+    expect(runtime.client.status).toBe("connecting");
+    window.dispatchEvent(new Event("offline"));
+    expect(runtime.client.status).toBe("offline");
+    window.dispatchEvent(new Event("online"));
+    expect(runtime.client.status).toBe("connecting");
+  });
+
   it("the server naming another user wipes and never sends the old outbox", async () => {
     cacheUser("x");
     restoreSession();

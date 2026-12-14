@@ -146,12 +146,35 @@ export function setMe(next: Me | null | "error"): void {
 export async function fetchMe(): Promise<Me | null | "error"> {
   try {
     const res = await fetch("/api/me");
+    setServerUnreachable(false);
     if (res.status === 401) return null;
     if (!res.ok) return "error";
     return (await res.json()) as Me;
   } catch {
+    // No answer at all: the network (or the server) cannot be reached.
+    setServerUnreachable(true);
     return "error";
   }
+}
+
+/**
+ * Whether the last `/api/me` got no answer at all (a network error), or the browser says it is offline at
+ * load: until sync starts, the sync status shows "Offline" rather than "Connecting" (fix-wave re-review,
+ * 2026-12-14). Any answer, or the browser coming back online, clears it. Observable.
+ */
+const unreachable = observable.box(typeof navigator !== "undefined" && navigator.onLine === false);
+
+export function serverUnreachable(): boolean {
+  return unreachable.get();
+}
+
+export function setServerUnreachable(value: boolean): void {
+  if (unreachable.get() !== value) runInAction(() => unreachable.set(value));
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("offline", () => setServerUnreachable(true));
+  window.addEventListener("online", () => setServerUnreachable(false));
 }
 
 /**

@@ -9,7 +9,7 @@
 // `endLocalSession` and the cross-tab listener, which close the open workspace and delete every
 // local database so the next user of the browser finds none of them.
 import { workspaceObjectName, type RejectCode } from "@filigree/sync";
-import { reaction, when } from "mobx";
+import { autorun, reaction, when } from "mobx";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { DisplaySettings } from "./display";
@@ -26,6 +26,7 @@ import {
   meConfirmed,
   parseCache,
   restoreSession,
+  serverUnreachable,
   setMe,
   takeDiscarded,
   type SessionUser,
@@ -175,6 +176,9 @@ async function open(
     () => meConfirmed() && currentUserId() === user.id,
     () => void client.start(),
   );
+  // While it waits: "Offline" when the browser is offline or `/api/me` got no answer, "Connecting" otherwise,
+  // so opening Filigree without a network says so (and shows the unsent-changes count).
+  const stopWaitingStatus = autorun(() => client.setWaitingStatus(serverUnreachable()));
   // The first page of notifications each time sync goes live (Task 2.4): at start, and after a reconnect,
   // so a tab catches up on pushes its socket missed. Never on a navigation; new rows come in the push.
   const stopNotifications = reaction(
@@ -185,6 +189,7 @@ async function open(
   );
   const cancelSync = () => {
     cancelStart();
+    stopWaitingStatus();
     stopNotifications();
   };
   return { runtime: { workspace, user, store, client, display, unsaved: persistence.unsaved }, persistence, cancelSync };
