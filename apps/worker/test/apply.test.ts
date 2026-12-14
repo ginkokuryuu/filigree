@@ -149,6 +149,8 @@ describe("apply", () => {
         "workflow_state",
         "workflow_state",
         "workflow_state",
+        "workflow_state",
+        "workflow_state",
       ]);
       for (const r of log) {
         expect(r).toMatchObject({ tx_id: `init:${workspaceId}`, action: "insert" });

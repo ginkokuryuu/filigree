@@ -26,11 +26,13 @@ describe("issueDescription", () => {
 });
 
 describe("DEFAULT_WORKFLOW_STATES", () => {
-  it("lists the five default states in order", () => {
+  it("lists the seven default states in order", () => {
     expect(DEFAULT_WORKFLOW_STATES.map((s) => [s.name, s.category])).toEqual([
       ["Backlog", "backlog"],
       ["Todo", "unstarted"],
       ["In Progress", "started"],
+      ["Review", "started"],
+      ["Feedback", "started"],
       ["Done", "completed"],
       ["Canceled", "canceled"],
     ]);

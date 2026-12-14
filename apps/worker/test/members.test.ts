@@ -322,11 +322,11 @@ describe("projects", () => {
     expect(await sql(ws, "SELECT project_id, issue_counter FROM counters ORDER BY project_id")).toEqual(
       [ws.projectId, op.projectId].sort().map((project_id) => ({ project_id, issue_counter: 0 })),
     );
-    // The same changes, in the same order: the project, then its five states.
+    // The same changes, in the same order: the project, then its seven states.
     const shape = (txId: string) =>
       sql<{ entity: string; action: string }>(ws, "SELECT entity, action FROM sync_log WHERE tx_id = ? AND entity <> 'member' ORDER BY sync_id", txId);
     expect(await shape(r.changes[0]!.txId)).toEqual(await shape(`init:${ws.workspaceId}`));
-    expect(r.changes.map((c) => c.projectId)).toEqual(Array(6).fill(op.projectId));
+    expect(r.changes.map((c) => c.projectId)).toEqual(Array(8).fill(op.projectId));
     expect(r.changes[0]).toMatchObject({ entity: "project", data: { key: "API", visibility: "private", archivedAt: null } });
 
     // An issue can be created in it at once.
@@ -510,7 +510,7 @@ describe("rows written", () => {
 
     expect(measured).toEqual({
       "member.setRole": 3,
-      "project.create": 21,
+      "project.create": 27,
       "project.update key": 4,
       "project.update name": 3,
       "project.update visibility": 3,

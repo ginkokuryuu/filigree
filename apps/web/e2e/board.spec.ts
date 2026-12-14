@@ -26,11 +26,13 @@ test("board column for Done is virtualized", async ({ browser, request }) => {
     expect(total).toBeGreaterThan(1000);
     expect(await done.locator("[data-card-id]").count()).toBeLessThan(60);
     // Every state is a column, in workflow order.
-    await expect(a.page.locator("section[data-column-id]")).toHaveCount(5);
+    await expect(a.page.locator("section[data-column-id]")).toHaveCount(7);
     expect(await a.page.locator("section[data-column-id]").evaluateAll((els) => els.map((e) => e.getAttribute("data-column-id")))).toEqual([
       "backlog:Backlog",
       "unstarted:Todo",
       "started:In Progress",
+      "started:Review",
+      "started:Feedback",
       "completed:Done",
       "canceled:Canceled",
     ]);

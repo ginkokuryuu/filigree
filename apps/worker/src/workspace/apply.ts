@@ -496,7 +496,7 @@ function applyWorkspaceOps(
 /**
  * Inserts a project with its counter and its default workflow states, and logs the project and the
  * states (rule 9; the counter is internal and not synced). The one copy of this: `project.create` and
- * `WorkspaceObject.init` both call it. The states get new ids and positions 0-4, in
+ * `WorkspaceObject.init` both call it. The states get new ids and positions 0-6, in
  * `DEFAULT_WORKFLOW_STATES` order. Returns the changes, the project's first.
  */
 export function createProject(db: CountingSql, txId: string, actor: Actor, project: Project, now: number): Change[] {

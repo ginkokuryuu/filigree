@@ -178,7 +178,7 @@ describe("sort_order", () => {
       sql.exec("ALTER TABLE issues DROP COLUMN sort_order");
       sql.exec("UPDATE meta SET value = '5' WHERE key = 'schema_version'");
       sql.exec("INSERT INTO issues (id, project_id, number, title, updated_at) VALUES ('i1', 'p1', 1, 't', 42)");
-      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 5, to: 6 });
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 6))).toEqual({ from: 5, to: 6 });
       expect(sql.exec("SELECT id, sort_order, updated_at FROM issues").toArray()).toEqual([{ id: "i1", sort_order: null, updated_at: 42 }]);
       expect(sql.exec<{ type: string }>("SELECT type FROM pragma_table_info('issues') WHERE name = 'sort_order'").one().type).toBe("REAL");
       // Not indexed: a placement costs the row only.

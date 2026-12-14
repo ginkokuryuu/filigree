@@ -251,7 +251,7 @@ describe("objects and budgets", () => {
       "label.update": 3,
       "member.setRole": 3,
       "member.remove": 3,
-      "project.create": 21,
+      "project.create": 27,
       "project.update": 4,
       "project.setMembers": 1,
       "notification.markRead": 2,

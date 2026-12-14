@@ -257,8 +257,8 @@ describe("dev endpoints", () => {
       [owner, m1, m2].sort().map((id) => ({ user_id: id, role: members.find((m) => m.user_id === id)!.role, name: `Name ${id}` })),
     );
     expect(got.state).toEqual([{ name: "Todo" }]);
-    // init's 7 inserts only: seeded rows write no sync_log.
-    expect(got.syncLog).toBe(7);
+    // init's 9 inserts only: seeded rows write no sync_log.
+    expect(got.syncLog).toBe(9);
 
     // Task 2.1's tables.
     const issueId = issues[0]!.id;

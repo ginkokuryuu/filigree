@@ -22,8 +22,8 @@ import type { Op } from "./protocol";
  * - `member.remove` 3 with no `project_members` row: member 1 (a delete counts the row, not its
  *   autoindex entry), `sync_log` 1, `applied_tx` 1; plus `PROJECT_MEMBER_DELETE_BUDGET` per
  *   `project_members` row deleted.
- * - `project.create` 21: project 3 (the row, its `id` and `key` autoindexes), counter 1, 5 states × 2
- *   (the row and its `id` autoindex), `sync_log` 6 (the project and its 5 states), `applied_tx` 1.
+ * - `project.create` 27: project 3 (the row, its `id` and `key` autoindexes), counter 1, 7 states × 2
+ *   (the row and its `id` autoindex), `sync_log` 8 (the project and its 7 states), `applied_tx` 1.
  * - `project.update` 4 (a new key, the heaviest field): project 2 (the row and its `key` autoindex
  *   entry), `sync_log` 1, `applied_tx` 1. Name, visibility and colour cost 3.
  * - `project.setMembers` 1 for a set that changes nothing (`applied_tx` only); plus
@@ -51,7 +51,7 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "label.update": 3,
   "member.setRole": 3,
   "member.remove": 3,
-  "project.create": 21,
+  "project.create": 27,
   "project.update": 4,
   "project.setMembers": 1,
   "notification.markRead": 2,

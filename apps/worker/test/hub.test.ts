@@ -233,7 +233,7 @@ describe("hub", () => {
       logged.mockRestore();
     }
     // Nothing was written, and the socket stays open for the next transaction.
-    expect(await current(ws)).toBe(7);
+    expect(await current(ws)).toBe(9);
     a.sendRaw(KEEPALIVE_PING);
     expect(await a.nextRaw()).toBe(KEEPALIVE_PONG);
   });

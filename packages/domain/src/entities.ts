@@ -14,6 +14,8 @@ export const DEFAULT_WORKFLOW_STATES: ReadonlyArray<{
   { name: "Backlog", category: "backlog" },
   { name: "Todo", category: "unstarted" },
   { name: "In Progress", category: "started" },
+  { name: "Review", category: "started" },
+  { name: "Feedback", category: "started" },
   { name: "Done", category: "completed" },
   { name: "Canceled", category: "canceled" },
 ];

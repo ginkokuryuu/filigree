@@ -1,3 +1,6 @@
+import type { WorkflowState } from "@filigree/domain";
+import type { Actor } from "@filigree/sync";
+import { CountingSql, insertEntity, logInsert } from "./apply";
 import type { Migration } from "./migrate";
 
 // Decision 0004 rule 1: where each table lives if the workspace is split into project objects.
@@ -120,6 +123,52 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
     version: 6,
     up: (sql) => {
       sql.exec("ALTER TABLE issues ADD COLUMN sort_order REAL");
+    },
+  },
+  {
+    // Review and Feedback: two `started` states between In Progress and Done in every existing project.
+    // Per project, never per issue: 2 state rows and 2 `sync_log` rows each, so connected clients learn
+    // the states from the log on catch-up. A name the project already has (any case) is not added again.
+    // The object is skipped, not failed, when it has no owner to attribute the log rows to.
+    version: 7,
+    up: (sql) => {
+      const db = new CountingSql(sql);
+      const owner = db.first<{ user_id: string }>("SELECT user_id FROM members WHERE role = 'owner' ORDER BY user_id LIMIT 1");
+      if (!owner) return;
+      const actor: Actor = { userId: owner.user_id, via: null };
+      const now = Date.now();
+      for (const { id: projectId } of db.all<{ id: string }>("SELECT id FROM projects")) {
+        const states = db.all<{ name: string | null; category: string | null; position: number | null }>(
+          "SELECT name, category, position FROM workflow_states WHERE project_id = ?",
+          projectId,
+        );
+        const positions = (category: string) =>
+          states.filter((s) => s.category === category && Number.isFinite(s.position)).map((s) => s.position!);
+        const completed = positions("completed");
+        const started = positions("started");
+        let b = completed.length > 0 ? Math.min(...completed) : undefined;
+        let a: number;
+        if (started.length > 0) {
+          a = Math.max(...started);
+        } else {
+          const below = states.map((s) => s.position).filter((p): p is number => p !== null && Number.isFinite(p) && (b === undefined || p < b));
+          a = below.length > 0 ? Math.max(...below) : (b ?? 1) - 1;
+        }
+        if (b === undefined || b <= a) b = a + 1;
+        const names = new Set(states.map((s) => (s.name ?? "").toLowerCase()));
+        (["Review", "Feedback"] as const).forEach((name, i) => {
+          if (names.has(name.toLowerCase())) return;
+          const row: WorkflowState = {
+            id: crypto.randomUUID(),
+            projectId,
+            name,
+            category: "started",
+            position: a + ((i + 1) * (b - a)) / 3,
+          };
+          insertEntity(db, "workflow_state", row);
+          logInsert(db, "migrate:7", actor, "workflow_state", row, now);
+        });
+      }
     },
   },
 ];
