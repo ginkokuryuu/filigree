@@ -119,6 +119,29 @@ describe("nav timing", () => {
     expect(marks("nav-start")).toHaveLength(0);
   });
 
+  it("the frame ticker stops once the start is past the TTL with no commit, and drops the start", () => {
+    markNavStart(); // the keymap's Enter or Esc back that never commits
+    frame();
+    expect(frames.size).toBe(1); // still pending: the ticker asked for the next frame
+    const started = marks("nav-start")[0]!.startTime;
+    vi.spyOn(performance, "now").mockReturnValue(started + NAV_START_TTL_MS + 1);
+    frame();
+    expect(frames.size).toBe(0); // no frame requested any more
+    expect(navigationPending()).toBe(false);
+    expect(marks("nav-start")).toHaveLength(0);
+    frame();
+    expect(frames.size).toBe(0);
+  });
+
+  it("the frame ticker stops once the navigation has ended", () => {
+    markNavStart();
+    scheduleNavEnd();
+    frame(); // the destination's frame: measured
+    expect(navs()).toHaveLength(1);
+    frame();
+    expect(frames.size).toBe(0);
+  });
+
   it("a new start before the frame leaves the end to its own commit", () => {
     markNavStart();
     scheduleNavEnd();

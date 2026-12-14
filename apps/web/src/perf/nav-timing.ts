@@ -34,10 +34,22 @@ let frames = 0;
 let frameBase = 0;
 let ticker: number | null = null;
 
-/** Counts frames while a navigation is pending: one rAF a frame, registered before any destination's own. */
+/**
+ * Counts frames while a navigation is pending: one rAF a frame, registered before any destination's own. It stops
+ * once none is: ended, settled, or past the TTL. A start past the TTL is dropped here, so every start (a link's,
+ * the keymap's Enter, Esc back, the Inbox's back) ends, settles or expires, and the ticker never runs on.
+ */
 function tick(): void {
   frames++;
-  ticker = pending !== null ? requestAnimationFrame(tick) : null;
+  if (navigationPending()) {
+    ticker = requestAnimationFrame(tick);
+    return;
+  }
+  ticker = null;
+  if (pending !== null) {
+    pending = null;
+    performance.clearMarks(NAV_START);
+  }
 }
 
 /** The next task after the current one (a `MessageChannel` message: no timer clamping). */
