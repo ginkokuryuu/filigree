@@ -14,11 +14,11 @@
 import { mentionedUserIds, mentionPattern, type Member } from "@filigree/domain";
 import { observer } from "mobx-react-lite";
 import { FileText } from "lucide-react";
-import { useContext, useMemo, type ContextType, type MouseEvent, type ReactNode } from "react";
+import { useContext, useMemo, type ContextType, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FileContext } from "@/components/issues/file-context";
-import { fileUrl, formatBytes, parseFileUrl } from "@/components/issues/file-references";
+import { fileUrl, formatBytes, openOnClick, parseFileUrl } from "@/components/issues/file-references";
 import { cn } from "@/lib/utils";
 
 /** The link targets kept: absolute http, https and mailto URLs, and a fragment of this document (footnotes). */
@@ -109,15 +109,6 @@ function remarkMentions(options: { tokens: Token[]; names: Record<string, string
   };
   return (tree: MdNode) => {
     if (tokens.length > 0) walk(tree);
-  };
-}
-
-/** A plain primary click opens the viewer; a modified one keeps the browser's own behaviour (new tab, download). */
-function openOnClick(open: () => void) {
-  return (e: MouseEvent) => {
-    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    open();
   };
 }
 

@@ -14,7 +14,8 @@ import { observable, runInAction } from "mobx";
 import { observer } from "mobx-react-lite";
 import { createContext, useContext, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import { toast } from "sonner";
-import { formatBytes } from "@/components/issues/file-references";
+import { FileContext } from "@/components/issues/file-context";
+import { formatBytes, openOnClick } from "@/components/issues/file-references";
 import { useCanEdit } from "@/components/issues/pickers";
 import { Button } from "@/components/ui/button";
 import { attachmentsOn } from "@/lib/session";
@@ -143,6 +144,16 @@ if (typeof window !== "undefined") {
   });
 }
 
+/** Whether the attachment waits out its Undo window (hidden from the list). Observable. */
+export function isRemovalPending(id: string): boolean {
+  return pendingRemovals.has(id);
+}
+
+/** The list's order: oldest first, the id breaking a tie. */
+export function byCreated(a: Attachment, b: Attachment): number {
+  return a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1);
+}
+
 const hasFiles = (types: readonly string[] | DOMStringList | undefined) => types !== undefined && Array.from(types).includes("Files");
 
 /** A text field, where a paste of text must stay a paste of text. */
@@ -260,7 +271,7 @@ export const IssueAttachments = observer(function IssueAttachments({ issue }: { 
   const rows = store
     .attachmentsOf(issue.id)
     .filter((a) => !pendingRemovals.has(a.id))
-    .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+    .sort(byCreated);
   const inFlight = uploads.list.filter((u) => !settled.includes(u.key));
   if (!uploads.canAdd && rows.length === 0) return null;
 
@@ -318,6 +329,9 @@ const AttachmentItem = observer(function AttachmentItem({ attachment: a }: { att
   const image = a.contentType.startsWith("image/");
   const video = a.contentType.startsWith("video/");
 
+  const viewer = useContext(FileContext);
+  const onOpen = viewer === null ? undefined : openOnClick(() => viewer.open(a.id));
+
   const remove = () => scheduleRemoval(a.id, a.issueId, () => client.mutate([{ kind: "attachment.remove", attachmentId: a.id }]));
 
   const meta = (
@@ -325,7 +339,7 @@ const AttachmentItem = observer(function AttachmentItem({ attachment: a }: { att
       {!image && !video && <FileText aria-hidden className="size-4 shrink-0 text-ink-2" />}
       <a
         href={url}
-        download={image || video ? undefined : a.name}
+        onClick={onOpen}
         className="min-w-0 truncate rounded-sm outline-none hover:underline hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
       >
         {a.name}
@@ -343,7 +357,7 @@ const AttachmentItem = observer(function AttachmentItem({ attachment: a }: { att
   return (
     <li className="overflow-hidden rounded-md border bg-field">
       {image && (
-        <a href={url} target="_blank" rel="noopener" className="block bg-group outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+        <a href={url} target="_blank" rel="noopener" onClick={onOpen} className="block bg-group outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
           <img src={url} alt={a.name} loading="lazy" className="mx-auto max-h-80 w-auto max-w-full object-contain" />
         </a>
       )}

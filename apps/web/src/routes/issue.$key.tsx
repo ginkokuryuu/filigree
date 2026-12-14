@@ -8,6 +8,7 @@ import { Link, useParams, useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
 import { useEffect } from "react";
 import { toast } from "sonner";
+import { FileViewerProvider } from "@/components/issues/attachment-viewer";
 import { AttachmentDropZone, IssueAttachments } from "@/components/issues/attachments";
 import { IssueActivity } from "@/components/issues/issue-activity";
 import { IssueDescription } from "@/components/issues/issue-description";
@@ -91,7 +92,11 @@ export const IssueDetail = observer(function IssueDetail({ issue, pane = false }
             if (router.history.canGoBack()) router.history.back();
             else {
               const project = store.projects.get(issue.projectId);
-              void router.navigate({ to: "/w/$slug/issues", params: { slug: workspace.slug }, search: project ? { project: project.key } : {} });
+              void router.navigate({
+                to: "/w/$slug/issues",
+                params: { slug: workspace.slug },
+                search: project ? { project: project.key } : {},
+              });
             }
           },
         },
@@ -100,47 +105,52 @@ export const IssueDetail = observer(function IssueDetail({ issue, pane = false }
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", pane && "@container")}>
       <IssueHeader issue={issue} />
-      <div
-        className={cn(
-          "flex min-h-0 flex-1 flex-col overflow-y-auto",
-          pane ? "@[45rem]:flex-row @[45rem]:overflow-hidden" : "lg:flex-row lg:overflow-hidden",
-        )}
-      >
-        <AttachmentDropZone issue={issue} className={cn("min-w-0", pane ? "@[45rem]:flex-1 @[45rem]:overflow-y-auto" : "lg:flex-1 lg:overflow-y-auto")}>
-          <article aria-label={issue.title}>
-            {/* Centred in the space left of the panel (§5): 768px of text plus the 16px gutters, so the gutters only
-                show when the space is narrower than the column and add no inset when it is wider. */}
-            <div className="mx-auto flex max-w-[calc(var(--spacing-text)+2rem)] flex-col gap-6 px-4 pt-8 pb-16">
-              <div className="flex flex-col gap-4">
-                <IssueTitle title={issue.title} pending={pending.has("title")} editable={canEdit} onSave={(title) => save({ title })} />
-                <IssueDescription
-                  description={issue.description}
-                  pending={pending.has("description")}
-                  editable={canEdit}
-                  onSave={(description) => save({ description })}
-                />
-                <IssueAttachments issue={issue} />
-              </div>
-              <aside aria-label="Properties" className={cn("border-y py-5", pane ? "@[45rem]:hidden" : "lg:hidden")}>
-                <PropertiesPanel issue={issue} grid />
-              </aside>
-              {/* Beside the panel, a rule parts the activity from the text; stacked, the properties do. */}
-              <div className={pane ? "@[45rem]:border-t @[45rem]:pt-6" : "lg:border-t lg:pt-6"}>
-                <IssueActivity issue={issue} />
-              </div>
-            </div>
-          </article>
-        </AttachmentDropZone>
-        <aside
-          aria-label="Properties"
+      <FileViewerProvider issue={issue}>
+        <div
           className={cn(
-            "hidden shrink-0 border-l px-5 py-6",
-            pane ? "@[45rem]:block @[45rem]:w-panel @[45rem]:overflow-y-auto" : "lg:block lg:w-panel lg:overflow-y-auto",
+            "flex min-h-0 flex-1 flex-col overflow-y-auto",
+            pane ? "@[45rem]:flex-row @[45rem]:overflow-hidden" : "lg:flex-row lg:overflow-hidden",
           )}
         >
-          <PropertiesPanel issue={issue} />
-        </aside>
-      </div>
+          <AttachmentDropZone
+            issue={issue}
+            className={cn("min-w-0", pane ? "@[45rem]:flex-1 @[45rem]:overflow-y-auto" : "lg:flex-1 lg:overflow-y-auto")}
+          >
+            <article aria-label={issue.title}>
+              {/* Centred in the space left of the panel (§5): 768px of text plus the 16px gutters, so the gutters only
+                show when the space is narrower than the column and add no inset when it is wider. */}
+              <div className="mx-auto flex max-w-[calc(var(--spacing-text)+2rem)] flex-col gap-6 px-4 pt-8 pb-16">
+                <div className="flex flex-col gap-4">
+                  <IssueTitle title={issue.title} pending={pending.has("title")} editable={canEdit} onSave={(title) => save({ title })} />
+                  <IssueDescription
+                    description={issue.description}
+                    pending={pending.has("description")}
+                    editable={canEdit}
+                    onSave={(description) => save({ description })}
+                  />
+                  <IssueAttachments issue={issue} />
+                </div>
+                <aside aria-label="Properties" className={cn("border-y py-5", pane ? "@[45rem]:hidden" : "lg:hidden")}>
+                  <PropertiesPanel issue={issue} grid />
+                </aside>
+                {/* Beside the panel, a rule parts the activity from the text; stacked, the properties do. */}
+                <div className={pane ? "@[45rem]:border-t @[45rem]:pt-6" : "lg:border-t lg:pt-6"}>
+                  <IssueActivity issue={issue} />
+                </div>
+              </div>
+            </article>
+          </AttachmentDropZone>
+          <aside
+            aria-label="Properties"
+            className={cn(
+              "hidden shrink-0 border-l px-5 py-6",
+              pane ? "@[45rem]:block @[45rem]:w-panel @[45rem]:overflow-y-auto" : "lg:block lg:w-panel lg:overflow-y-auto",
+            )}
+          >
+            <PropertiesPanel issue={issue} />
+          </aside>
+        </div>
+      </FileViewerProvider>
     </div>
   );
 });

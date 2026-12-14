@@ -1,6 +1,7 @@
 // How a comment or description points at an issue's attachment: plain markdown aimed at the Worker's file
 // route, so the text stays readable anywhere and the renderer decides how to show it (file-context.ts).
 import type { Attachment } from "@filigree/domain";
+import type { MouseEvent } from "react";
 
 const FILE_URL = /^\/api\/w\/([^/?#]+)\/files\/([^/?#]+)$/;
 
@@ -61,4 +62,13 @@ export function replaceFirst(text: string, find: string, replacement: string): s
   let end = at + find.length;
   if (replacement === "" && text[end] === "\n") end += 1;
   return `${text.slice(0, at)}${replacement}${text.slice(end)}`;
+}
+
+/** A plain primary click opens the viewer; a modified one keeps the browser's own behaviour (new tab, download). */
+export function openOnClick(open: () => void) {
+  return (e: MouseEvent) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    open();
+  };
 }

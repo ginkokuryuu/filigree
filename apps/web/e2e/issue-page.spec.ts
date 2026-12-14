@@ -137,7 +137,7 @@ test("a viewer gets no edit affordances", async ({ team }) => {
   await a.page.getByRole("button", { name: "Add a description…" }).click();
   await a.page.getByRole("textbox", { name: "Description" }).fill("Only **members** edit this.");
   await a.page.getByRole("textbox", { name: "Description" }).press("Control+Enter");
-  await a.page.locator('input[type="file"]').setInputFiles({ name: "readme.png", mimeType: "image/png", buffer: PNG });
+  await attachments(a.page).locator('input[type="file"]').setInputFiles({ name: "readme.png", mimeType: "image/png", buffer: PNG });
 
   const page = viewer.page;
   await expect(page.getByRole("article").locator(".markdown")).toHaveText("Only members edit this.");
@@ -146,7 +146,7 @@ test("a viewer gets no edit affordances", async ({ team }) => {
   await expect(issueTitle(page).getByRole("button")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Edit description" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Attach" })).toHaveCount(0);
-  await expect(page.locator('input[type="file"]')).toHaveCount(0);
+  await expect(attachments(page).locator('input[type="file"]')).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Remove readme.png" })).toHaveCount(0);
   await expect(composer(page)).toHaveCount(0);
   // Clicking the text opens nothing.
@@ -213,7 +213,7 @@ test("an agent's comment shows \"(via …)\"", async ({ team, request }) => {
 test("attach an image and see it render, also in a second browser", async ({ team }) => {
   const { a, b } = team;
   await openNewIssue(team, "Screenshot attached", [a, b]);
-  await a.page.locator('input[type="file"]').setInputFiles({ name: "safari.png", mimeType: "image/png", buffer: PNG });
+  await attachments(a.page).locator('input[type="file"]').setInputFiles({ name: "safari.png", mimeType: "image/png", buffer: PNG });
   for (const page of [a.page, b.page]) {
     const image = attachments(page).getByRole("img", { name: "safari.png" });
     await expect(image).toBeVisible({ timeout: 10_000 });
@@ -233,7 +233,7 @@ test("a file over 10 MB is refused before sending", async ({ team }) => {
     sent++;
     return route.continue();
   });
-  await a.page
+  await attachments(a.page)
     .locator('input[type="file"]')
     .setInputFiles({ name: "huge.png", mimeType: "image/png", buffer: Buffer.alloc(10 * 1024 * 1024 + 1, 0x89) });
   await expect(a.page.getByText("That file is over 10 MB. Choose a smaller one.")).toBeVisible();
@@ -243,7 +243,7 @@ test("a file over 10 MB is refused before sending", async ({ team }) => {
 test("removing an attachment hides it at once, then removes it in both browsers when Undo has passed", async ({ team }) => {
   const { a, b } = team;
   await openNewIssue(team, "Attach, then remove", [a, b]);
-  await a.page.locator('input[type="file"]').setInputFiles({ name: "notes.png", mimeType: "image/png", buffer: PNG });
+  await attachments(a.page).locator('input[type="file"]').setInputFiles({ name: "notes.png", mimeType: "image/png", buffer: PNG });
   await expect(attachments(b.page).getByRole("img", { name: "notes.png" })).toBeVisible({ timeout: 10_000 });
   await expect(attachments(a.page).getByRole("listitem")).toHaveCount(1);
   await attachments(a.page).getByRole("button", { name: "Remove notes.png" }).click();
@@ -269,7 +269,7 @@ test("removing an attachment hides it at once, then removes it in both browsers 
 test("Undo after removing an attachment keeps the file in both browsers", async ({ team }) => {
   const { a, b } = team;
   await openNewIssue(team, "Attach, remove, undo", [a, b]);
-  await a.page.locator('input[type="file"]').setInputFiles({ name: "keep.png", mimeType: "image/png", buffer: PNG });
+  await attachments(a.page).locator('input[type="file"]').setInputFiles({ name: "keep.png", mimeType: "image/png", buffer: PNG });
   await expect(attachments(b.page).getByRole("img", { name: "keep.png" })).toBeVisible({ timeout: 10_000 });
   await expect(attachments(a.page).getByRole("listitem")).toHaveCount(1);
   await attachments(a.page).getByRole("button", { name: "Remove keep.png" }).click();
@@ -283,6 +283,38 @@ test("Undo after removing an attachment keeps the file in both browsers", async 
   await b.page.reload();
   await expect(issueTitle(b.page)).toHaveText("Attach, remove, undo");
   await expect(attachments(b.page).getByRole("img", { name: "keep.png" })).toBeVisible({ timeout: 10_000 });
+});
+
+test("click an attachment opens the viewer", async ({ team }) => {
+  const { a } = team;
+  await openNewIssue(team, "Open the viewer", [a]);
+  await attachments(a.page).locator('input[type="file"]').setInputFiles({ name: "safari.png", mimeType: "image/png", buffer: PNG });
+  await attachments(a.page).getByRole("img", { name: "safari.png" }).click();
+  const viewer = a.page.getByRole("dialog", { name: "safari.png" });
+  await expect(viewer).toBeVisible();
+  const url = a.page.url();
+  await a.page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  expect(a.page.url()).toBe(url);
+});
+
+test("removed file reads File removed", async ({ team }) => {
+  const { a, b } = team;
+  await openNewIssue(team, "Reference then remove", [a, b]);
+  await attachments(a.page).locator('input[type="file"]').setInputFiles({ name: "safari.png", mimeType: "image/png", buffer: PNG });
+  const image = attachments(a.page).getByRole("img", { name: "safari.png" });
+  await expect(image).toBeVisible({ timeout: 10_000 });
+  const src = await image.getAttribute("src");
+  const id = src!.split("/").pop();
+  await composer(a.page).fill(`![safari](/api/w/${team.workspaceId}/files/${id})`);
+  await composer(a.page).press("Control+Enter");
+  const card = (page: Page) => activity(page).getByRole("listitem", { name: `Comment by ${a.userId}` });
+  await expect(card(b.page).getByRole("img", { name: "safari.png" })).toBeVisible({ timeout: 10_000 });
+  await attachments(a.page).getByRole("button", { name: "Remove safari.png" }).click();
+  for (const page of [a.page, b.page]) {
+    await expect(card(page)).toContainText("File removed", { timeout: 15_000 });
+    await expect(card(page).getByRole("img")).toHaveCount(0);
+  }
 });
 
 test("a comment draft stays with its issue when the Inbox pane switches", async ({ team }) => {
