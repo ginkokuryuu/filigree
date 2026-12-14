@@ -170,7 +170,7 @@ describe("upload and download", () => {
     const ws = await setup();
     // A real PDF named to run as a script, and one whose right-to-left override shows `invoicetab.pdf`.
     const bat = await uploaded(ws, ws.ownerCookie, sampleFile(SIGNATURES.pdf, 300), { name: "invoice.bat" });
-    const rlo = await uploaded(ws, ws.ownerCookie, sampleFile(SIGNATURES.pdf, 300), { name: "invoice‮fdp.bat" });
+    const rlo = await uploaded(ws, ws.ownerCookie, sampleFile(SIGNATURES.pdf, 300), { name: "invoice\u202efdp.bat" });
     const jpeg = await uploaded(ws, ws.ownerCookie, png(), { name: "Shot.PNG" });
     expect([bat.name, rlo.name, jpeg.name]).toEqual(["invoice.bat.pdf", "invoicefdp.bat.pdf", "Shot.PNG"]);
     expect((await download(ws, ws.ownerCookie, bat.id)).headers.get("content-disposition")).toBe("attachment; filename*=UTF-8''invoice.bat.pdf");

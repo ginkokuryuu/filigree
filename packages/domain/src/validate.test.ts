@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { attachmentName, commentBody, storedFileName, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_TYPES, AVATAR_TYPES, DEFAULT_WORKFLOW_STATES, LABEL_COLORS } from "./entities";
@@ -108,17 +109,30 @@ describe("storedFileName", () => {
   });
 
   it("strips bidi and control characters, and trailing dots and spaces", () => {
-    // U+202E shows the rest right to left: `invoice‮fdp.bat` reads as `invoicetab.pdf`.
-    expect(storedFileName("invoice‮fdp.bat", "application/pdf")).toBe("invoicefdp.bat.pdf");
-    expect(storedFileName("a‎‏؜⁦b⁩.png", "image/png")).toBe("ab.png");
+    // U+202E shows the rest right to left: `invoice\u202efdp.bat` reads as `invoicetab.pdf`.
+    expect(storedFileName("invoice\u202efdp.bat", "application/pdf")).toBe("invoicefdp.bat.pdf");
+    expect(storedFileName("a\u200e\u200f\u061c\u2066b\u2069.png", "image/png")).toBe("ab.png");
     expect(storedFileName("tab\there\u0085.png", "image/png")).toBe("tabhere.png");
     expect(storedFileName("evil.pdf. . ", "application/pdf")).toBe("evil.pdf");
-    expect(storedFileName("‮", "image/png")).toBe("file.png");
+    expect(storedFileName("\u202e", "image/png")).toBe("file.png");
   });
 
   it("stays within 255 code points", () => {
     const long = storedFileName(`${"é".repeat(255)}`, "application/pdf");
     expect([...long]).toHaveLength(255);
     expect(long.endsWith(".pdf")).toBe(true);
+  });
+});
+
+describe("validate.ts source", () => {
+  it("holds no raw control or bidi character (written as escapes, so git diffs it as text)", () => {
+    const source = readFileSync(new URL("./validate.ts", import.meta.url), "utf8");
+    expect([...source].filter((c) => c !== "\n" && c !== "\r" && c !== "\t" && /[\p{Cc}\p{Cf}]/u.test(c))).toEqual([]);
+  });
+
+  it("an upload name with a bidi override is refused nowhere and cleaned when stored", () => {
+    const name = "report\u202egnp.exe";
+    expect(attachmentName.safeParse(name).success).toBe(true);
+    expect(storedFileName(name, "image/png")).toBe("reportgnp.exe.png");
   });
 });
