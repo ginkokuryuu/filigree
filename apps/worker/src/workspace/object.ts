@@ -7,6 +7,7 @@ import { txLog } from "../log";
 import { IsolateStart, markRoute } from "../route-mark";
 import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
+import { ftsBackfillNext, ftsBackfillStep } from "./fts-backfill";
 import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
 import { listNotifications } from "./notify";
@@ -43,6 +44,24 @@ const DEV_SYNC_LOG_BY_ENTITY = `${DEV_SYNC_LOG_COLUMNS} WHERE entity_id = ? ORDE
  */
 const isolateStart = new IsolateStart();
 
+/** How long an alarm job that threw waits before it is tried again. */
+const JOB_RETRY_MS = 10 * 60_000;
+
+async function runJob(name: string, job: () => number | null | Promise<number | null>): Promise<number | null> {
+  try {
+    return await job();
+  } catch (e) {
+    console.error(`alarm job "${name}" failed`, e);
+    return Date.now() + JOB_RETRY_MS;
+  }
+}
+
+/** Sets the alarm for `at` unless one is already set earlier (never moves an alarm later). */
+async function armAtOrBefore(storage: DurableObjectStorage, at: number): Promise<void> {
+  const armed = await storage.getAlarm();
+  if (armed === null || at < armed) await storage.setAlarm(at);
+}
+
 export class WorkspaceObject extends DurableObject<Env> {
   private readonly hub: Hub;
 
@@ -50,6 +69,10 @@ export class WorkspaceObject extends DurableObject<Env> {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage, WORKSPACE_MIGRATIONS);
+      // The v9 migration leaves the FTS5 backfill to the alarm. Arming here (only ever earlier) also restarts
+      // a backfill whose alarm was lost.
+      const backfill = ftsBackfillNext(ctx.storage.sql);
+      if (backfill !== null) await armAtOrBefore(ctx.storage, backfill);
     });
     this.hub = new Hub(ctx, env, (userIds, txId) => this.revokeInvitesOf(userIds, txId));
   }
@@ -82,10 +105,17 @@ export class WorkspaceObject extends DurableObject<Env> {
     this.hub.closed(ws);
   }
 
-  /** Closes sockets whose session expired. */
+  /**
+   * The object has one alarm and several jobs, so this is a multiplexer: it runs each job (the hub's
+   * session expiry, one FTS5 backfill batch; Task 4.2 adds the prune), each returning the next time it
+   * wants or null, and sets one alarm for the earliest. A job that throws is logged and tried again in
+   * `JOB_RETRY_MS`, so it never takes the other jobs' alarm down with it.
+   */
   override async alarm(): Promise<void> {
     markRoute(this.env, "alarm", isolateStart.next());
-    await this.hub.alarm();
+    const wants = [await runJob("session expiry", () => this.hub.alarm()), await runJob("fts backfill", () => ftsBackfillStep(this.ctx.storage))];
+    const next = wants.reduce<number | null>((min, t) => (t !== null && (min === null || t < min) ? t : min), null);
+    if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 
   /**

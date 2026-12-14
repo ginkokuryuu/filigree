@@ -309,6 +309,9 @@ importers:
       '@filigree/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@filigree/query':
+        specifier: workspace:*
+        version: link:../../packages/query
       '@filigree/sync':
         specifier: workspace:*
         version: link:../../packages/sync
@@ -325,6 +328,9 @@ importers:
       '@cloudflare/vitest-plugin':
         specifier: ^1.10.4
         version: 1.10.4(@types/node@26.6.11)(vitest@4.1.12(@types/node@26.6.11)(jsdom@31.2.0)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@filigree/seed':
+        specifier: workspace:*
+        version: link:../../tools/seed
       drizzle-kit:
         specifier: 0.31.11
         version: 0.31.11

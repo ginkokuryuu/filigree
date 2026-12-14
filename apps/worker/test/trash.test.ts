@@ -300,7 +300,7 @@ describe("rows written (decision 0003 derive rule: measured)", () => {
         } as unknown as SqlStorage;
         WORKSPACE_MIGRATIONS.find((m) => m.version === 8)!.up(counting);
         sql.exec("UPDATE meta SET value = '8' WHERE key = 'schema_version'");
-        expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 8, to: 8 });
+        expect(migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 8))).toEqual({ from: 8, to: 8 });
         expect(sql.exec("SELECT count(*) AS n FROM issues WHERE deleted_at IS NULL AND deleted_by IS NULL AND archived_at IS NULL").one().n).toBe(issues);
         const index = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'issues_deleted'").one().sql;
         expect(index).toMatch(/WHERE deleted_at IS NOT NULL/);

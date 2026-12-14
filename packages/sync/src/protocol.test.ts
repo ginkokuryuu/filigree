@@ -245,11 +245,11 @@ describe("objects and budgets", () => {
       "project.update",
     ]);
   });
-  it("budgets are decision 0003's Task 2.1 column, plus the measured ops of Tasks 2.2, 2.3, 2.4 and 3.8", () => {
+  it("budgets are decision 0003's Task 2.1 column with its Task 3.4 FTS rows, plus the measured ops of Tasks 2.2, 2.3, 2.4 and 3.8", () => {
     expect(ROWS_WRITTEN_BUDGET).toEqual({
       "attachment.add": 4,
       "attachment.remove": 3,
-      "issue.create": 9,
+      "issue.create": 10,
       "issue.update": 7,
       "issue.addLabel": 7,
       "issue.removeLabel": 7,
@@ -269,7 +269,7 @@ describe("objects and budgets", () => {
       "project.archive": 3,
       "label.archive": 3,
     });
-    expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(11);
+    expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(13);
     expect(ISSUE_UPDATE_SORT_ORDER_BUDGET).toBe(3);
     expect(NOTIFICATION_ROW_BUDGET).toBe(1);
     expect([PROJECT_MEMBER_INSERT_BUDGET, PROJECT_MEMBER_DELETE_BUDGET]).toEqual([3, 2]);

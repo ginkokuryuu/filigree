@@ -4,11 +4,12 @@ import type { Op } from "./protocol";
  * Maximum `rowsWritten` of a one-op transaction (decision 0003, Task 2.1 column). For `issue.update`
  * this means a one-field patch. Tasks 3.4 and 3.8 raise or add values as their schema lands. Counted
  * per statement (index entries included):
- * - `issue.create` 9: counter 1, issue 6 (row, `id` autoindex, `UNIQUE (project_id, number)`, 3 indexes),
- *   `sync_log` 1, `applied_tx` 1; no `activity` row.
+ * - `issue.create` 10: counter 1, issue 6 (row, `id` autoindex, `UNIQUE (project_id, number)`, 3 indexes),
+ *   the FTS5 index 1 (Task 3.4's insert trigger), `sync_log` 1, `applied_tx` 1; no `activity` row.
  * - `issue.update` 7 (a state or assignee change, the heaviest field): issue 4 (row, both composite
- *   indexes, `updated_at` index), `activity` 1, `sync_log` 1, `applied_tx` 1. Title, description and
- *   priority cost 5.
+ *   indexes, `updated_at` index), `activity` 1, `sync_log` 1, `applied_tx` 1. Priority costs 5; title and
+ *   description 7 (5, plus Task 3.4's update trigger: the FTS5 'delete' of the old document and the insert of
+ *   the new, 1 each; it fires only on those two columns).
  * - `comment.create` 7: comment 2 (row, `(issue_id, created_at)` index), issue `updated_at` 2, `sync_log` 2,
  *   `applied_tx` 1.
  * - `comment.update` 3: comment 1, `sync_log` 1, `applied_tx` 1.
@@ -51,7 +52,7 @@ import type { Op } from "./protocol";
  *   `applied_tx` 1. Already so: `applied_tx` 1.
  */
 export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
-  "issue.create": 9,
+  "issue.create": 10,
   "issue.update": 7,
   "issue.addLabel": 7,
   "issue.removeLabel": 7,
@@ -98,9 +99,10 @@ export const PROJECT_MEMBER_DELETE_BUDGET = 2;
 
 /**
  * Maximum `rowsWritten` of an `issue.update` whose patch sets every field (all five changed): issue 4,
- * `activity` 5, `sync_log` 1, `applied_tx` 1.
+ * the FTS5 index 2 (Task 3.4: one trigger run per statement, however many text columns change), `activity` 5,
+ * `sync_log` 1, `applied_tx` 1.
  */
-export const ISSUE_UPDATE_ALL_FIELDS_BUDGET = 11;
+export const ISSUE_UPDATE_ALL_FIELDS_BUDGET = 13;
 
 /**
  * Maximum `rowsWritten` of an `issue.update` whose patch sets only `sortOrder` (Task 2.5, measured): the

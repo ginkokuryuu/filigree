@@ -106,6 +106,25 @@ each rule below says what both do.
     digits; with `*`, `String(number)` starts with them. Digits compare as text, so `WEB-012` names no issue. An issue
     with no number yet (a pending create, client only) never matches by key.
 
+### The SQL + FTS5 compiler
+
+`compileToSql` and `compileFacetSql` (`packages/query/src/compile-sql.ts`) follow the rules above in SQLite.
+
+- `not` is pushed down to the leaves, so no `NOT` ever wraps a compound. Each leaf has a negative form that tests
+  the NULL itself: `-assignee: ana` is `(i.assignee_id IS NULL OR i.assignee_id <> ?)`.
+- `label:` is `[NOT] EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id AND label_id = ?)`, a primary-key
+  lookup per candidate; `empty` adds `NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id)`.
+- Dates compare the resolved epoch-ms bounds; an open end (`EPOCH_MIN`/`EPOCH_MAX`) is left out.
+- Free text is an FTS5 string of double-quoted phrases, one per term (`"login" "bug"`, `"foo bar"`, `"cach" *`),
+  built from `compileTerm`'s tokens, so no FTS5 operator in user text reaches FTS5. The plain terms of the query's
+  top-level AND join `issues_fts f` and rank by `f.rank, i.id`; a term under `not` or `or`, or one carrying a key,
+  is `i.rowid [NOT] IN (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?)`. A key alternative is
+  `(i.project_id = ? AND CAST(i.number AS TEXT) = ?)` (prefix: `LIKE '<digits>%'`).
+- Pages: with free text, `OFFSET` up to `SEARCH_MAX_OFFSET` (450, 10 pages of 50); without, a keyset on
+  `(updated_at DESC, id)`.
+- Known gap: FTS5 truncates a token longer than 32,768 bytes on index and query alike and `tokenize` does not, so
+  a single word over 32 KB can match differently on the server and the client (Task 3.5 decides on a parity case).
+
 ## Errors
 
 The parser stops at the first error and reports `{ message, offset }`, with `0 <= offset <= input.length`. The message

@@ -178,8 +178,11 @@ export class Hub {
     close(ws, 1000, "closed");
   }
 
-  /** Closes every socket whose session has expired, then re-arms for the earliest remaining expiry. */
-  async alarm(): Promise<void> {
+  /**
+   * Closes every socket whose session has expired. Returns the earliest remaining expiry, or null: the
+   * object's alarm multiplexer (`WorkspaceObject.alarm`) sets the one alarm for the earliest of its jobs.
+   */
+  async alarm(): Promise<number | null> {
     const now = Date.now();
     let next: number | null = null;
     for (const ws of this.ctx.getWebSockets()) {
@@ -188,7 +191,7 @@ export class Hub {
       if (sessionExpiresAt <= now) close(ws, CLOSE_SESSION_EXPIRED, "session expired");
       else if (next === null || sessionExpiresAt < next) next = sessionExpiresAt;
     }
-    if (next !== null) await this.ctx.storage.setAlarm(next);
+    return next;
   }
 
   /** Closes every socket opened under this session (sign-out) with 4401. */

@@ -1,6 +1,7 @@
 import type { WorkflowState } from "@filigree/domain";
 import type { Actor } from "@filigree/sync";
 import { CountingSql, insertEntity, logInsert } from "./apply";
+import { FTS_BACKFILL_KEY, utcDay, type FtsBackfill } from "./fts-backfill";
 import type { Migration } from "./migrate";
 
 // Decision 0004 rule 1: where each table lives if the workspace is split into project objects.
@@ -24,6 +25,10 @@ export const TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">
   // In the project's host (Task 2.3). The R2 key prefix stays per workspace (`attachmentKey`), so a split
   // never copies an R2 object.
   attachments: "project",
+  // Task 3.4: lives and moves with `issues`, its content table. An FTS5 table is exempt from the `project_id`
+  // check (an external-content index holds no row data; every hit is joined back to `issues`), and its shadow
+  // tables (`issues_fts_data`, `_idx`, `_docsize`, `_config`) are placed with it.
+  issues_fts: "project",
 };
 
 // `meta` rows (`workspace_id`, `role`, `pruned_floor`) are written by init, not here, because
@@ -184,4 +189,40 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
       sql.exec("CREATE INDEX issues_deleted ON issues (deleted_at) WHERE deleted_at IS NOT NULL");
     },
   },
+  {
+    // Task 3.4: full-text search. An external-content FTS5 index over `issues` (keyed by `issues.rowid`, so no
+    // VACUUM and no INSERT OR REPLACE on `issues`), kept in step by triggers. No backfill here: the migration
+    // records which rowids are not indexed yet and `ftsBackfillStep` (fts-backfill.ts) indexes them from the
+    // alarm; the triggers skip those rows until then. The update trigger fires only on title and description
+    // (decision 0003: any other edit would rewrite the document, +2 rows and 3-4x as many merges).
+    version: 9,
+    up: (sql) => {
+      sql.exec(`CREATE VIRTUAL TABLE issues_fts USING fts5(
+        title, description, content='issues', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2')`);
+      for (const trigger of FTS_TRIGGERS) sql.exec(trigger);
+      const upTo = sql.exec<{ n: number }>("SELECT coalesce(max(rowid), 0) AS n FROM issues").one().n;
+      const state: FtsBackfill = { upTo, done: 0, day: utcDay(Date.now()), rowsToday: 0 };
+      sql.exec("INSERT INTO meta (key, value) VALUES (?, ?)", FTS_BACKFILL_KEY, JSON.stringify(state));
+    },
+  },
+];
+
+/** A rowid the index holds or will hold through its triggers: at or below `done`, or above `upTo`. */
+const indexedRowid = (ref: "new" | "old") => {
+  const field = (f: "done" | "upTo") => `coalesce((SELECT json_extract(value, '$.${f}') FROM meta WHERE key = '${FTS_BACKFILL_KEY}'), 0)`;
+  return `${ref}.rowid <= ${field("done")} OR ${ref}.rowid > ${field("upTo")}`;
+};
+const FTS_DELETE_OLD =
+  "INSERT INTO issues_fts (issues_fts, rowid, title, description) VALUES ('delete', old.rowid, old.title, old.description);";
+const FTS_INSERT_NEW = "INSERT INTO issues_fts (rowid, title, description) VALUES (new.rowid, new.title, new.description);";
+
+/** The v9 triggers. Exported for the tests that put an object back to an earlier version. */
+export const FTS_TRIGGERS: readonly string[] = [
+  `CREATE TRIGGER issues_fts_insert AFTER INSERT ON issues WHEN ${indexedRowid("new")}
+   BEGIN ${FTS_INSERT_NEW} END`,
+  `CREATE TRIGGER issues_fts_delete AFTER DELETE ON issues WHEN ${indexedRowid("old")}
+   BEGIN ${FTS_DELETE_OLD} END`,
+  // The rowid never changes, so one guard covers both the old document's delete and the new one's insert.
+  `CREATE TRIGGER issues_fts_update AFTER UPDATE OF title, description ON issues WHEN ${indexedRowid("old")}
+   BEGIN ${FTS_DELETE_OLD} ${FTS_INSERT_NEW} END`,
 ];

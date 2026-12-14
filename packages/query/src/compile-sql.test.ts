@@ -1,0 +1,259 @@
+import { describe, expect, it } from "vitest";
+import { compileFacetSql, compileToSql, hasFreeText, SEARCH_MAX_OFFSET } from "./compile-sql";
+import { parseQuery } from "./parse";
+import { memberNameIndex, resolveQuery, type ResolveContext, type ResolvedQuery } from "./resolve";
+
+// The SQL shape and its parameters. Task 3.4's fts.test.ts (apps/worker) runs these statements against a real
+// FTS5 table in workerd; Task 3.5 checks that they return the same issues as the client predicate.
+
+const DAY = 86_400_000;
+const NOW = Date.UTC(2026, 5, 15, 12, 0, 0);
+const VISIBLE = ["p-web", "p-api"];
+
+const ctx: ResolveContext = {
+  me: "u-me",
+  now: NOW,
+  projectsByKey: new Map([["WEB", "p-web"], ["API", "p-api"]]),
+  membersByName: memberNameIndex([{ id: "u-me", name: "Me Myself" }, { id: "u-bo", name: "Bo" }]),
+  statesByName: new Map([["open", ["s-open"]], ["in progress", ["s-progress"]], ["done", ["s-done-web", "s-done-api"]]]),
+  labelsByName: new Map([["wontfix", "l-wontfix"], ["bug", "l-bug"]]),
+};
+const resolve = (q: string): ResolvedQuery => {
+  const r = parseQuery(q);
+  if (!r.ok) throw new Error(`${q}: ${r.error.message}`);
+  return resolveQuery(r.ast, ctx);
+};
+const opts = { projectIds: VISIBLE, includeArchived: false, limit: 50 };
+const sqlOf = (q: string, o: Partial<Parameters<typeof compileToSql>[1]> = {}) => compileToSql(resolve(q), { ...opts, ...o });
+/** The WHERE clauses after the three fixed ones (visible projects, not deleted, not archived). */
+const where = (q: string) => {
+  const { sql } = sqlOf(q);
+  const body = sql.slice(sql.indexOf("WHERE ") + 6, sql.indexOf("\nORDER BY"));
+  return body.split("\n  AND ").slice(3);
+};
+
+/** mulberry32: a small seeded PRNG, as in test/random-query.ts. */
+function prng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("compileToSql", () => {
+  it("the spec's example compiles to the spec's SQL shape", () => {
+    const q = 'project: WEB assignee: me state: Open, "In Progress" label: -wontfix updated: >now-7d login bug';
+    const { sql, params } = sqlOf(q);
+    expect(sql).toBe(
+      [
+        "SELECT i.* FROM issues i",
+        "JOIN issues_fts f ON f.rowid = i.rowid",
+        "WHERE i.project_id IN (?, ?)",
+        "  AND i.deleted_at IS NULL",
+        "  AND i.archived_at IS NULL",
+        "  AND i.project_id = ?",
+        "  AND i.assignee_id = ?",
+        "  AND i.state_id IN (?, ?)",
+        "  AND NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id AND label_id = ?)",
+        "  AND i.updated_at >= ?",
+        "  AND f.issues_fts MATCH ?",
+        "ORDER BY f.rank, i.id",
+        "LIMIT 50",
+      ].join("\n"),
+    );
+    // `>now-7d` is strictly after now-7d: the resolver's half-open range starts 1 ms later (no arithmetic in SQL).
+    expect(params).toEqual([...VISIBLE, "p-web", "u-me", "s-open", "s-progress", "l-wontfix", NOW - 7 * DAY + 1, '"login" "bug"']);
+  });
+
+  it("includeArchived drops the archived clause; deleted issues are always left out", () => {
+    const { sql } = sqlOf("state: open", { includeArchived: true });
+    expect(sql).toContain("i.deleted_at IS NULL");
+    expect(sql).not.toContain("archived_at");
+  });
+
+  it("user text never appears in sql", () => {
+    const rnd = prng(34);
+    const ALPHABET = 'abcXYZ019 "*^:()-,.!?éø_%\'\\;NEAR AND OR NOT';
+    const word = (min: number, max: number) => {
+      let s = "";
+      const n = min + Math.floor(rnd() * (max - min + 1));
+      for (let i = 0; i < n; i++) s += ALPHABET[Math.floor(rnd() * ALPHABET.length)];
+      return s;
+    };
+    let compiled = 0;
+    for (let i = 0; i < 200; i++) {
+      // A random string, used as free text and as each kind of field value.
+      const s = `q${word(8, 24)}z`;
+      const quoted = s.replace(/["\\]/g, (c) => `\\${c}`);
+      for (const text of [s, `"${quoted}"`, `label: "${quoted}" ${s}`, `assignee: "${quoted}" -"${quoted}"`, `(state: "${quoted}" or ${s}*)`]) {
+        const r = parseQuery(text);
+        if (!r.ok) continue;
+        const q = resolveQuery(r.ast, ctx);
+        const out = [compileToSql(q, opts), compileFacetSql(q, "label", opts)];
+        for (const { sql } of out) {
+          expect(sql).not.toContain(s);
+          // Every piece of user text longer than a keyword: none of it is in the SQL either.
+          for (const piece of s.split(/[\s"]+/)) if (piece.length >= 6) expect(sql, piece).not.toContain(piece);
+        }
+        compiled++;
+      }
+    }
+    expect(compiled).toBeGreaterThan(400);
+  });
+
+  it("free-text terms become double-quoted FTS5 phrases", () => {
+    const match = (q: string) => sqlOf(q).params.at(-1);
+    expect(match("login bug")).toBe('"login" "bug"');
+    expect(match("Café-Login")).toBe('"cafe login"'); // one phrase: adjacency
+    expect(match("foo-bar")).toBe('"foo bar"');
+    expect(match('"foo bar"')).toBe('"foo bar"');
+    expect(match("cach*")).toBe('"cach" *'); // the * outside the quotes
+    expect(match("integration-cach*")).toBe('"integration cach" *');
+    expect(match('NEAR(a b) x^y "c:d" col:x')).toBe('"near" "a" "b" "x y" "c d" "col x"');
+  });
+
+  it("!!! is dropped and foo-bar is one phrase", () => {
+    // `!!!` tokenizes to nothing: no FTS5 join, no MATCH.
+    expect(sqlOf("!!!").sql).not.toContain("issues_fts");
+    expect(sqlOf("!!! foo-bar").params.at(-1)).toBe('"foo bar"');
+    // A text node with no terms left is true, so `-!!!` matches nothing.
+    expect(where("-!!!")).toEqual(["0"]);
+    expect(hasFreeText(resolve("!!!"))).toBe(false);
+    expect(hasFreeText(resolve("state: open -foo"))).toBe(true);
+  });
+
+  it("label: compiles to EXISTS", () => {
+    const exists = "EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id AND label_id = ?)";
+    expect(where("label: bug")).toEqual([exists]);
+    expect(where("label: -bug")).toEqual([`NOT ${exists}`]);
+    expect(where("label: bug, wontfix")).toEqual(["EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id AND label_id IN (?, ?))"]);
+    const none = "NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id)";
+    expect(where("label: empty")).toEqual([none]);
+    expect(where("label: bug, empty")).toEqual([`(${exists} OR ${none})`]);
+    expect(where("label: -bug, empty")).toEqual([`(NOT ${exists} AND EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id))`]);
+    // An unknown label matches nothing; its negation everything.
+    expect(where("label: nosuch")).toEqual(["0"]);
+    expect(where("label: -nosuch")).toEqual([]);
+    // Never the IN-subquery form, which scans every issue_labels row.
+    expect(sqlOf("label: bug -label: wontfix").sql).not.toMatch(/IN \(SELECT issue_id/);
+  });
+
+  it("negation never meets a NULL: assignee is guarded", () => {
+    expect(where("assignee: me")).toEqual(["i.assignee_id = ?"]);
+    expect(where("-assignee: me")).toEqual(["(i.assignee_id IS NULL OR i.assignee_id <> ?)"]);
+    expect(where("assignee: me, empty")).toEqual(["(i.assignee_id = ? OR i.assignee_id IS NULL)"]);
+    expect(where("-assignee: me, empty")).toEqual(["(i.assignee_id IS NOT NULL AND i.assignee_id <> ?)"]);
+    expect(where("assignee: empty")).toEqual(["i.assignee_id IS NULL"]);
+    expect(where("-assignee: empty")).toEqual(["i.assignee_id IS NOT NULL"]);
+    expect(where("assignee: nobody")).toEqual(["0"]);
+    expect(where("-assignee: nobody")).toEqual([]);
+  });
+
+  it("not is pushed down to the leaves; and, or and empty lists fold", () => {
+    expect(where("-(state: open or priority: high)")).toEqual(["(i.state_id <> ? AND i.priority <> ?)"]);
+    expect(where("-(state: open priority: high)")).toEqual(["(i.state_id <> ? OR i.priority <> ?)"]);
+    expect(where("state: done or reporter: me")).toEqual(["(i.state_id IN (?, ?) OR i.creator_id = ?)"]);
+    expect(where("priority: none, urgent")).toEqual(["i.priority IN (?, ?)"]);
+    expect(where("-priority: none, urgent")).toEqual(["i.priority NOT IN (?, ?)"]);
+    expect(where("project: nosuch or state: open")).toEqual(["i.state_id = ?"]);
+    expect(where("")).toEqual([]);
+  });
+
+  it("dates are half-open ranges with open ends left out", () => {
+    const day = Date.UTC(2026, 0, 1);
+    expect(where("created: 2026-01-01")).toEqual(["(i.created_at >= ? AND i.created_at < ?)"]);
+    expect(sqlOf("created: 2026-01-01").params.slice(2)).toEqual([day, day + DAY]);
+    expect(where("created: <2026-01-01")).toEqual(["i.created_at < ?"]);
+    expect(where("-created: <2026-01-01")).toEqual(["i.created_at >= ?"]);
+    expect(where("-updated: 2026-01-01, 2026-01-03")).toEqual([
+      "((i.updated_at < ? OR i.updated_at >= ?) AND (i.updated_at < ? OR i.updated_at >= ?))",
+    ]);
+    expect(where("created: 2026-02-01..2026-01-01")).toEqual(["0"]); // reversed: no range
+  });
+
+  it("an issue key matches by text or by project and number digits, as text", () => {
+    expect(where("state: open WEB-12")).toEqual([
+      "i.state_id = ?",
+      "(i.rowid IN (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?) OR (i.project_id = ? AND CAST(i.number AS TEXT) = ?))",
+    ]);
+    expect(sqlOf("WEB-012").params.slice(2)).toEqual(['"web 012"', "p-web", "012"]);
+    expect(sqlOf("web-12*").params.slice(2)).toEqual(['"web 12" *', "p-web", "12%"]);
+    expect(where("web-12*")[0]).toContain("CAST(i.number AS TEXT) LIKE ?");
+    expect(where("-WEB-12")).toEqual([
+      "(i.rowid NOT IN (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?) AND (i.project_id <> ? OR i.number IS NULL OR CAST(i.number AS TEXT) <> ?))",
+    ]);
+    // A key term beside plain terms: the plain ones rank through the join.
+    const { sql, params } = sqlOf("crash WEB-12");
+    expect(sql).toContain("JOIN issues_fts f");
+    expect(params).toEqual([...VISIBLE, '"web 12"', "p-web", "12", '"crash"']);
+  });
+
+  it("free text under not or or uses an IN subquery, without the join", () => {
+    expect(where("-cache")).toEqual(["i.rowid NOT IN (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?)"]);
+    expect(where("cache or state: open")).toEqual(["(i.rowid IN (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?) OR i.state_id = ?)"]);
+    expect(sqlOf("-cache").sql).not.toContain("JOIN");
+  });
+
+  it("free-text pages are ordered by rank with an offset, capped at 10 pages", () => {
+    expect(SEARCH_MAX_OFFSET).toBe(450);
+    const page = sqlOf("login", { offset: 100 });
+    expect(page.sql).toMatch(/ORDER BY f\.rank, i\.id\nLIMIT 50 OFFSET 100$/);
+    expect(sqlOf("login", { offset: SEARCH_MAX_OFFSET }).sql).toMatch(/LIMIT 50 OFFSET 450$/);
+    expect(() => sqlOf("login", { offset: SEARCH_MAX_OFFSET + 1 })).toThrow(RangeError);
+    expect(() => sqlOf("login", { offset: -1 })).toThrow(RangeError);
+    expect(() => sqlOf("login", { offset: 1.5 })).toThrow(RangeError);
+    // No keyset with free text: bm25 moves as documents change.
+    expect(() => sqlOf("login", { after: { updatedAt: 1, id: "x" } })).toThrow(RangeError);
+    // Free text without a join (only under not, or only a key) still pages by offset.
+    expect(sqlOf("-login", { offset: 50 }).sql).toMatch(/ORDER BY i\.updated_at DESC, i\.id\nLIMIT 50 OFFSET 50$/);
+  });
+
+  it("structured-only queries page by keyset on updated_at", () => {
+    const first = sqlOf("state: open");
+    expect(first.sql).toMatch(/ORDER BY i\.updated_at DESC, i\.id\nLIMIT 50$/);
+    const next = sqlOf("state: open", { after: { updatedAt: 42, id: "i-9" } });
+    expect(next.sql).toContain("  AND (i.updated_at < ? OR (i.updated_at = ? AND i.id > ?))\nORDER BY");
+    expect(next.params.slice(-3)).toEqual([42, 42, "i-9"]);
+    expect(() => sqlOf("state: open", { offset: 50 })).toThrow(RangeError);
+    expect(() => compileToSql(resolve("x"), { ...opts, projectIds: [] })).toThrow(RangeError);
+    expect(() => compileToSql(resolve("x"), { ...opts, limit: 0 })).toThrow(RangeError);
+  });
+});
+
+describe("compileFacetSql", () => {
+  it("groups the same WHERE by the field, with a none bucket", () => {
+    const q = resolve("state: open login");
+    const base = compileToSql(q, opts);
+    const state = compileFacetSql(q, "state", opts);
+    expect(state.sql).toBe(
+      [
+        "SELECT i.state_id AS value, COUNT(*) AS count FROM issues i",
+        "JOIN issues_fts f ON f.rowid = i.rowid",
+        "WHERE i.project_id IN (?, ?)",
+        "  AND i.deleted_at IS NULL",
+        "  AND i.archived_at IS NULL",
+        "  AND i.state_id = ?",
+        "  AND f.issues_fts MATCH ?",
+        "GROUP BY i.state_id",
+      ].join("\n"),
+    );
+    expect(state.params).toEqual(base.params);
+    expect(compileFacetSql(q, "assignee", opts).sql).toMatch(/^SELECT i\.assignee_id AS value[\s\S]*GROUP BY i\.assignee_id$/);
+    expect(compileFacetSql(q, "priority", opts).sql).toMatch(/GROUP BY i\.priority$/);
+    const label = compileFacetSql(resolve("state: open"), "label", { ...opts, includeArchived: true });
+    expect(label.sql).toBe(
+      [
+        "SELECT il.label_id AS value, COUNT(*) AS count FROM issues i",
+        "LEFT JOIN issue_labels il ON il.issue_id = i.id",
+        "WHERE i.project_id IN (?, ?)",
+        "  AND i.deleted_at IS NULL",
+        "  AND i.state_id = ?",
+        "GROUP BY il.label_id",
+      ].join("\n"),
+    );
+  });
+});

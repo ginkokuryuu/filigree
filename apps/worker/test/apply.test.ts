@@ -97,8 +97,11 @@ const update = (issueId: string, patch: Extract<Op, { kind: "issue.update" }>["p
   patch,
 });
 
-/** Every row of the given tables (default: all placed tables), order-independent. */
-async function dump(stub: Stub, tables = Object.keys(TABLE_PLACEMENT)): Promise<Record<string, string[]>> {
+/**
+ * Every row of the given tables (default: all placed tables but the FTS5 index, whose rows are read through from
+ * `issues`), order-independent.
+ */
+async function dump(stub: Stub, tables = Object.keys(TABLE_PLACEMENT).filter((t) => t !== "issues_fts")): Promise<Record<string, string[]>> {
   return runInDurableObject(stub, async (_instance, state) =>
     Object.fromEntries(
       tables.map((t) => [

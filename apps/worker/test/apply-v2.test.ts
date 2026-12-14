@@ -387,15 +387,17 @@ describe("apply, Task 2.1", () => {
         tx(ws.projectId, { kind: "comment.update", commentId: comment.commentId, body: "e".repeat(length) }),
       );
     }
-    // Exactly decision 0003's per-statement counts (its "Proposed" column without Task 3.4's FTS rows).
+    // Exactly decision 0003's per-statement counts, with Task 3.4's FTS rows: the insert trigger's index write
+    // on create (+1), the update trigger's delete and insert on a title or description change (+2, once per
+    // statement however many of the two change). Other fields never touch the index.
     expect(measured).toEqual({
-      "issue.create": 9,
-      "issue.update title": 5,
-      "issue.update description": 5,
+      "issue.create": 10,
+      "issue.update title": 7,
+      "issue.update description": 7,
       "issue.update stateId": 7,
       "issue.update assigneeId": 7,
       "issue.update priority": 5,
-      "issue.update all fields": 11,
+      "issue.update all fields": 13,
       "label.create": 4,
       "label.update": 3,
       "issue.addLabel": 7,

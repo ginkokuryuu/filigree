@@ -3,6 +3,7 @@ import { DEFAULT_WORKFLOW_STATES } from "@filigree/domain";
 import { describe, expect, it } from "vitest";
 import { migrate, readVersion, type Migration } from "../src/workspace/migrate";
 import { TABLE_PLACEMENT, WORKSPACE_MIGRATIONS } from "../src/workspace/schema";
+import { undoV9 } from "./helpers";
 
 const latest = WORKSPACE_MIGRATIONS.at(-1)!.version;
 let n = 0;
@@ -10,6 +11,7 @@ const fresh = () => env.WORKSPACE.getByName(`migrate-test-${Date.now()}-${n++}`)
 
 /** Back to the shape before version 8 (Task 3.8): no deletion or archive columns on issues, no partial index. */
 function undoV8(sql: SqlStorage): void {
+  undoV9(sql);
   sql.exec("DROP INDEX issues_deleted");
   for (const c of ["deleted_at", "deleted_by", "archived_at"]) sql.exec(`ALTER TABLE issues DROP COLUMN ${c}`);
 }
@@ -51,6 +53,7 @@ describe("workspace migrations", () => {
           "activity",
           "notifications",
           "attachments",
+          "issues_fts",
         ]),
       );
       expect(tableNames(sql)).not.toContain("sqlite_sequence");
@@ -211,10 +214,24 @@ describe("workspace migrations", () => {
   it("every table is placed and project tables carry project_id", async () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
-      const tables = tableNames(sql).filter((t) => !t.startsWith("sqlite_") && !t.startsWith("_cf_"));
+      // FTS5's shadow tables live with their virtual table (Task 3.4), so they are exempt by name.
+      const shadow = /^issues_fts_(data|idx|docsize|config)$/;
+      const all = tableNames(sql);
+      expect(all.filter((t) => shadow.test(t))).toEqual(["issues_fts_config", "issues_fts_data", "issues_fts_docsize", "issues_fts_idx"]);
+      const tables = all.filter((t) => !t.startsWith("sqlite_") && !t.startsWith("_cf_") && !shadow.test(t));
       for (const t of tables) expect(TABLE_PLACEMENT, t).toHaveProperty(t);
+      // An FTS5 virtual table holds no row data of its own (external content): it is exempt from the
+      // project_id check and placed by its content table (rule 1; ruling 2026-12-12).
+      const fts5 = new Set(
+        sql
+          .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE % USING fts5(%'")
+          .toArray()
+          .map((r) => r.name),
+      );
+      expect([...fts5]).toEqual(["issues_fts"]);
+      expect(TABLE_PLACEMENT.issues_fts).toBe(TABLE_PLACEMENT.issues);
       for (const [t, placement] of Object.entries(TABLE_PLACEMENT)) {
-        if (placement !== "project") continue;
+        if (placement !== "project" || fts5.has(t)) continue;
         const col = sql
           .exec<{ name: string; type: string; notnull: number }>(`PRAGMA table_info(${t})`)
           .toArray()

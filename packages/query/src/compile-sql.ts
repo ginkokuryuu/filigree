@@ -1,0 +1,256 @@
+// Task 3.4: compile a ResolvedQuery into parameterised SQL over the object's SQLite, with FTS5 for free text.
+// It mirrors compile-client.ts rule for rule (docs/query-language.md, "Matching"); Task 3.5 checks that both
+// return the same issues. User text only ever reaches the statement as a parameter.
+//
+// Negation is pushed down to the leaves (De Morgan), so the WHERE holds no NOT over a compound and every
+// leaf has a positive and a negative form. A leaf may be NULL only where the client says false (a NULL
+// column compared with `=`), and with no NOT above it NULL acts as false; the negative forms test the NULL
+// explicitly (`assignee_id IS NULL OR assignee_id <> ?`), so a missing assignee is "not in the list".
+
+import { compileTerm, type CompiledTerm } from "./compile-client";
+import { EPOCH_MAX, EPOCH_MIN, type IssueKeyAlt, type ResolvedQuery } from "./resolve";
+
+/** The last offset a free-text search may ask for: 10 pages of 50 (bm25 re-ranks the whole match set per page). */
+export const SEARCH_MAX_OFFSET = 450;
+
+export type SqlOptions = {
+  /** The host's projects visible to this search (Task 3.6). Must not be empty: the caller runs nothing then. */
+  projectIds: readonly string[];
+  /** False adds `i.archived_at IS NULL`. Deleted issues are always left out. */
+  includeArchived: boolean;
+};
+
+export type SearchSqlOptions = SqlOptions & {
+  /** Page size (50). */
+  limit: number;
+  /** Keyset after the last row of the previous page; queries without free text only. */
+  after?: { updatedAt: number; id: string };
+  /** Queries with free text only; at most SEARCH_MAX_OFFSET. */
+  offset?: number;
+};
+
+export type FacetField = "state" | "assignee" | "priority" | "label";
+
+/** A piece of SQL and its parameters, in order. */
+type Frag = { sql: string; params: unknown[] };
+
+const TRUE: Frag = { sql: "1", params: [] };
+const FALSE: Frag = { sql: "0", params: [] };
+
+function and(parts: Frag[]): Frag {
+  const kept = parts.filter((p) => p.sql !== "1");
+  if (kept.some((p) => p.sql === "0")) return FALSE;
+  if (kept.length === 0) return TRUE;
+  if (kept.length === 1) return kept[0]!;
+  return { sql: `(${kept.map((p) => p.sql).join(" AND ")})`, params: kept.flatMap((p) => p.params) };
+}
+
+function or(parts: Frag[]): Frag {
+  const kept = parts.filter((p) => p.sql !== "0");
+  if (kept.some((p) => p.sql === "1")) return TRUE;
+  if (kept.length === 0) return FALSE;
+  if (kept.length === 1) return kept[0]!;
+  return { sql: `(${kept.map((p) => p.sql).join(" OR ")})`, params: kept.flatMap((p) => p.params) };
+}
+
+/** `col` is one of `values` (`neg`: is none of them). For NOT NULL columns; an empty list is false. */
+function inList(col: string, values: readonly unknown[], neg: boolean): Frag {
+  if (values.length === 0) return neg ? TRUE : FALSE;
+  if (values.length === 1) return { sql: `${col} ${neg ? "<>" : "="} ?`, params: [values[0]] };
+  return { sql: `${col} ${neg ? "NOT IN" : "IN"} (${values.map(() => "?").join(", ")})`, params: [...values] };
+}
+
+const LABELS_OF = "SELECT 1 FROM issue_labels WHERE issue_id = i.id";
+
+/**
+ * One FTS5 phrase per term: its tokens double-quoted (a `"` doubled, though tokens never hold one), a prefix
+ * term's `*` outside the quotes. Several tokens stay one phrase, so they must be adjacent, as on the client.
+ */
+function phrase(t: CompiledTerm): string {
+  return `"${t.tokens.join(" ").replaceAll('"', '""')}"${t.prefix ? " *" : ""}`;
+}
+
+/** Phrases separated by spaces: FTS5's implicit AND. */
+const matchString = (terms: readonly CompiledTerm[]): string => terms.map(phrase).join(" ");
+
+/** The issue's FTS5 document matches (`neg`: does not). Two-valued: the subquery's rowids are never NULL. */
+function ftsIn(match: string, neg: boolean): Frag {
+  return { sql: `i.rowid ${neg ? "NOT IN" : "IN"} (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?)`, params: [match] };
+}
+
+/**
+ * The issue the key names: same project and `String(number)` equal to the digits (prefix: starting with
+ * them). Digits compare as text, so `WEB-012` names no issue; the digits are [0-9] only, so LIKE needs no
+ * escaping. An issue with no number never matches by key.
+ */
+function keyMatch(key: IssueKeyAlt, neg: boolean): Frag {
+  const value = key.prefix ? `${key.digits}%` : key.digits;
+  const op = key.prefix ? (neg ? "NOT LIKE" : "LIKE") : neg ? "<>" : "=";
+  const digits = `CAST(i.number AS TEXT) ${op} ?`;
+  return neg
+    ? { sql: `(i.project_id <> ? OR i.number IS NULL OR ${digits})`, params: [key.projectId, value] }
+    : { sql: `(i.project_id = ? AND ${digits})`, params: [key.projectId, value] };
+}
+
+/** Collects the free-text terms that rank through the `issues_fts f` join. */
+type Ctx = { join: CompiledTerm[] };
+
+function compile(q: ResolvedQuery, neg: boolean, top: boolean, ctx: Ctx): Frag {
+  switch (q.kind) {
+    case "and":
+    case "or": {
+      const parts = q.children.map((c) => compile(c, neg, false, ctx));
+      return (q.kind === "and") !== neg ? and(parts) : or(parts);
+    }
+    case "not":
+      return compile(q.child, !neg, false, ctx);
+    case "project":
+      return inList("i.project_id", q.ids, neg);
+    case "state":
+      return inList("i.state_id", q.ids, neg);
+    case "reporter":
+      return inList("i.creator_id", q.ids, neg);
+    case "priority":
+      return inList("i.priority", q.values, neg);
+    case "assignee": {
+      // Assigned: in `ids`; unassigned: `none`.
+      if (!neg) return or([inList("i.assignee_id", q.ids, false), q.none ? { sql: "i.assignee_id IS NULL", params: [] } : FALSE]);
+      return q.none
+        ? and([{ sql: "i.assignee_id IS NOT NULL", params: [] }, inList("i.assignee_id", q.ids, true)])
+        : or([{ sql: "i.assignee_id IS NULL", params: [] }, inList("i.assignee_id", q.ids, true)]);
+    }
+    case "label": {
+      // Carries any of `ids`; with no labels at all: `none`. A key lookup per candidate (decision 0004 rule 2:
+      // same issue, same project), never `i.id IN (SELECT issue_id …)`, which scans every link.
+      const any: Frag =
+        q.ids.length === 0
+          ? FALSE
+          : { sql: `EXISTS (${LABELS_OF} AND label_id ${q.ids.length === 1 ? "= ?" : `IN (${q.ids.map(() => "?").join(", ")})`})`, params: [...q.ids] };
+      if (!neg) return or([any, q.none ? { sql: `NOT EXISTS (${LABELS_OF})`, params: [] } : FALSE]);
+      const notAny: Frag = any === FALSE ? TRUE : { sql: `NOT ${any.sql}`, params: any.params };
+      return and([notAny, q.none ? { sql: `EXISTS (${LABELS_OF})`, params: [] } : TRUE]);
+    }
+    case "date": {
+      const col = q.field === "created" ? "i.created_at" : "i.updated_at";
+      // An open end (EPOCH_MIN / EPOCH_MAX) holds for every timestamp, so it is left out.
+      const parts = q.ranges.map((r) => {
+        const from = r.from > EPOCH_MIN ? [{ sql: `${col} ${neg ? "<" : ">="} ?`, params: [r.from] }] : [];
+        const to = r.to < EPOCH_MAX ? [{ sql: `${col} ${neg ? ">=" : "<"} ?`, params: [r.to] }] : [];
+        return neg ? or([...from, ...to]) : and([...from, ...to]);
+      });
+      return neg ? and(parts) : or(parts);
+    }
+    case "text": {
+      // Every term matches; a term with a key matches by text or by key. No terms left: true.
+      const terms = q.terms.map(compileTerm).filter((t): t is CompiledTerm => t !== null);
+      const plain = terms.filter((t) => !t.key);
+      const parts: Frag[] = [];
+      if (plain.length > 0) {
+        if (top && !neg) ctx.join.push(...plain);
+        else parts.push(ftsIn(matchString(plain), neg));
+      }
+      for (const t of terms) {
+        if (!t.key) continue;
+        const byText = t.tokens.length > 0 ? ftsIn(matchString([t]), neg) : neg ? TRUE : FALSE;
+        const byKey = keyMatch(t.key, neg);
+        parts.push(neg ? and([byText, byKey]) : or([byText, byKey]));
+      }
+      return neg ? or(parts) : and(parts);
+    }
+  }
+}
+
+/** The WHERE's own clauses for a query: the children of a top-level AND each on their own line. */
+function topClauses(q: ResolvedQuery, ctx: Ctx): Frag[] {
+  if (q.kind === "and") return q.children.flatMap((c) => topClauses(c, ctx));
+  return [compile(q, false, true, ctx)];
+}
+
+/** Whether the query has free text anywhere (a term with tokens or a key): it then needs the FTS5 index. */
+export function hasFreeText(q: ResolvedQuery): boolean {
+  switch (q.kind) {
+    case "and":
+    case "or":
+      return q.children.some(hasFreeText);
+    case "not":
+      return hasFreeText(q.child);
+    case "text":
+      return q.terms.some((t) => compileTerm(t) !== null);
+    default:
+      return false;
+  }
+}
+
+type Where = { from: string; clauses: Frag[]; ranked: boolean };
+
+function whereOf(q: ResolvedQuery, opts: SqlOptions): Where {
+  if (opts.projectIds.length === 0) throw new RangeError("projectIds must not be empty: run nothing instead");
+  const ctx: Ctx = { join: [] };
+  const own = topClauses(q, ctx).filter((c) => c.sql !== "1");
+  const clauses: Frag[] = [
+    inListAlways("i.project_id", opts.projectIds),
+    { sql: "i.deleted_at IS NULL", params: [] },
+    ...(opts.includeArchived ? [] : [{ sql: "i.archived_at IS NULL", params: [] }]),
+    ...own,
+  ];
+  const ranked = ctx.join.length > 0;
+  // The spec writes `f MATCH ?`; SQLite resolves no column `f` through an alias (workerd: "no such column: f"),
+  // so the match names the FTS5 table's hidden column of its own name.
+  if (ranked) clauses.push({ sql: "f.issues_fts MATCH ?", params: [matchString(ctx.join)] });
+  return { from: ranked ? "FROM issues i\nJOIN issues_fts f ON f.rowid = i.rowid" : "FROM issues i", clauses, ranked };
+}
+
+/** `col IN (?, …)` even for one value (the visible projects). */
+function inListAlways(col: string, values: readonly unknown[]): Frag {
+  return { sql: `${col} IN (${values.map(() => "?").join(", ")})`, params: [...values] };
+}
+
+const render = (clauses: Frag[]): Frag => ({
+  sql: `WHERE ${clauses.map((c) => c.sql).join("\n  AND ")}`,
+  params: clauses.flatMap((c) => c.params),
+});
+
+/**
+ * One page of matching issues (`SELECT i.*`). With free text joined through FTS5, ordered by `f.rank, i.id`
+ * and paged by `offset` (at most SEARCH_MAX_OFFSET); otherwise ordered by `i.updated_at DESC, i.id`, paged
+ * by the `after` keyset (or by `offset` when the query's only free text sits under `not`/`or` or is a key).
+ */
+export function compileToSql(q: ResolvedQuery, opts: SearchSqlOptions): { sql: string; params: unknown[] } {
+  if (!Number.isSafeInteger(opts.limit) || opts.limit < 1) throw new RangeError(`limit must be a positive integer, got ${opts.limit}`);
+  const free = hasFreeText(q);
+  if (opts.offset !== undefined) {
+    if (!free) throw new RangeError("offset is for queries with free text; use after");
+    if (!Number.isSafeInteger(opts.offset) || opts.offset < 0 || opts.offset > SEARCH_MAX_OFFSET) {
+      throw new RangeError(`offset must be an integer from 0 to ${SEARCH_MAX_OFFSET}, got ${opts.offset}`);
+    }
+  }
+  if (opts.after !== undefined && free) throw new RangeError("after is for queries without free text; use offset");
+  const { from, clauses, ranked } = whereOf(q, opts);
+  if (opts.after !== undefined) {
+    const { updatedAt, id } = opts.after;
+    clauses.push({ sql: "(i.updated_at < ? OR (i.updated_at = ? AND i.id > ?))", params: [updatedAt, updatedAt, id] });
+  }
+  const where = render(clauses);
+  const order = ranked ? "ORDER BY f.rank, i.id" : "ORDER BY i.updated_at DESC, i.id";
+  const page = opts.offset !== undefined && opts.offset > 0 ? `LIMIT ${opts.limit} OFFSET ${opts.offset}` : `LIMIT ${opts.limit}`;
+  return { sql: [`SELECT i.* ${from}`, where.sql, order, page].join("\n"), params: where.params };
+}
+
+const FACET_COLUMN: Record<FacetField, string> = {
+  state: "i.state_id",
+  assignee: "i.assignee_id",
+  priority: "i.priority",
+  label: "il.label_id",
+};
+
+/**
+ * Counts per value of `field` over the same WHERE (`value`, `count` rows). NULL is the "none" bucket
+ * (unassigned, no labels); an issue with two labels counts under both. Bounded by the match set, so no offset.
+ */
+export function compileFacetSql(q: ResolvedQuery, field: FacetField, opts: SqlOptions): { sql: string; params: unknown[] } {
+  const { from, clauses } = whereOf(q, opts);
+  const col = FACET_COLUMN[field];
+  const joins = field === "label" ? `${from}\nLEFT JOIN issue_labels il ON il.issue_id = i.id` : from;
+  const where = render(clauses);
+  return { sql: [`SELECT ${col} AS value, COUNT(*) AS count ${joins}`, where.sql, `GROUP BY ${col}`].join("\n"), params: where.params };
+}

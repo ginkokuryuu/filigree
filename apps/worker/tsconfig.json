@@ -5,7 +5,9 @@
     // The consent page (src/oauth/consent.tsx) is Hono JSX, rendered on the server.
     "jsx": "react-jsx",
     "jsxImportSource": "hono/jsx",
-    "types": ["@cloudflare/vitest-plugin/types"]
+    "types": ["@cloudflare/vitest-plugin/types"],
+    // fts-backfill.timing.ts imports @filigree/seed, whose sources import each other with `.ts` extensions.
+    "allowImportingTsExtensions": true
   },
   "include": ["src", "test", "vitest.config.ts", "worker-configuration.d.ts"]
 }
