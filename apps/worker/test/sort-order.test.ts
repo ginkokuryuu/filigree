@@ -7,6 +7,7 @@ import { compareManual, MANUAL_ORDER_SQL, NULL_ORDER_BASE, type WorkflowStateCat
 import {
   ISSUE_UPDATE_ALL_FIELDS_BUDGET,
   ISSUE_UPDATE_SORT_ORDER_BUDGET,
+  TX_MAX_OPS,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   snapshotPage,
@@ -183,5 +184,46 @@ describe("sort_order", () => {
       // Not indexed: a placement costs the row only.
       expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '%sort_order%'").toArray()).toEqual([]);
     });
+  });
+});
+
+describe("transaction size (TX_MAX_OPS)", () => {
+  /** `n` new issues, created `TX_MAX_OPS` at a time. */
+  async function newIssues(ws: Ws, n: number): Promise<string[]> {
+    const ids = Array.from({ length: n }, () => crypto.randomUUID());
+    for (let i = 0; i < n; i += TX_MAX_OPS) {
+      const ops = ids.slice(i, i + TX_MAX_OPS).map((issueId): Op => ({ kind: "issue.create", issueId, projectId: ws.projectId, title: "Card" }));
+      await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops));
+    }
+    return ids;
+  }
+  const titles = (ws: Ws, ids: string[]) =>
+    runInDurableObject(ws.stub, async (_instance, state) =>
+      ids.map((id) => state.storage.sql.exec<{ title: string }>("SELECT title FROM issues WHERE id = ?", id).one().title),
+    );
+
+  it("a transaction of more than 20 ops is refused as invalid and changes nothing; 20 pass", async () => {
+    const ws = await setup();
+    const ids = await newIssues(ws, TX_MAX_OPS + 1);
+    const retitle = (list: string[]) => list.map((issueId): Op => ({ kind: "issue.update", issueId, patch: { title: "Bulk" } }));
+    const refused = await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...retitle(ids)));
+    expect(refused).toEqual({
+      ok: false,
+      code: "invalid",
+      message: "transaction has 21 ops; at most 20 are allowed (sortOrder-only moves aside): send them in smaller transactions",
+    });
+    expect(new Set(await titles(ws, ids))).toEqual(new Set(["Card"]));
+    await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, ...retitle(ids.slice(0, TX_MAX_OPS))));
+    expect(await titles(ws, ids.slice(0, TX_MAX_OPS))).toEqual(Array.from({ length: TX_MAX_OPS }, () => "Bulk"));
+  });
+
+  it("sortOrder-only updates do not count: the board's 50-card rebalance passes, with one state change in it", async () => {
+    const ws = await setup();
+    const ids = await newIssues(ws, 50);
+    const ops = ids.map((issueId, i): Op => ({ kind: "issue.update", issueId, patch: i === 0 ? { stateId: ws.states.started, sortOrder: 0 } : { sortOrder: i } }));
+    await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops));
+    // 21 counted ops among sortOrder-only ones are still refused.
+    const mixed = ids.map((issueId, i): Op => ({ kind: "issue.update", issueId, patch: i <= TX_MAX_OPS ? { title: "Mixed" } : { sortOrder: 100 + i } }));
+    expect(await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...mixed))).toMatchObject({ ok: false, code: "invalid" });
   });
 });

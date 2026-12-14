@@ -12,6 +12,8 @@ import {
   PROTOCOL_VERSION,
   ROWS_WRITTEN_BUDGET,
   TX_MAX_BYTES,
+  TX_MAX_OPS,
+  countsTowardTxMax,
   describeZodError,
   isOutdatedHello,
   notificationPage,
@@ -567,5 +569,15 @@ describe("Task 2.5: sortOrder", () => {
 
   it("the protocol version moved on for Issue.sortOrder", () => {
     expect(PROTOCOL_VERSION).toBe(6);
+  });
+});
+
+describe("TX_MAX_OPS", () => {
+  it("is the bulk cap, 20, and every op but a sortOrder-only issue.update counts toward it", () => {
+    expect(TX_MAX_OPS).toBe(20);
+    expect(countsTowardTxMax({ kind: "issue.update", issueId: "i1", patch: { sortOrder: 1.5 } })).toBe(false);
+    expect(countsTowardTxMax({ kind: "issue.update", issueId: "i1", patch: { sortOrder: 1.5, stateId: "s1" } })).toBe(true);
+    expect(countsTowardTxMax({ kind: "issue.update", issueId: "i1", patch: { title: "t" } })).toBe(true);
+    expect(countsTowardTxMax({ kind: "issue.addLabel", issueId: "i1", labelId: "l1" })).toBe(true);
   });
 });

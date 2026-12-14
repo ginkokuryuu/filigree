@@ -7,7 +7,7 @@
 // 10 ms limit; at 9 runs the 8th is the closest estimate that one noisy run does not fail). The staging
 // CPU gate measures the bulk assign on Cloudflare (scripts/load-staging.ts).
 import { env, runInDurableObject } from "cloudflare:test";
-import { BULK_TX_MAX_ISSUES, PROTOCOL_VERSION, workspaceObjectName, type Actor, type Op, type Transaction } from "@filigree/sync";
+import { BULK_TX_MAX_ISSUES, PROTOCOL_VERSION, TX_MAX_OPS, workspaceObjectName, type Actor, type Op, type Transaction } from "@filigree/sync";
 import { describe, expect, it } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
 import type { WorkspaceObject } from "../src/workspace/object";
@@ -61,9 +61,9 @@ async function workspaceWith(n: number) {
 
 async function createIssues(stub: Stub, creator: string, projectId: string, n: number, extra: Partial<Extract<Op, { kind: "issue.create" }>> = {}) {
   const ids: string[] = [];
-  for (let made = 0; made < n; made += 50) {
+  for (let made = 0; made < n; made += TX_MAX_OPS) {
     const ops: Op[] = [];
-    for (let i = made; i < Math.min(n, made + 50); i++) {
+    for (let i = made; i < Math.min(n, made + TX_MAX_OPS); i++) {
       const issueId = crypto.randomUUID();
       ids.push(issueId);
       ops.push({ kind: "issue.create", issueId, projectId, title: `Bulk ${i}`, ...extra });

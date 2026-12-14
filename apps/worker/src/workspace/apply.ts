@@ -25,7 +25,9 @@ import {
   type WorkflowState,
 } from "@filigree/domain";
 import {
+  countsTowardTxMax,
   OP_SCOPE,
+  TX_MAX_OPS,
   type Actor,
   type Change,
   type EntityName,
@@ -211,6 +213,11 @@ export function applyTransaction(
       const member = db.first<{ role: string }>("SELECT role FROM members WHERE user_id = ?", actor.userId);
       if (!member) throw new Reject("forbidden", "not a member of this workspace");
       if (tx.ops.length === 0) throw new Reject("invalid", "transaction has no ops");
+      // The measured CPU cap of one commit event (`TX_MAX_OPS`): split a larger change into several transactions.
+      const counted = tx.ops.filter(countsTowardTxMax).length;
+      if (counted > TX_MAX_OPS) {
+        throw new Reject("invalid", `transaction has ${counted} ops; at most ${TX_MAX_OPS} are allowed (sortOrder-only moves aside): send them in smaller transactions`);
+      }
 
       // (3) Scope: one transaction, one scope (rule 5).
       const role = member.role as Role;

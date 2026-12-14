@@ -133,7 +133,7 @@ export type Op = z.infer<typeof op>;
 /** The op kinds a socket `tx` frame never carries (see `clientTransaction`). */
 export const HTTP_ONLY_OPS: ReadonlySet<Op["kind"]> = new Set(["member.remove", "attachment.add"]);
 
-/** 1-50 ops. `projectId` is the scope (null = workspace). */
+/** 1-50 ops. `projectId` is the scope (null = workspace). The server applies at most `TX_MAX_OPS` (20) besides `sortOrder`-only updates. */
 export const transaction = z
   .object({
     id: clientId,

@@ -461,6 +461,7 @@ These plan edits were approved by the user and applied to the plan text on 2026-
   - *2026-12-13 (user ruling): the two items above are superseded. There is no Queue and no consumer: the committing object writes notification rows directly after the commit. After a split, the host appends them to a per-host outbox and pushes it to the workspace object (plan Tasks 2.4, 4.3).*
   - Task 4.2 should also prune read notifications, because they grow forever in the workspace object.
 - **Task 2.5.** A bulk change over a selection that spans projects sends one transaction per project, of at most 50 ops each.
+  - *2026-12-14 (ruling): at most 20 ops each. A 50-issue assign measured 7–10 ms of CPU per commit event, 20 issues 3–4 ms, so `BULK_TX_MAX_ISSUES` is 20 and the server refuses a transaction of more than `TX_MAX_OPS` (20) ops, `sortOrder`-only updates aside (plan Task 2.5).*
 
 **Phase 3**
 

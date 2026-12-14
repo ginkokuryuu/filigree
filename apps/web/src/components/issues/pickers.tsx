@@ -1,7 +1,7 @@
 // The field pickers (UI layout spec §3–§5): status, priority, assignee and labels, opened in place on a
 // list row, a board card, the issue page and the bulk bar. Each takes the issues it changes (one, or the
 // selection) and renders its own trigger. Changes are optimistic; `applyToIssues` sends one transaction per
-// project (decision 0004: one scope per transaction) of at most `BULK_TX_MAX_ISSUES` issues each.
+// project (decision 0004: one scope per transaction) of at most `TX_MAX_OPS` ops (`BULK_TX_MAX_ISSUES` issues) each.
 //
 // Each picker mounts its menu on demand (Task 2.8): until a mouse enters its trigger, or a click, a tap, a key or
 // the keymap (S, P, A, L) opens it, it is one plain button with the same look, name and popup semantics. A list
@@ -18,7 +18,7 @@ import {
   type Member,
   type Priority,
 } from "@filigree/domain";
-import { BULK_TX_MAX_ISSUES, type Op } from "@filigree/sync";
+import { TX_MAX_OPS, type Op } from "@filigree/sync";
 import { Check, Plus } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
@@ -48,7 +48,8 @@ import { StatusIcon } from "./status-icon";
 
 /**
  * Sends `opsOf(issue)` for every issue: grouped by project (one scope per transaction), in transactions
- * of at most `BULK_TX_MAX_ISSUES` issues (the measured CPU cap of one commit event). Each transaction is
+ * of at most `TX_MAX_OPS` ops (`BULK_TX_MAX_ISSUES` issues at one op each: the measured CPU cap of one commit
+ * event, which the server enforces). An issue's ops never straddle two transactions. Each transaction is
  * atomic within its project; together they are not. Returns the transactions sent.
  */
 export function applyToIssues(client: WorkspaceRuntime["client"], issues: readonly IssueView[], opsOf: (issue: IssueView) => Op[]): number {
@@ -61,12 +62,19 @@ export function applyToIssues(client: WorkspaceRuntime["client"], issues: readon
   let sent = 0;
   try {
     for (const list of byProject.values()) {
-      for (let i = 0; i < list.length; i += BULK_TX_MAX_ISSUES) {
-        const ops = list.slice(i, i + BULK_TX_MAX_ISSUES).flatMap(opsOf);
-        if (ops.length === 0) continue;
+      let ops: Op[] = [];
+      const flush = () => {
+        if (ops.length === 0) return;
         client.mutate(ops);
         sent++;
+        ops = [];
+      };
+      for (const issue of list) {
+        const next = opsOf(issue);
+        if (ops.length + next.length > TX_MAX_OPS) flush();
+        ops.push(...next);
       }
+      flush();
     }
   } catch (e) {
     toast.error(`The change couldn't be made: ${e instanceof Error ? e.message : String(e)}`);

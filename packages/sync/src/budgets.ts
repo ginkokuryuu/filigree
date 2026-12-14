@@ -113,3 +113,21 @@ export const BULK_SELECTION_MAX = 50;
  * (scripts/load-staging.ts).
  */
 export const BULK_TX_MAX_ISSUES = 20;
+
+/**
+ * The most ops one transaction may carry (final review 2026-12-14), not counting `issue.update`s that set only
+ * `sortOrder`. The server refuses a larger one with `invalid` (apply.ts), whoever sends it: the web client, or
+ * later an MCP agent (Task 3.10), since the protocol's own limit (`transaction`) is still 50 ops. It is the bulk
+ * cap above, one op per issue, and the web client chunks every multi-issue change by it (`applyToIssues`).
+ * A `sortOrder`-only update is exempt: the board's rebalance places up to `REBALANCE_MAX` (50) cards in one
+ * transaction, which `apps/worker/test/bulk-cpu.timing.ts` measures and which fits the budget (3 rows each,
+ * no activity, no notification).
+ */
+export const TX_MAX_OPS = BULK_TX_MAX_ISSUES;
+
+/** Whether `op` counts toward `TX_MAX_OPS`: every op but an `issue.update` that sets only `sortOrder`. */
+export function countsTowardTxMax(op: Op): boolean {
+  if (op.kind !== "issue.update") return true;
+  const fields = Object.keys(op.patch);
+  return !(fields.length === 1 && fields[0] === "sortOrder");
+}

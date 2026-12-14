@@ -410,11 +410,11 @@ describe("the list", () => {
     const secret = await addProject(ws.workspaceId, "SEC", "private", [b.id]);
     const open = await addIssues(ws.workspaceId, ws.projectId, 60);
     const hidden = await addIssues(ws.workspaceId, secret, 5);
-    // 60 in WEB over two transactions, then 5 in SEC (newest).
-    await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, ...open.slice(0, 30).map((i) => assign(i, b.id))));
-    await new Promise((r) => setTimeout(r, 2));
-    await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, ...open.slice(30).map((i) => assign(i, b.id))));
-    await new Promise((r) => setTimeout(r, 2));
+    // 60 in WEB over three transactions (`TX_MAX_OPS` each), then 5 in SEC (newest).
+    for (let i = 0; i < open.length; i += 20) {
+      await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, ...open.slice(i, i + 20).map((issue) => assign(issue, b.id))));
+      await new Promise((r) => setTimeout(r, 2));
+    }
     await okSubmit(ws.stub, as(ws.owner), tx(secret, ...hidden.map((i) => assign(i, b.id))));
     expect(await rowsOf(ws, b.id)).toHaveLength(65);
 

@@ -435,12 +435,12 @@ describe("dev endpoints", () => {
       projectId: ws.projectId,
       ops: [{ kind: "issue.create", issueId, projectId: ws.projectId, title: "Edited often" }],
     });
-    // 1 insert + 20 × 50 updates = 1001 changes of one entity, one over the cap.
-    for (let t = 0; t < 20; t++) {
+    // 1 insert + 50 × 20 updates (`TX_MAX_OPS` a transaction) = 1001 changes of one entity, one over the cap.
+    for (let t = 0; t < 50; t++) {
       await okSubmit(stub, actor, {
         id: crypto.randomUUID(),
         projectId: ws.projectId,
-        ops: Array.from({ length: 50 }, (_, i) => ({ kind: "issue.update" as const, issueId, patch: { title: `Edit ${t}.${i}` } })),
+        ops: Array.from({ length: 20 }, (_, i) => ({ kind: "issue.update" as const, issueId, patch: { title: `Edit ${t}.${i}` } })),
       });
     }
     const query = `sync-log?workspaceId=${ws.workspaceId}&entityId=${issueId}`;
