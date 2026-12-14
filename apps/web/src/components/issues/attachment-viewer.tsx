@@ -8,7 +8,7 @@ import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Attachment } from "@filigree/domain";
 import { byCreated, isRemovalPending } from "@/components/issues/attachments";
-import { FileContext, type FileResolver } from "@/components/issues/file-context";
+import { arrivingFiles, FileContext, type FileResolver } from "@/components/issues/file-context";
 import { fileUrl, formatBytes } from "@/components/issues/file-references";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -28,12 +28,13 @@ export const FileViewerProvider = observer(function FileViewerProvider({ issue, 
   const resolver = useMemo<FileResolver>(
     () => ({
       fileOf,
+      arriving: (workspaceId, id) => workspaceId === workspace.id && arrivingFiles.has(id) && !store.attachmentKnown(id),
       open: (id) => {
         opener.current = document.activeElement;
         setOpenId(id);
       },
     }),
-    [fileOf],
+    [fileOf, workspace.id, store],
   );
 
   const file = openId === null ? undefined : fileOf(workspace.id, openId);
@@ -69,9 +70,16 @@ const Viewer = observer(function Viewer({
     .filter((a) => !isRemovalPending(a.id))
     .sort(byCreated);
   const at = list.findIndex((a) => a.id === file.id);
+  const previous = useRef<HTMLButtonElement>(null);
+  const forward = useRef<HTMLButtonElement>(null);
   const step = (by: -1 | 1) => {
     const next = list[at + by];
-    if (next !== undefined) onOpen(next.id);
+    if (next === undefined) return;
+    // The button that reaches an end is about to be disabled, and a disabled button drops focus to the page
+    // behind the dialog. Hand focus to the other one, which the step has just enabled.
+    const reachesEnd = by === 1 ? at + 1 === list.length - 1 : at - 1 === 0;
+    if (reachesEnd && document.activeElement === (by === 1 ? forward : previous).current) (by === 1 ? previous : forward).current?.focus();
+    onOpen(next.id);
   };
   const url = fileUrl(workspace.id, file.id);
   const uploader = store.members.get(file.uploaderId)?.name ?? "a former member";
@@ -98,26 +106,27 @@ const Viewer = observer(function Viewer({
         }}
         className="p-0 gap-0 sm:max-w-[min(72rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] motion-reduce:animate-none"
       >
-        <div className="flex h-header items-center gap-2 rounded-t-xl border-b bg-sheet px-4">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-h-header flex-wrap items-center gap-x-2 gap-y-1 rounded-t-xl border-b bg-sheet px-4 py-2">
+          <div className="flex min-w-0 basis-full flex-col gap-1 sm:flex-1 sm:basis-0">
             <DialogTitle className="truncate text-sm">{file.name}</DialogTitle>
             <DialogDescription className="truncate text-xs text-ink-2">{`${formatBytes(file.size)} \u00b7 ${uploader}`}</DialogDescription>
           </div>
           {at >= 0 && (
             <>
-              <span className="shrink-0 text-xs text-ink-2 tabular-nums">{`${at + 1} of ${list.length}`}</span>
-              <Button variant="ghost" size="icon-sm" aria-label="Previous file" disabled={at === 0} onClick={() => step(-1)}>
+              <span className="mr-auto shrink-0 text-xs text-ink-2 tabular-nums sm:mr-0">{`${at + 1} of ${list.length}`}</span>
+              <Button ref={previous} variant="ghost" size="icon-sm" aria-label="Previous file" disabled={at === 0} onClick={() => step(-1)}>
                 <ChevronLeft />
               </Button>
-              <Button variant="ghost" size="icon-sm" aria-label="Next file" disabled={at === list.length - 1} onClick={() => step(1)}>
+              <Button ref={forward} variant="ghost" size="icon-sm" aria-label="Next file" disabled={at === list.length - 1} onClick={() => step(1)}>
                 <ChevronRight />
               </Button>
             </>
           )}
-          <Button variant="outline" size="sm" asChild>
-            <a href={url} download={file.name}>
+          {/* Icon-only on a phone, so the row of 44px targets fits beside the counter. */}
+          <Button variant="outline" size="sm" asChild className="max-sm:w-8 max-sm:px-0 max-sm:pointer-coarse:w-11">
+            <a href={url} download={file.name} aria-label={`Download ${file.name}`}>
               <Download />
-              Download
+              <span className="max-sm:sr-only">Download</span>
             </a>
           </Button>
           <Button variant="ghost" size="icon-sm" asChild>
@@ -131,7 +140,7 @@ const Viewer = observer(function Viewer({
             </Button>
           </DialogClose>
         </div>
-        <div className="min-h-0 overflow-auto bg-group p-4">
+        <div className="min-h-0 overflow-auto rounded-b-xl bg-group p-4">
           {image ? (
             <img key={file.id} src={url} alt={file.name} className="mx-auto max-h-[calc(100dvh-8rem)] max-w-full object-contain" />
           ) : video ? (

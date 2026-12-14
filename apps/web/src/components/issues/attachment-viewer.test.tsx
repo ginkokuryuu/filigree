@@ -123,6 +123,20 @@ describe("attachment viewer", () => {
     expect(dialog()!.textContent).toContain("3 of 3");
   });
 
+  it("keeps focus in the dialog, and the arrows working, after stepping onto the last file", () => {
+    render();
+    act(() => host.querySelector("button")!.click());
+    const next = dialog()!.querySelector<HTMLButtonElement>('[aria-label="Next file"]')!;
+    next.focus();
+    act(() => next.click());
+    expect(dialog()!.textContent).toContain("3 of 3");
+    expect(next.disabled).toBe(true);
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    press("ArrowLeft");
+    expect(dialog()!.textContent).toContain("2 of 3");
+  });
+
   it("closes when the open file is removed", () => {
     render();
     act(() => host.querySelector("button")!.click());
