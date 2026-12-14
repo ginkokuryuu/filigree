@@ -42,7 +42,7 @@ export interface VirtualIssueListHandle {
 /** The symbol before a group's name: the state's, the priority's, the assignee's avatar, the label's swatch. */
 const GroupSymbol = observer(function GroupSymbol({ group }: { group: IssueGroup }) {
   const { store } = useWorkspace();
-  if (group.category !== undefined) return <StatusIcon category={group.category} className="size-[15px]" />;
+  if (group.category !== undefined) return <StatusIcon category={group.category} {...store.stateLook(group.stateId ?? "")} className="size-[15px]" />;
   if (group.priority !== undefined) return <PriorityIcon priority={group.priority} className="size-[15px]" />;
   if (group.groupId.startsWith("assignee:")) {
     const member = store.members.get(group.groupId.slice("assignee:".length));

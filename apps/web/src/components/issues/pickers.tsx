@@ -34,7 +34,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { PRIORITY_LABELS, PRIORITY_ORDER } from "@/lib/display";
-import { byOrder, legendOf, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
+import { byOrder, entryLook, legendOf, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
 import { swatchColor } from "@/lib/legend";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
@@ -330,7 +330,7 @@ const StatusMenu = observer(function StatusMenu({ issues, children, label, class
         <DropdownMenuRadioGroup value={value} onValueChange={choose}>
           {entries.map((e) => (
             <DropdownMenuRadioItem key={e.id} value={e.id}>
-              <StatusIcon category={e.category} />
+              <StatusIcon category={e.category} {...entryLook(store, e)} />
               <span className="truncate">{e.name}</span>
             </DropdownMenuRadioItem>
           ))}

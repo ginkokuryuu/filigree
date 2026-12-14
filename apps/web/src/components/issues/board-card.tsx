@@ -82,7 +82,7 @@ export const BoardCard = observer(function BoardCard({
     >
       <div className="flex h-5 items-center gap-2">
         <StatusPicker issues={[issue]} label={`Status: ${state?.name ?? "unknown"}`} disabled={!canEdit} className="size-4 justify-center">
-          <StatusIcon category={state?.category} />
+          <StatusIcon category={state?.category} {...store.stateLook(issue.stateId)} />
         </StatusPicker>
         {has("key") && <span className={cn("key-ref text-xs text-ink-2", issue.key === null && "unconfirmed")}>{key}</span>}
         {movable && (

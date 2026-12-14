@@ -118,6 +118,7 @@ const Column = observer(function Column({
   /** While a drag in its own column can change nothing (not manual order): say how to place cards by hand. */
   hint: boolean;
 }) {
+  const { store } = useWorkspace();
   const scroller = useRef<HTMLDivElement>(null);
   const { setNodeRef, isOver } = useDroppable({ id: `${COLUMN_PREFIX}${group.groupId}`, data: { groupId: group.groupId } });
   const ids = group.issueIds;
@@ -171,7 +172,7 @@ const Column = observer(function Column({
       className={cn("flex w-column shrink-0 flex-col rounded-md bg-group", isOver && "outline-1 -outline-offset-1 outline-rule")}
     >
       <header className="flex h-group shrink-0 items-center gap-2.5 pr-1.5 pl-3 pointer-coarse:h-touch">
-        <StatusIcon category={group.category} className="size-[15px]" />
+        <StatusIcon category={group.category} {...store.stateLook(group.stateId ?? "")} className="size-[15px]" />
         <h2 id={headingId} className="flex min-w-0 items-center gap-2 text-sm font-bold">
           <span className="truncate">{group.label}</span>
           <span className="font-normal text-ink-2 tabular-nums">{ids.length}</span>

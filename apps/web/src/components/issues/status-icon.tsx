@@ -1,5 +1,8 @@
 import type { WorkflowStateCategory } from "@filigree/domain";
+import type { StateLook } from "@/lib/state-look";
 import { cn } from "@/lib/utils";
+
+export type { StateLook };
 
 // The legend's state symbols: line symbols in one 1.5px stroke on a 16px grid. Each category has its
 // own shape as well as its colour, so colour is never the only signal (§9).
@@ -11,7 +14,16 @@ const COLOUR: Record<WorkflowStateCategory, string> = {
   canceled: "text-status-canceled",
 };
 
-function Shape({ category }: { category: WorkflowStateCategory }) {
+/** A pie wedge of `fill` of a turn inside the circle, from 12 o'clock, clockwise. */
+function wedge(fill: number): string {
+  const f = Math.min(Math.max(fill, 0.05), 0.95);
+  const r = 3.5;
+  const a = f * 2 * Math.PI;
+  const n = (v: number) => String(Math.round(v * 1000) / 1000);
+  return `M8 8V${n(8 - r)}A${r} ${r} 0 ${f > 0.5 ? 1 : 0} 1 ${n(8 + r * Math.sin(a))} ${n(8 - r * Math.cos(a))}Z`;
+}
+
+function Shape({ category, fill }: { category: WorkflowStateCategory; fill: number }) {
   switch (category) {
     case "backlog":
       return <circle cx="8" cy="8" r="6.25" strokeDasharray="1.8 2.3" />;
@@ -21,7 +33,7 @@ function Shape({ category }: { category: WorkflowStateCategory }) {
       return (
         <>
           <circle cx="8" cy="8" r="6.25" />
-          <path d="M8 4.5A3.5 3.5 0 0 1 8 11.5Z" fill="currentColor" stroke="none" />
+          <path d={wedge(fill)} fill="currentColor" stroke="none" />
         </>
       );
     case "completed":
@@ -42,7 +54,18 @@ function Shape({ category }: { category: WorkflowStateCategory }) {
 }
 
 /** A workflow state's symbol. Decorative: the state's name is always shown or read beside it. */
-export function StatusIcon({ category, className }: { category: WorkflowStateCategory | undefined; className?: string }) {
+export function StatusIcon({
+  category,
+  fill = 0.5,
+  tone = "default",
+  className,
+}: {
+  category: WorkflowStateCategory | undefined;
+  /** A started state's wedge, as a fraction of a turn (see `StateLook`). */
+  fill?: number;
+  tone?: StateLook["tone"];
+  className?: string;
+}) {
   const c = category ?? "backlog";
   return (
     <svg
@@ -53,9 +76,9 @@ export function StatusIcon({ category, className }: { category: WorkflowStateCat
       stroke="currentColor"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={cn("size-4 shrink-0", COLOUR[c], className)}
+      className={cn("size-4 shrink-0", tone === "feedback" && c === "started" ? "text-contour" : COLOUR[c], className)}
     >
-      <Shape category={c} />
+      <Shape category={c} fill={fill} />
     </svg>
   );
 }

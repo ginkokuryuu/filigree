@@ -199,7 +199,7 @@ const CreateIssueForm = observer(function CreateIssueForm({
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button type="button" variant="outline" size="sm" aria-label={`Status: ${state.name}`}>
-                  <StatusIcon category={state.category} />
+                  <StatusIcon category={state.category} {...store.stateLook(state.id)} />
                   {state.name}
                 </Button>
               </DropdownMenuTrigger>
@@ -207,7 +207,7 @@ const CreateIssueForm = observer(function CreateIssueForm({
                 <DropdownMenuRadioGroup value={state.id} onValueChange={setStateId}>
                   {states.map((s) => (
                     <DropdownMenuRadioItem key={s.id} value={s.id}>
-                      <StatusIcon category={s.category} />
+                      <StatusIcon category={s.category} {...store.stateLook(s.id)} />
                       {s.name}
                     </DropdownMenuRadioItem>
                   ))}

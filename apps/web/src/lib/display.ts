@@ -189,6 +189,8 @@ export interface IssueGroup {
   issueIds: string[];
   /** A state group's category (its symbol). */
   category?: WorkflowStateCategory;
+  /** A state group's first state (its look). */
+  stateId?: string | undefined;
   /** A priority group's priority (its symbol). */
   priority?: Priority;
 }
@@ -263,7 +265,7 @@ export function groupIssues(issues: readonly IssueView[], d: IssueDisplay, ctx: 
       const only = ctx.filter === undefined ? [] : filterValues(ctx.filter, "state");
       groups = entries
         .filter((e) => (board ? only.length === 0 || only.includes(e.id) : e.issues.length > 0))
-        .map((e) => ({ groupId: e.id, label: e.name, issueIds: e.issues.map((i) => i.id), category: e.category }));
+        .map((e) => ({ groupId: e.id, label: e.name, issueIds: e.issues.map((i) => i.id), category: e.category, stateId: e.states[0]?.id }));
       return groups;
     }
     case "priority":

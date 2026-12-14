@@ -168,7 +168,7 @@ export const IssueRow = observer(function IssueRow({
         <span className={cn("hidden truncate key-ref text-xs text-ink-2 sm:block", issue.key === null && "unconfirmed")}>{key}</span>
       )}
       <StatusPicker issues={[issue]} label={`Status: ${state?.name ?? "unknown"}`} disabled={!canEdit} className="size-4 justify-center">
-        <StatusIcon category={state?.category} />
+        <StatusIcon category={state?.category} {...store.stateLook(issue.stateId)} />
       </StatusPicker>
       <div className="flex min-w-0 items-center gap-2">
         <IssueLink

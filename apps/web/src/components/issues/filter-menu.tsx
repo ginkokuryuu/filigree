@@ -3,6 +3,7 @@
 // clause are alternatives; clauses combine.
 import type { Label, Member } from "@filigree/domain";
 import { ListFilter } from "lucide-react";
+import { observer } from "mobx-react-lite";
 import type { ReactNode } from "react";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Button } from "@/components/ui/button";
@@ -18,14 +19,15 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { EMPTY_FILTER, filterValues, hasFilterValue, NONE, PRIORITY_LABELS, PRIORITY_ORDER, toggleFilterValue, type FilterField, type IssueFilter } from "@/lib/display";
-import type { StateEntry } from "@/lib/issue-groups";
+import { entryLook, type StateEntry } from "@/lib/issue-groups";
 import { swatchColor } from "@/lib/legend";
+import { useWorkspace } from "@/lib/workspace-runtime";
 import { PriorityIcon } from "./priority-icon";
 import { StatusIcon } from "./status-icon";
 
 const FIELD_NAMES: Record<FilterField, string> = { state: "Status", assignee: "Assignee", priority: "Priority", label: "Label" };
 
-export function FilterMenu({
+export const FilterMenu = observer(function FilterMenu({
   filter,
   onChange,
   states,
@@ -39,6 +41,7 @@ export function FilterMenu({
   members: readonly Member[];
   labels: readonly Label[];
 }) {
+  const { store } = useWorkspace();
   const active = filter.clauses.reduce((n, c) => n + c.values.length, 0);
   const item = (field: FilterField, value: string, content: ReactNode) => (
     <DropdownMenuCheckboxItem
@@ -79,7 +82,7 @@ export function FilterMenu({
               "state",
               s.id,
               <>
-                <StatusIcon category={s.category} />
+                <StatusIcon category={s.category} {...entryLook(store, s)} />
                 <span className="truncate">{s.name}</span>
               </>,
             ),
@@ -140,4 +143,4 @@ export function FilterMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});

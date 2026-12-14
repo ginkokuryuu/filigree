@@ -1,7 +1,8 @@
 // The issue list's grouping by workflow state: the entries behind the strip of states and the groups
 // of the list. Pure functions over store rows, so they are unit-tested without rendering.
 import type { WorkflowState, WorkflowStateCategory } from "@filigree/domain";
-import type { IssueView } from "@/store/workspace-store";
+import type { StateLook } from "@/lib/state-look";
+import type { IssueView, WorkspaceStore } from "@/store/workspace-store";
 
 /** The strip's order: the workflow, start to finish. */
 export const WORKFLOW: WorkflowStateCategory[] = ["backlog", "unstarted", "started", "completed", "canceled"];
@@ -74,4 +75,13 @@ export function newIssueTarget(
     if (state !== undefined) return state;
   }
   return undefined;
+}
+
+/**
+ * The symbol look of an entry: the look of its first state (an entry merges same-named states, which
+ * look alike), or undefined while the store has none.
+ */
+export function entryLook(store: Pick<WorkspaceStore, "stateLook">, entry: StateEntry): StateLook | undefined {
+  const first = entry.states[0];
+  return first === undefined ? undefined : store.stateLook(first.id);
 }

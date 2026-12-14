@@ -62,6 +62,21 @@ describe("legendOf", () => {
     expect(done.issues.map((i) => i.id)).toEqual(["w", "a"]);
   });
 
+  it("two projects with the seven defaults group into seven states in workflow order", () => {
+    const seven = (projectId: string): WorkflowState[] =>
+      ["Backlog", "Todo", "In Progress", "Review", "Feedback", "Done", "Canceled"].map((name, position) => ({
+        id: `${projectId}-${name}`,
+        projectId,
+        name,
+        position,
+        category: ({ Backlog: "backlog", Todo: "unstarted", Done: "completed", Canceled: "canceled" } as Record<string, WorkflowStateCategory>)[name] ?? "started",
+      }));
+    const entries = legendOf([...seven("web"), ...seven("api")], [issue("f", "api", "api-Feedback")]);
+    expect(names(entries)).toEqual(["Backlog", "Todo", "In Progress", "Review", "Feedback", "Done", "Canceled"]);
+    expect(entries.find((e) => e.name === "Feedback")!.issues.map((i) => i.id)).toEqual(["f"]);
+    expect(entries.find((e) => e.name === "Review")!.states.map((s) => s.projectId)).toEqual(["web", "api"]);
+  });
+
   it("keeps same-named states of different categories apart", () => {
     const review: WorkflowState = { id: "api-review", projectId: "api", name: "Done", category: "started", position: 9 };
     const entries = legendOf([...statesOf("api"), review], []);

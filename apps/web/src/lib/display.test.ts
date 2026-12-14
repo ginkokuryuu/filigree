@@ -164,7 +164,7 @@ describe("groupIssues", () => {
     for (const g of [...groups(), ...groups({ groupBy: "label" }), ...groups({ layout: "board" })]) {
       for (const id of g.issueIds) expect(typeof id).toBe("string");
     }
-    expect(groups()[0]).toEqual({ groupId: "started:Active", label: "Active", issueIds: ["4"], category: "started" });
+    expect(groups()[0]).toEqual({ groupId: "started:Active", label: "Active", issueIds: ["4"], category: "started", stateId: "active" });
   });
 
   it("group by assignee puts unassigned last", () => {

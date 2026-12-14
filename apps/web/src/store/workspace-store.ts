@@ -32,6 +32,7 @@ import type {
   TxId,
 } from "@filigree/sync";
 import { action, computed, makeObservable, observable, observableRef, runInAction, type ObservableMap, type ObservableSet } from "mobx";
+import { computeStateLooks, type StateLook } from "@/lib/state-look";
 import type { PendingSnapshot, Persistence, StoreDelta, StoredEntity } from "./persist";
 
 /** An issue as the UI sees it. `number` and `key` are null until the server assigns them (`<KEY>-?`). */
@@ -283,6 +284,7 @@ export class WorkspaceStore {
       serverUnread: observableRef,
       olderNotifications: observableRef,
       unreadCount: computed,
+      stateLooks: computed,
       mergeNotifications: action,
       loadNotificationPage: action,
       loadSnapshotPage: action,
@@ -339,6 +341,14 @@ export class WorkspaceStore {
   }
   get workflowStates(): ReadonlyMap<string, WorkflowState> {
     return this.visible.workflow_state;
+  }
+  /** Every state's symbol look, rebuilt only when the workflow states change. */
+  get stateLooks(): ReadonlyMap<string, StateLook> {
+    return computeStateLooks(this.visible.workflow_state.values());
+  }
+  /** The look of a state (a map lookup); undefined while the state is not in the store. */
+  stateLook(stateId: string): StateLook | undefined {
+    return this.stateLooks.get(stateId);
   }
   get labels(): ReadonlyMap<string, Label> {
     return this.visible.label;

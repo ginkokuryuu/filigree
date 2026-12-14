@@ -65,7 +65,7 @@ function describe(store: WorkspaceStore, line: Activity): { icon: ReactNode; tex
     case "stateId": {
       const state = store.workflowStates.get(String(json(line.toValue)));
       return {
-        icon: <StatusIcon category={state?.category} />,
+        icon: <StatusIcon category={state?.category} {...store.stateLook(state?.id ?? "")} />,
         text: state ? (
           <>
             moved to <Value>{state.name}</Value>

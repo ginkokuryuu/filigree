@@ -33,7 +33,7 @@ import {
   type IssueFilter,
   type IssueGroup,
 } from "@/lib/display";
-import { newIssueTarget, type StateEntry } from "@/lib/issue-groups";
+import { entryLook, newIssueTarget, type StateEntry } from "@/lib/issue-groups";
 import { listView } from "@/lib/list-view";
 import { registerSelection, Selection } from "@/lib/selection";
 import { useWorkspace } from "@/lib/workspace-runtime";
@@ -80,7 +80,7 @@ function SkeletonRows() {
  * not in the filter is disabled. Below 640px an entry is its symbol and count only (the name stays its
  * accessible name, "Done, 6"). 44px tall on coarse pointers.
  */
-function LegendKey({
+const LegendKey = observer(function LegendKey({
   entries,
   filter,
   onClick,
@@ -89,6 +89,7 @@ function LegendKey({
   filter?: IssueFilter;
   onClick?: (entry: StateEntry) => void;
 }) {
+  const { store } = useWorkspace();
   return (
     <ul className="flex h-[26px] min-w-0 overflow-x-auto rounded-md border bg-field [scrollbar-width:none] pointer-coarse:h-11">
       {entries.map((entry) => {
@@ -107,7 +108,7 @@ function LegendKey({
                 on && "bg-selected font-semibold hover:bg-selected",
               )}
             >
-              <StatusIcon category={entry.category} className="size-[15px]" />
+              <StatusIcon category={entry.category} {...entryLook(store, entry)} className="size-[15px]" />
               <span className="hidden sm:inline">{entry.name}</span>
               <span className="font-bold tabular-nums">{count}</span>
             </button>
@@ -116,7 +117,7 @@ function LegendKey({
       })}
     </ul>
   );
-}
+});
 
 /** The strip of states under the page header. */
 function LegendStrip({ entries, filter, onClick }: { entries: StateEntry[]; filter: IssueFilter; onClick: (entry: StateEntry) => void }) {

@@ -45,7 +45,7 @@ export const PropertiesPanel = observer(function PropertiesPanel({ issue, grid =
     <div data-properties-for={issue.id} className={grid ? "grid gap-1 sm:grid-cols-2 sm:gap-x-8" : "flex flex-col gap-1"}>
       <Property label="Status">
         <StatusPicker issues={[issue]} label={`Status: ${state?.name ?? "unknown"}`} disabled={!canEdit} className={PICKER}>
-          <StatusIcon category={state?.category} />
+          <StatusIcon category={state?.category} {...store.stateLook(issue.stateId)} />
           <span className={value("stateId")}>{state?.name ?? "Unknown"}</span>
         </StatusPicker>
       </Property>

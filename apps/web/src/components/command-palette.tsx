@@ -439,7 +439,7 @@ const IssueResult = observer(function IssueResult({ issue, onSelect }: { issue: 
   const key = issueKeyLabel(issue, store.projects.get(issue.projectId)?.key);
   return (
     <Command.Item value={`issue:${issue.id}`} onSelect={onSelect} onMouseDown={keepFocus} className={ITEM}>
-      <StatusIcon category={state?.category} />
+      <StatusIcon category={state?.category} {...store.stateLook(issue.stateId)} />
       <span className={cn("w-key shrink-0 truncate key-ref text-xs text-ink-2 group-data-[selected=true]/item:text-ink", issue.key === null && "unconfirmed")}>
         {key}
       </span>
@@ -475,7 +475,7 @@ const FieldPage = observer(function FieldPage({
               onDone();
             }}
           >
-            <StatusIcon category={s.category} />
+            <StatusIcon category={s.category} {...store.stateLook(s.id)} />
             <span className="min-w-0 truncate">{s.name}</span>
           </Row>
         ))}
