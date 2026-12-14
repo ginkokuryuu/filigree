@@ -11,7 +11,7 @@
 // GET /api/w/:workspaceId/files/:attachmentId: the session, D1 membership, the attachment's visibility,
 // one Class B operation counted in the quota object, then the stored bytes, a single `Range` honoured.
 // Requests: 1 Worker, 2 object (the lookup, `countRead`).
-import { ATTACHMENT_TYPES, attachmentName, type AttachmentType } from "@filigree/domain";
+import { ATTACHMENT_TYPES, attachmentName, storedFileName, type AttachmentType } from "@filigree/domain";
 import type { Transaction } from "@filigree/sync";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { requireSession, type SessionVariables } from "../auth/session";
@@ -156,7 +156,8 @@ attachmentRoutes.post("/:workspaceId/issues/:issueId/attachments", requireFiles,
   const tx: Transaction = {
     id: crypto.randomUUID(),
     projectId: target.projectId,
-    ops: [{ kind: "attachment.add", attachmentId, issueId, name, contentType: file.contentType, size: file.length }],
+    // Stored without bidi or control characters, ending in the sniffed type's extension (`storedFileName`).
+    ops: [{ kind: "attachment.add", attachmentId, issueId, name: storedFileName(name, file.contentType), contentType: file.contentType, size: file.length }],
   };
   const undo = async () => {
     await c.env.FILES!.delete(key).catch((e: unknown) => console.error(txLog("deleting an unrecorded upload failed", tx.id), key, e));

@@ -1,6 +1,7 @@
 // The headers every stored file is served with (attachments and avatars, Task 2.3): the stored type, never
 // sniffed again by the browser; a sandbox that runs nothing even if a file were navigated to; inline only
 // for images; and immutable caching, since a file under one URL never changes. Plus single-range reads.
+import { storedFileName } from "@filigree/domain";
 import { isImage } from "./sniff";
 
 export type ServedFile = { contentType: string; size: number; name: string };
@@ -20,7 +21,8 @@ export function downloadHeaders(file: ServedFile, range: ByteRange | null = null
     "content-length": String(range === null ? file.size : range.length),
     "x-content-type-options": "nosniff",
     "content-security-policy": "sandbox; default-src 'none'",
-    "content-disposition": `${isImage(file.contentType) ? "inline" : "attachment"}; filename*=UTF-8''${encodeFilename(file.name)}`,
+    // Cleaned again on the way out, for rows stored before names were (`storedFileName`).
+    "content-disposition": `${isImage(file.contentType) ? "inline" : "attachment"}; filename*=UTF-8''${encodeFilename(storedFileName(file.name, file.contentType))}`,
     "cache-control": "private, max-age=31536000, immutable",
     "accept-ranges": "bytes",
   });

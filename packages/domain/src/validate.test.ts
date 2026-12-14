@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attachmentName, commentBody, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
+import { attachmentName, commentBody, storedFileName, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_TYPES, AVATAR_TYPES, DEFAULT_WORKFLOW_STATES, LABEL_COLORS } from "./entities";
 
 describe("issueTitle", () => {
@@ -93,5 +93,32 @@ describe("attachments", () => {
     expect(ATTACHMENT_MAX_BYTES).toBe(10 * 1024 * 1024);
     expect(ATTACHMENT_TYPES).toEqual(["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "video/webm", "application/pdf"]);
     expect(AVATAR_TYPES).toEqual(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+  });
+});
+
+describe("storedFileName", () => {
+  it("keeps an extension of the sniffed type, any case, and appends the right one otherwise", () => {
+    expect(storedFileName("Shot.PNG", "image/png")).toBe("Shot.PNG");
+    expect(storedFileName("photo.jpeg", "image/jpeg")).toBe("photo.jpeg");
+    expect(storedFileName("photo.jpg", "image/jpeg")).toBe("photo.jpg");
+    expect(storedFileName("invoice.bat", "application/pdf")).toBe("invoice.bat.pdf");
+    expect(storedFileName("report", "application/pdf")).toBe("report.pdf");
+    expect(storedFileName("clip.mov", "video/mp4")).toBe("clip.mov.mp4");
+    expect(storedFileName(".pdf", "application/pdf")).toBe(".pdf.pdf");
+  });
+
+  it("strips bidi and control characters, and trailing dots and spaces", () => {
+    // U+202E shows the rest right to left: `invoice‮fdp.bat` reads as `invoicetab.pdf`.
+    expect(storedFileName("invoice‮fdp.bat", "application/pdf")).toBe("invoicefdp.bat.pdf");
+    expect(storedFileName("a‎‏؜⁦b⁩.png", "image/png")).toBe("ab.png");
+    expect(storedFileName("tab\there\u0085.png", "image/png")).toBe("tabhere.png");
+    expect(storedFileName("evil.pdf. . ", "application/pdf")).toBe("evil.pdf");
+    expect(storedFileName("‮", "image/png")).toBe("file.png");
+  });
+
+  it("stays within 255 code points", () => {
+    const long = storedFileName(`${"é".repeat(255)}`, "application/pdf");
+    expect([...long]).toHaveLength(255);
+    expect(long.endsWith(".pdf")).toBe(true);
   });
 });

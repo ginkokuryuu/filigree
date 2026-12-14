@@ -166,6 +166,17 @@ describe("upload and download", () => {
     expect(b.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
+  it("a name is stored and served without bidi characters, ending in its sniffed type's extension", async () => {
+    const ws = await setup();
+    // A real PDF named to run as a script, and one whose right-to-left override shows `invoicetab.pdf`.
+    const bat = await uploaded(ws, ws.ownerCookie, sampleFile(SIGNATURES.pdf, 300), { name: "invoice.bat" });
+    const rlo = await uploaded(ws, ws.ownerCookie, sampleFile(SIGNATURES.pdf, 300), { name: "invoice‮fdp.bat" });
+    const jpeg = await uploaded(ws, ws.ownerCookie, png(), { name: "Shot.PNG" });
+    expect([bat.name, rlo.name, jpeg.name]).toEqual(["invoice.bat.pdf", "invoicefdp.bat.pdf", "Shot.PNG"]);
+    expect((await download(ws, ws.ownerCookie, bat.id)).headers.get("content-disposition")).toBe("attachment; filename*=UTF-8''invoice.bat.pdf");
+    expect((await download(ws, ws.ownerCookie, rlo.id)).headers.get("content-disposition")).toBe("attachment; filename*=UTF-8''invoicefdp.bat.pdf");
+  });
+
   it("a Range request gets 206", async () => {
     const ws = await setup();
     const bytes = sampleFile(SIGNATURES.mp4, 5000);
