@@ -38,6 +38,22 @@ const MISSED_VSYNC = 1.5;
 const ISSUE_PASS_SHARE = 0.95;
 /** Lists and palette → issue: p95 in milliseconds. */
 const LIST_P95_MS = 33;
+/**
+ * The refresh period the "no refresh missed" rule is judged against must be a real display's: about 16.7 ms at
+ * 60 Hz (headless Chromium measured 17.6 ms locally). A runner throttled to 30 Hz would measure 33 ms and let
+ * every issue navigation under 50 ms pass, so a period outside this range fails the gate instead (final review
+ * 2026-12-14).
+ */
+const PERIOD_MIN_MS = 12;
+const PERIOD_MAX_MS = 21;
+
+/** Fails loudly when the measured refresh period is not a plausible display's. */
+function expectPlausiblePeriod(periodMs: number): void {
+  expect(
+    periodMs >= PERIOD_MIN_MS && periodMs <= PERIOD_MAX_MS,
+    `measured refresh period ${periodMs} ms is outside ${PERIOD_MIN_MS}–${PERIOD_MAX_MS} ms: the frame rule would be judged against a throttled or broken frame clock`,
+  ).toBe(true);
+}
 
 /** The 95th percentile by nearest rank: of 60 values, the 57th smallest. */
 function p95(values: readonly number[]): number {
@@ -396,7 +412,13 @@ test.describe("click to new page", () => {
     expect(others.map((r) => `${r.type} ${r.url}`)).toEqual([]);
   });
 
+  test("the measured refresh period is a real display's", () => {
+    expectPlausiblePeriod(timings!.refresh.periodMs);
+  });
+
   test("an issue page or the Inbox is painted in the first frame after the click, with no refresh missed (95%)", async () => {
+    // The rule below is only as good as the period it is judged against.
+    expectPlausiblePeriod(timings!.refresh.periodMs);
     const { frames, framesHistogram, missedHistogram, worstIntervalMs } = timings!.issue;
     expect(frames).toHaveLength(PER_KIND);
     await test.info().attach("nav-timings.json", { body: JSON.stringify(timings, null, 2), contentType: "application/json" });
