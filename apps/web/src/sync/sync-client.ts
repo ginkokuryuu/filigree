@@ -1038,6 +1038,9 @@ export class SyncClient {
       case "issue.update":
       case "issue.addLabel":
       case "issue.removeLabel":
+      case "issue.delete":
+      case "issue.restore":
+      case "issue.archive":
       case "comment.create":
         return this.issueProject(op.issueId);
       case "comment.update": {
@@ -1059,6 +1062,8 @@ export class SyncClient {
       case "project.create":
       case "project.update":
       case "project.setMembers":
+      case "project.archive":
+      case "label.archive":
       case "notification.markRead":
         return null;
     }

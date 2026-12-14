@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
 import { ATTACHMENT_MAX_BYTES } from "@filigree/domain";
 import {
@@ -15,6 +15,7 @@ import {
   TX_MAX_OPS,
   countsTowardTxMax,
   describeZodError,
+  decodeClientMessage,
   isOutdatedHello,
   notificationPage,
   op,
@@ -116,11 +117,11 @@ describe("client messages", () => {
     for (const v of [undefined, PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, String(PROTOCOL_VERSION)]) {
       const raw = JSON.stringify({ ...hello, v });
       expect(() => parseClientMessage(raw)).toThrow(ZodError);
-      expect(isOutdatedHello(raw)).toBe(true);
+      expect(isOutdatedHello(decodeClientMessage(raw))).toBe(true);
     }
-    expect(isOutdatedHello(JSON.stringify({ ...hello, v: PROTOCOL_VERSION }))).toBe(false);
-    expect(isOutdatedHello(JSON.stringify({ t: "pull", after: 1 }))).toBe(false);
-    expect(isOutdatedHello("not json")).toBe(false);
+    expect(isOutdatedHello(decodeClientMessage(JSON.stringify({ ...hello, v: PROTOCOL_VERSION })))).toBe(false);
+    expect(isOutdatedHello(decodeClientMessage(JSON.stringify({ t: "pull", after: 1 })))).toBe(false);
+    expect(isOutdatedHello(decodeClientMessage("not json"))).toBe(false);
   });
   it("rejects an unknown t", () => {
     expect(() => parseClientMessage(JSON.stringify({ t: "nope" }))).toThrow(ZodError);
@@ -212,14 +213,19 @@ describe("objects and budgets", () => {
       "comment.create",
       "comment.update",
       "issue.addLabel",
+      "issue.archive",
       "issue.create",
+      "issue.delete",
       "issue.removeLabel",
+      "issue.restore",
       "issue.update",
+      "label.archive",
       "label.create",
       "label.update",
       "member.remove",
       "member.setRole",
       "notification.markRead",
+      "project.archive",
       "project.create",
       "project.setMembers",
       "project.update",
@@ -227,17 +233,19 @@ describe("objects and budgets", () => {
     expect(Object.keys(OP_SCOPE).sort()).toEqual(kinds);
     expect(Object.keys(ROWS_WRITTEN_BUDGET).sort()).toEqual(kinds);
     expect(Object.entries(OP_SCOPE).filter(([, s]) => s === "workspace").map(([k]) => k).sort()).toEqual([
+      "label.archive",
       "label.create",
       "label.update",
       "member.remove",
       "member.setRole",
       "notification.markRead",
+      "project.archive",
       "project.create",
       "project.setMembers",
       "project.update",
     ]);
   });
-  it("budgets are decision 0003's Task 2.1 column, plus the measured ops of Tasks 2.2, 2.3 and 2.4", () => {
+  it("budgets are decision 0003's Task 2.1 column, plus the measured ops of Tasks 2.2, 2.3, 2.4 and 3.8", () => {
     expect(ROWS_WRITTEN_BUDGET).toEqual({
       "attachment.add": 4,
       "attachment.remove": 3,
@@ -255,6 +263,11 @@ describe("objects and budgets", () => {
       "project.update": 4,
       "project.setMembers": 1,
       "notification.markRead": 2,
+      "issue.delete": 6,
+      "issue.restore": 5,
+      "issue.archive": 5,
+      "project.archive": 3,
+      "label.archive": 3,
     });
     expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(11);
     expect(ISSUE_UPDATE_SORT_ORDER_BUDGET).toBe(3);
@@ -335,15 +348,31 @@ describe("Task 2.1 ops", () => {
 describe("version skew", () => {
   it("rejectableTxId finds the id of a JSON tx frame only", () => {
     const newer = JSON.stringify({ t: "tx", tx: { id: "tx-9", projectId: "p1", ops: [{ kind: "issue.teleport" }] } });
-    expect(rejectableTxId(newer)).toBe("tx-9");
-    expect(rejectableTxId("not json")).toBeNull();
-    expect(rejectableTxId(JSON.stringify({ t: "tx", tx: { projectId: "p1" } }))).toBeNull();
-    expect(rejectableTxId(JSON.stringify({ t: "tx", tx: { id: 7 } }))).toBeNull();
-    expect(rejectableTxId(JSON.stringify({ t: "tx", tx: { id: "" } }))).toBeNull();
-    expect(rejectableTxId(JSON.stringify({ t: "tx", tx: { id: "a".repeat(201) } }))).toBeNull();
-    expect(rejectableTxId(JSON.stringify({ t: "pull", tx: { id: "tx-9" } }))).toBeNull();
+    expect(rejectableTxId(decodeClientMessage(newer))).toBe("tx-9");
+    expect(rejectableTxId(decodeClientMessage("not json"))).toBeNull();
+    expect(rejectableTxId(decodeClientMessage(JSON.stringify({ t: "tx", tx: { projectId: "p1" } })))).toBeNull();
+    expect(rejectableTxId(decodeClientMessage(JSON.stringify({ t: "tx", tx: { id: 7 } })))).toBeNull();
+    expect(rejectableTxId(decodeClientMessage(JSON.stringify({ t: "tx", tx: { id: "" } })))).toBeNull();
+    expect(rejectableTxId(decodeClientMessage(JSON.stringify({ t: "tx", tx: { id: "a".repeat(201) } })))).toBeNull();
+    expect(rejectableTxId(decodeClientMessage(JSON.stringify({ t: "pull", tx: { id: "tx-9" } })))).toBeNull();
     const oversized = JSON.stringify({ t: "tx", tx: { id: "tx-9", pad: "a".repeat(TX_MAX_BYTES) } });
-    expect(rejectableTxId(oversized)).toBeNull();
+    expect(rejectableTxId(decodeClientMessage(oversized))).toBeNull();
+  });
+
+  it("an invalid frame near the cap is JSON-parsed once, with its value returned beside the failure", () => {
+    // About 790 KB: under TX_MAX_BYTES, so it is parsed, and it fails the schema (an op kind from a newer version).
+    const raw = JSON.stringify({ t: "tx", tx: { id: "tx-9", projectId: "p1", ops: [{ kind: "issue.teleport", pad: "a".repeat(790_000) }] } });
+    expect(raw.length).toBeLessThan(TX_MAX_BYTES);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const frame = decodeClientMessage(raw);
+      expect(frame.ok).toBe(false);
+      expect(isOutdatedHello(frame)).toBe(false);
+      expect(rejectableTxId(frame)).toBe("tx-9");
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("describeZodError names the path of the failure", () => {
@@ -388,7 +417,7 @@ describe("Task 2.2 ops", () => {
     const raw = JSON.stringify({ t: "tx", tx: remove });
     expect(() => parseClientMessage(raw)).toThrow(ZodError);
     // Answerable: the object rejects it `invalid` rather than closing the socket.
-    expect(rejectableTxId(raw)).toBe(remove.id);
+    expect(rejectableTxId(decodeClientMessage(raw))).toBe(remove.id);
     const mixed = tx({ projectId: null, ops: [workspaceOps[0]!, { kind: "member.remove", userId: "u2" }] });
     expect(() => parseClientMessage(JSON.stringify({ t: "tx", tx: mixed }))).toThrow(ZodError);
   });
@@ -511,7 +540,7 @@ describe("Task 2.3 ops", () => {
     const raw = JSON.stringify({ t: "tx", tx: t });
     expect(() => parseClientMessage(raw)).toThrow(ZodError);
     // Answerable: the object rejects it `invalid` rather than closing the socket.
-    expect(rejectableTxId(raw)).toBe(t.id);
+    expect(rejectableTxId(decodeClientMessage(raw))).toBe(t.id);
   });
 
   it("attachment.remove goes on the socket", () => {
@@ -568,7 +597,7 @@ describe("Task 2.5: sortOrder", () => {
   });
 
   it("the protocol version moved on for Issue.sortOrder", () => {
-    expect(PROTOCOL_VERSION).toBe(6);
+    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(6);
   });
 });
 
@@ -579,5 +608,53 @@ describe("TX_MAX_OPS", () => {
     expect(countsTowardTxMax({ kind: "issue.update", issueId: "i1", patch: { sortOrder: 1.5, stateId: "s1" } })).toBe(true);
     expect(countsTowardTxMax({ kind: "issue.update", issueId: "i1", patch: { title: "t" } })).toBe(true);
     expect(countsTowardTxMax({ kind: "issue.addLabel", issueId: "i1", labelId: "l1" })).toBe(true);
+  });
+});
+
+describe("Task 3.8: soft delete and archive", () => {
+  const projectOps: Op[] = [
+    { kind: "issue.delete", issueId: "i1" },
+    { kind: "issue.restore", issueId: "i1" },
+    { kind: "issue.archive", issueId: "i1", archived: true },
+    { kind: "issue.archive", issueId: "i1", archived: false },
+  ];
+  const workspaceOps: Op[] = [
+    { kind: "project.archive", projectId: "p1", archived: true },
+    { kind: "label.archive", labelId: "l1", archived: false },
+  ];
+
+  it("round-trips the new ops on the socket, each in its scope", () => {
+    for (const o of projectOps) {
+      const m = { t: "tx", tx: tx({ ops: [o] }) };
+      expect(roundTrip(parseClientMessage, m)).toEqual(m);
+      expect(OP_SCOPE[o.kind]).toBe("project");
+    }
+    for (const o of workspaceOps) {
+      const m = { t: "tx", tx: tx({ projectId: null, ops: [o] }) };
+      expect(roundTrip(parseClientMessage, m)).toEqual(m);
+      expect(OP_SCOPE[o.kind]).toBe("workspace");
+    }
+  });
+
+  it("rejects bad values, and an issue.update never sets the deletion or archive fields", () => {
+    const bad: unknown[] = [
+      { kind: "issue.delete", issueId: "" },
+      { kind: "issue.archive", issueId: "i1" },
+      { kind: "issue.archive", issueId: "i1", archived: "yes" },
+      { kind: "project.archive", projectId: "p1" },
+      { kind: "label.archive", labelId: "l1", archived: 1 },
+      { kind: "issue.update", issueId: "i1", patch: { deletedAt: 1 } },
+      { kind: "issue.update", issueId: "i1", patch: { archivedAt: 1 } },
+    ];
+    for (const o of bad) expect(op.safeParse(o).success, JSON.stringify(o)).toBe(false);
+  });
+
+  it("every new kind has a rows-written budget, issue.delete 6", () => {
+    for (const o of [...projectOps, ...workspaceOps]) expect(ROWS_WRITTEN_BUDGET[o.kind], o.kind).toBeGreaterThan(0);
+    expect(ROWS_WRITTEN_BUDGET["issue.delete"]).toBe(6);
+  });
+
+  it("the protocol version moved on for the new op kinds and issue fields", () => {
+    expect(PROTOCOL_VERSION).toBe(7);
   });
 });

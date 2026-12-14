@@ -84,6 +84,15 @@ export interface Issue {
    * dropped between two unplaced issues stores an explicit key in that band, between their implicit ones.
    */
   sortOrder: number | null;
+  /**
+   * When the issue went to the Trash (Task 3.8); null while it is live. Deletes are soft: the row, its key and
+   * its children stay until the purge (Task 4.2, after 30 days), and `issue.restore` sets it back to null.
+   */
+  deletedAt: number | null;
+  /** Who moved it to the Trash; null while it is live. */
+  deletedBy: string | null;
+  /** When it was archived; null while it is not. An archived issue leaves list and board views and client search. */
+  archivedAt: number | null;
 }
 
 /** `sortOrder` is a placement, not an edit: it writes no activity and leaves `updatedAt` alone. */
@@ -152,7 +161,7 @@ export interface Comment {
 }
 
 /** The issue fields `activity` records, by domain field name. `labels` is the issue's label set. */
-export const ACTIVITY_FIELDS = ["stateId", "assigneeId", "priority", "title", "description", "labels"] as const;
+export const ACTIVITY_FIELDS = ["stateId", "assigneeId", "priority", "title", "description", "labels", "deletedAt", "archivedAt"] as const;
 export type ActivityField = (typeof ACTIVITY_FIELDS)[number];
 
 /**
@@ -161,7 +170,9 @@ export type ActivityField = (typeof ACTIVITY_FIELDS)[number];
  * - `actor`: the `Actor` JSON `{ userId, via }`;
  * - `fromValue`, `toValue`: the field's old and new value (`null` for an unassigned assignee). For
  *   `labels`, arrays of label IDs, never names (rule 7): `fromValue` the labels removed, `toValue`
- *   the labels added, `[]` when none. For `description`, both are SQL null: the text is not copied.
+ *   the labels added, `[]` when none. For `description`, both are SQL null: the text is not copied. For
+ *   `deletedAt` and `archivedAt` (Task 3.8), the old and new time or `null`: a time in `toValue` is a delete
+ *   (an archive), `null` a restore (an unarchive).
  */
 export interface Activity {
   id: string;

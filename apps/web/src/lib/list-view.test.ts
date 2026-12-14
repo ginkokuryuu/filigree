@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openPersistence, type Persistence } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
 import { DEFAULT_DISPLAY, EMPTY_FILTER } from "./display";
-import { findIssue, listView, prepareListViews, type ListInputs } from "./list-view";
+import { searchIssues } from "@/components/command-palette";
+import { inboxItems } from "@/routes/inbox";
+import { findIssue, listView, prepareListViews, searchableIssues, type ListInputs } from "./list-view";
 
 const ME = "u1";
 const todo: WorkflowState = { id: "s1", projectId: "p1", name: "Todo", category: "unstarted", position: 0 };
@@ -23,6 +25,9 @@ const issue = (id: string, number: number, over: Partial<Issue> = {}): Issue => 
   updatedAt: number,
   priority: 0,
   sortOrder: null,
+  deletedAt: null,
+  deletedBy: null,
+  archivedAt: null,
   ...over,
 });
 
@@ -183,5 +188,68 @@ describe("prepareListViews", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Task 3.8: deleted and archived issues", () => {
+  const board = { ...DEFAULT_DISPLAY, layout: "board" as const };
+  const ids = (issues: readonly { id: string }[]) => issues.map((i) => i.id).sort();
+  const deleteTx = (issueId: string) => ({ id: crypto.randomUUID(), projectId: "p1", ops: [{ kind: "issue.delete" as const, issueId }] });
+
+  it("deleted issue leaves views and search", async () => {
+    const store = await storeWith([
+      issue("a", 1, { title: "Login bug", assigneeId: ME }),
+      issue("b", 2, { title: "Login page", assigneeId: ME, deletedAt: 5, deletedBy: ME }),
+    ]);
+    for (const display of [DEFAULT_DISPLAY, board]) {
+      for (const page of [inputs({ display }), inputs({ display, projectId: undefined }), inputs({ display, mine: true })]) {
+        const view = listView(store, page);
+        // The list and the board, the legend's counts, the groups.
+        expect(ids(view.shown)).toEqual(["a"]);
+        expect(view.entries.map((e) => [e.name, e.issues.length])).toEqual([["Todo", 1]]);
+        expect(view.groups.flatMap((g) => g.issueIds)).toEqual(["a"]);
+      }
+    }
+    // The filter box.
+    expect(ids(listView(store, inputs({ filter: { text: "login", clauses: [] } })).shown)).toEqual(["a"]);
+    // The palette's Issues group, by title and by key.
+    expect(ids(searchIssues(searchableIssues(store), "login"))).toEqual(["a"]);
+    expect(searchIssues(searchableIssues(store), "WEB-2")).toEqual([]);
+
+    // Deleted later (here, optimistically): it leaves every view at once, and the page then has no issue.
+    store.applyLocal(deleteTx("a"));
+    expect(listView(store, inputs()).shown).toEqual([]);
+    expect(listView(store, inputs()).hasIssues).toBe(false);
+    expect(searchIssues(searchableIssues(store), "login")).toEqual([]);
+    // It still opens by its key (read-only, "In Trash").
+    expect(findIssue(store, "WEB-2")?.id).toBe("b");
+
+    // No notification targets it: the Inbox hides the deleted issues' rows (and shows them again on a restore).
+    const notification = (id: string, issueId: string) => ({ id, createdAt: 1, projectId: "p1", issueId, kind: "assigned" as const, actor: { userId: "u2", via: null }, readAt: null });
+    store.mergeNotifications({ items: [notification("n-b", "b")], unread: 1 });
+    expect(inboxItems(store)).toEqual([]);
+    store.applyLocal({ id: crypto.randomUUID(), projectId: "p1", ops: [{ kind: "issue.restore", issueId: "b" }] });
+    expect(inboxItems(store).map((n) => n.id)).toEqual(["n-b"]);
+  });
+
+  it("archived issue leaves the list and comes back on unarchive", async () => {
+    const store = await storeWith([issue("a", 1, { title: "Login bug" }), issue("b", 2)]);
+    const archive = (archived: boolean) => store.applyLocal({ id: crypto.randomUUID(), projectId: "p1", ops: [{ kind: "issue.archive", issueId: "a", archived }] });
+    archive(true);
+    for (const display of [DEFAULT_DISPLAY, board]) expect(ids(listView(store, inputs({ display })).shown)).toEqual(["b"]);
+    expect(searchIssues(searchableIssues(store), "login")).toEqual([]);
+    expect(findIssue(store, "WEB-1")?.id).toBe("a");
+    archive(false);
+    expect(ids(listView(store, inputs()).shown)).toEqual(["a", "b"]);
+    expect(ids(searchIssues(searchableIssues(store), "login"))).toEqual(["a"]);
+  });
+
+  it("an archived project's issues leave All issues, My issues and the palette, and stay on its own page", async () => {
+    const store = await storeWith([issue("a", 1, { assigneeId: ME })]);
+    store.applyLocal({ id: crypto.randomUUID(), projectId: null, ops: [{ kind: "project.archive", projectId: "p1", archived: true }] });
+    expect(listView(store, inputs({ projectId: undefined })).shown).toEqual([]);
+    expect(listView(store, inputs({ mine: true, projectId: undefined })).shown).toEqual([]);
+    expect(searchIssues(searchableIssues(store), "WEB-1")).toEqual([]);
+    expect(ids(listView(store, inputs()).shown)).toEqual(["a"]);
   });
 });

@@ -2,10 +2,10 @@
 // key, name) with "+" for admins and owners, and the footer with the user and the sync status. Inbox
 // shows the unread count (Task 2.4); My issues opens the list of the issues assigned to the user (Task
 // 2.5). Search opens the command palette and the footer's keyboard button the shortcut list (Task 2.7);
-// Views arrive with saved searches (Task 3.7).
+// Views arrive with saved searches (Task 3.7). Trash (Task 3.8) is a quiet row at the foot of the nav.
 import { Link, useNavigate } from "@tanstack/react-router";
 import { can } from "@filigree/domain";
-import { Check, ChevronsUpDown, CircleUserRound, Inbox, Keyboard, LayoutList, LogOut, Plus, Search, Settings, SquarePen } from "lucide-react";
+import { Check, ChevronsUpDown, CircleUserRound, Inbox, Keyboard, LayoutList, LogOut, Plus, Search, Settings, SquarePen, Trash2 } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useId, type ReactNode } from "react";
 import { useCommandPalette } from "@/components/command-palette";
@@ -220,6 +220,20 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
             </Link>
           ))}
         </section>
+
+        {/* Low emphasis, at the foot: a utility page, not a place people work in. */}
+        <div className="mt-auto flex flex-col">
+          <Link
+            to="/w/$slug/trash"
+            params={{ slug: workspace.slug }}
+            className={cn(row, "text-ink-2 hover:text-ink")}
+            activeProps={{ className: cn(ACTIVE, "text-ink"), "aria-current": "page" }}
+            onClick={onNavigate}
+          >
+            <Trash2 aria-hidden className="size-4" />
+            Trash
+          </Link>
+        </div>
       </nav>
 
       <div className="flex min-h-[52px] shrink-0 items-center gap-2.5 border-t border-sidebar-border mx-2 px-1 py-2">

@@ -12,12 +12,12 @@ import {
   KEEPALIVE_PONG,
   describeZodError,
   isOutdatedHello,
-  parseClientMessage,
+  decodeClientMessage,
   rejectableTxId,
   workspaceObjectName,
   type Actor,
   type Change,
-  type ClientMessage,
+  type ClientFrame,
   type ServerMessage,
   type Transaction,
 } from "@filigree/sync";
@@ -135,13 +135,11 @@ export class Hub {
   message(ws: WebSocket, raw: string | ArrayBuffer, start: Start): void {
     // A socket the server already closed (4401, 4403, 4426, 1007) gets nothing more done for it.
     if (ws.readyState !== WebSocket.OPEN) return;
-    let msg: ClientMessage;
-    try {
-      if (typeof raw !== "string") throw new Error("binary frame");
-      msg = parseClientMessage(raw);
-    } catch (e) {
+    // Decoded once: a frame that fails is asked about (outdated hello? a tx to answer?) from its parsed value.
+    const frame: ClientFrame = typeof raw === "string" ? decodeClientMessage(raw) : { ok: false, error: new Error("binary frame"), json: undefined };
+    if (!frame.ok) {
       // A client on another protocol version is told to reload, not that its frame is broken.
-      if (typeof raw === "string" && isOutdatedHello(raw)) {
+      if (isOutdatedHello(frame)) {
         markRoute(this.traceEnv, "ws hello", start);
         close(ws, CLOSE_UPDATE_REQUIRED, "update required");
         return;
@@ -149,14 +147,15 @@ export class Hub {
       markRoute(this.traceEnv, "ws invalid", start);
       // A transaction this version cannot accept (version skew: an op kind or field it does not know)
       // is answered, so the client rolls it back and keeps syncing. Only a frame with no id to answer closes.
-      const txId = typeof raw === "string" ? rejectableTxId(raw) : null;
+      const txId = rejectableTxId(frame);
       if (txId !== null) {
-        send(ws, { t: "reject", txId, code: "invalid", message: describeZodError(e) });
+        send(ws, { t: "reject", txId, code: "invalid", message: describeZodError(frame.error) });
         return;
       }
       close(ws, CLOSE_INVALID_FRAME, "invalid frame");
       return;
     }
+    const msg = frame.msg;
     // This invocation's route mark (route-mark.ts).
     markRoute(this.traceEnv, `ws ${msg.t}`, start, msg.t === "tx" ? msg.tx.id : undefined);
     const att = attachmentOf(ws);

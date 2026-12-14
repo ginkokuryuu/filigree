@@ -21,7 +21,7 @@ import {
 import { TX_MAX_OPS, type Op } from "@filigree/sync";
 import { Check, Plus } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import { toast } from "sonner";
 import { MemberAvatar } from "@/components/member-avatar";
 import {
@@ -96,10 +96,17 @@ export function canEditIssues(store: WorkspaceStore, userId: string): boolean {
   return role !== undefined && can(role, "issue.write");
 }
 
-/** Whether the signed-in user may change issues. */
+/**
+ * Set on a deleted issue's page (Task 3.8): it shows read-only, whatever the user's role, since the server takes no op
+ * on a deleted issue but `issue.restore`. Every control that reads `useCanEdit` under it stays shut.
+ */
+export const ReadOnlyIssue = createContext(false);
+
+/** Whether the signed-in user may change issues (here: false on a deleted issue's page). */
 export function useCanEdit(): boolean {
   const { store, user } = useWorkspace();
-  return canEditIssues(store, user.id);
+  const readOnly = useContext(ReadOnlyIssue);
+  return !readOnly && canEditIssues(store, user.id);
 }
 
 // --- opening a picker from the keymap (S, P, A, L) ---

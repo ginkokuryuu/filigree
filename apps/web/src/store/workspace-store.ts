@@ -107,7 +107,7 @@ const entitySets = (): EntitySets =>
   Object.fromEntries([...ENTITIES, "notification"].map((e) => [e, new Set<string>()])) as EntitySets;
 
 /** The issue fields `activity` records from an issue `update` change; `labels` comes from label links. */
-const FIELD_LINES: readonly ActivityField[] = ["stateId", "assigneeId", "priority", "title", "description"];
+const FIELD_LINES: readonly ActivityField[] = ["stateId", "assigneeId", "priority", "title", "description", "deletedAt", "archivedAt"];
 /** The id of a line the store derived from a change (`<syncId>:<field>`), never a server row's UUID. */
 const DERIVED_LINE_ID = /^\d+:/;
 
@@ -148,6 +148,9 @@ function targetsOf(op: Op): [StoreEntity, string][] {
   switch (op.kind) {
     case "issue.create":
     case "issue.update":
+    case "issue.delete":
+    case "issue.restore":
+    case "issue.archive":
       return [["issue", op.issueId]];
     case "issue.addLabel":
     case "issue.removeLabel":
@@ -157,12 +160,14 @@ function targetsOf(op: Op): [StoreEntity, string][] {
       return [["comment", op.commentId]];
     case "label.create":
     case "label.update":
+    case "label.archive":
       return [["label", op.labelId]];
     case "member.setRole":
     case "member.remove":
       return [["member", op.userId]];
     case "project.create":
     case "project.update":
+    case "project.archive":
       return [["project", op.projectId]];
     case "project.setMembers":
       return op.userIds.map((userId) => ["project_member", projectMemberId(op.projectId, userId)]);
@@ -258,6 +263,8 @@ export class WorkspaceStore {
     activity: new Map(),
     attachment: new Map(),
   };
+  /** The ids of the issues in the Trash (`deletedAt` set, pending deletes and restores applied): what `trash` lists. */
+  private readonly trashIndex: ObservableSet<string> = observable.set(undefined, { deep: false });
   /** Bumped once per rebuild for each issue whose `byIssue` sets changed. */
   private readonly issueRevision: ObservableMap<string, number> = observable.map(undefined, { deep: false });
   /** The issues whose `byIssue` sets changed in the current rebuild. */
@@ -285,6 +292,7 @@ export class WorkspaceStore {
       olderNotifications: observableRef,
       unreadCount: computed,
       stateLooks: computed,
+      trash: computed,
       mergeNotifications: action,
       loadNotificationPage: action,
       loadSnapshotPage: action,
@@ -352,6 +360,19 @@ export class WorkspaceStore {
   }
   get labels(): ReadonlyMap<string, Label> {
     return this.visible.label;
+  }
+  /**
+   * The Trash (Task 3.8): the deleted issues the store holds, newest `deletedAt` first. Every client keeps a
+   * deleted issue (the snapshot includes it) and shows it only here and on its own page, read-only, until it is
+   * restored or purged (Task 4.2). Observes the Trash's issues only, never the whole store.
+   */
+  get trash(): IssueView[] {
+    const rows: IssueView[] = [];
+    for (const id of this.trashIndex) {
+      const issue = this.visible.issue.get(id);
+      if (issue !== undefined) rows.push(issue);
+    }
+    return rows.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
   /** Keyed `${issueId}\u0000${labelId}`. Per issue, see `labelIds`. */
   get issueLabels(): ReadonlyMap<string, IssueLabel> {
@@ -1024,9 +1045,12 @@ export class WorkspaceStore {
     const { row, pending } = this.replay("issue", id);
     if (row === undefined) {
       this.visible.issue.delete(id);
+      this.trashIndex.delete(id);
       return;
     }
     const issue = row as unknown as Omit<Issue, "number"> & { number: number | null };
+    if (issue.deletedAt != null) this.trashIndex.add(id);
+    else this.trashIndex.delete(id);
     const project = this.visible.project.get(issue.projectId);
     const key = issue.number !== null && project !== undefined ? formatIssueKey(project.key, issue.number) : null;
     this.visible.issue.set(id, { ...issue, key, pending });
@@ -1067,12 +1091,15 @@ export class WorkspaceStore {
           updatedAt: p.at,
           priority: op.priority ?? 0,
           sortOrder: null,
+          deletedAt: null,
+          deletedBy: null,
+          archivedAt: null,
         };
         return issue;
       }
       case "issue.update": {
-        // The server rejects an update to an issue that is not in the transaction's project.
-        if (row === undefined || row.projectId !== p.tx.projectId) return row;
+        // The server rejects an update to an issue that is not in the transaction's project, or in the Trash.
+        if (row === undefined || row.projectId !== p.tx.projectId || row.deletedAt != null) return row;
         const patch: Row = {};
         for (const [field, value] of Object.entries(op.patch)) if (value !== undefined) patch[field] = value;
         // `sortOrder` alone is a placement, not an edit: the server leaves `updatedAt` as it was (Task 2.5).
@@ -1152,6 +1179,22 @@ export class WorkspaceStore {
         // The server rejects a removal outside the transaction's project; removing a removed one is a no-op.
         if (row === undefined || row.projectId !== p.tx.projectId || row.removedAt != null) return row;
         return { ...row, removedAt: p.at };
+      case "issue.delete":
+        // Soft: the row stays, in the Trash. A deleted issue again: the server rejects it.
+        if (row === undefined || row.projectId !== p.tx.projectId || row.deletedAt != null) return row;
+        return { ...row, deletedAt: p.at, deletedBy: this.userId, updatedAt: p.at };
+      case "issue.restore":
+        // A live issue: a no-op, as on the server.
+        if (row === undefined || row.projectId !== p.tx.projectId || row.deletedAt == null) return row;
+        return { ...row, deletedAt: null, deletedBy: null, updatedAt: p.at };
+      case "issue.archive":
+        // Already so: a no-op; a deleted issue: rejected.
+        if (row === undefined || row.projectId !== p.tx.projectId || row.deletedAt != null || (row.archivedAt != null) === op.archived) return row;
+        return { ...row, archivedAt: op.archived ? p.at : null, updatedAt: p.at };
+      case "project.archive":
+      case "label.archive":
+        if (row === undefined || (row.archivedAt != null) === op.archived) return row;
+        return { ...row, archivedAt: op.archived ? p.at : null };
     }
   }
 

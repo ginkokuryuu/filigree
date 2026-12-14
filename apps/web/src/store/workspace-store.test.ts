@@ -28,6 +28,9 @@ const issue = (over: Partial<Issue> & Pick<Issue, "id">): Issue => ({
   updatedAt: 1,
   priority: 0,
   sortOrder: null,
+  deletedAt: null,
+  deletedBy: null,
+  archivedAt: null,
   ...over,
 });
 const i1 = issue({ id: "i1" });
@@ -829,7 +832,7 @@ describe("workspace store", () => {
     expect(store.issues.size).toBe(0);
     expect(store.pendingTransactions()).toEqual([tx1]);
     expect(await outboxInDb()).toEqual([tx1]);
-    expect(STORE_SCHEMA_VERSION).toBe(5);
+    expect(STORE_SCHEMA_VERSION).toBe(6);
 
     // The resnapshot it now needs; the next start keeps what it loads.
     store.loadSnapshotPage(fullSnapshot());
@@ -1151,5 +1154,83 @@ describe("notifications", () => {
     store.loadNotificationPage({ items: [note("n1")], nextCursor: null, unread: 1 }, { older: false, keepUnread: false });
     expect(store.notifications.get("n1")?.readAt).not.toBeNull();
     expect(store.unreadCount).toBe(0);
+  });
+});
+
+describe("Task 3.8: soft delete, trash and restore", () => {
+  const op = (id: string, ops: Transaction["ops"], projectId: string | null = "p1"): Transaction => ({ id, projectId, ops });
+  const trash = (store: WorkspaceStore) => store.trash.map((i) => i.id);
+
+  it("a client that snapshots while an issue is deleted shows it in Trash and restores it", async () => {
+    const { store } = await newStore();
+    const snapshot = fullSnapshot();
+    const deleted = { ...i1, deletedAt: 50, deletedBy: "u2", updatedAt: 50 };
+    snapshot.entities = snapshot.entities.map((g) => (g.entity === "issue" ? { ...g, rows: [{ ...deleted }, { ...i2 }] } : g));
+    store.loadSnapshotPage(snapshot);
+    // The store holds the deleted issue (with its key) and lists it in the Trash only.
+    expect(store.issues.get("i1")).toMatchObject({ key: "WEB-1", deletedAt: 50, deletedBy: "u2" });
+    expect(trash(store)).toEqual(["i1"]);
+
+    store.applyLocal(op("tx-restore", [{ kind: "issue.restore", issueId: "i1" }]));
+    expect(store.issues.get("i1")).toMatchObject({ deletedAt: null, deletedBy: null, pending: true, key: "WEB-1" });
+    expect(trash(store)).toEqual([]);
+
+    store.confirm(ack("tx-restore", 11));
+    store.applyChanges(W, [change({ syncId: 11, txId: "tx-restore", actor: { userId: ME, via: null }, action: "update", data: { deletedAt: null, deletedBy: null, updatedAt: 60 } })]);
+    expect(store.issues.get("i1")).toMatchObject({ deletedAt: null, pending: false, key: "WEB-1", updatedAt: 60 });
+    expect(store.pendingTransactions()).toEqual([]);
+    expect(trash(store)).toEqual([]);
+    // The restore's activity line, derived from the change.
+    expect(store.activityOf("i1")).toEqual([expect.objectContaining({ field: "deletedAt", fromValue: "50", toValue: "null", createdAt: 60 })]);
+  });
+
+  it("restore brings it back with its key", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    store.applyLocal(op("tx-del", [{ kind: "issue.delete", issueId: "i1" }]));
+    expect(store.issues.get("i1")).toMatchObject({ deletedBy: ME, deletedAt: expect.any(Number), pending: true, key: "WEB-1" });
+    expect(trash(store)).toEqual(["i1"]);
+    store.confirm(ack("tx-del", 11));
+    store.applyChanges(W, [change({ syncId: 11, txId: "tx-del", action: "update", data: { deletedAt: 70, deletedBy: ME, updatedAt: 70 } })]);
+    expect(store.issues.get("i1")).toMatchObject({ deletedAt: 70, pending: false, key: "WEB-1" });
+
+    store.applyLocal(op("tx-restore", [{ kind: "issue.restore", issueId: "i1" }]));
+    store.confirm(ack("tx-restore", 12));
+    store.applyChanges(W, [change({ syncId: 12, txId: "tx-restore", action: "update", data: { deletedAt: null, deletedBy: null, updatedAt: 80 } })]);
+    expect(store.issues.get("i1")).toMatchObject({ id: "i1", key: "WEB-1", number: 1, deletedAt: null, pending: false });
+    expect(trash(store)).toEqual([]);
+  });
+
+  it("the Trash lists the newest deletion first, and a rejected delete puts the issue back", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    store.applyChanges(W, [change({ syncId: 11, action: "update", data: { deletedAt: 100, deletedBy: "u2", updatedAt: 100 } })]);
+    store.applyChanges(W, [change({ syncId: 12, entityId: "i2", projectId: "p2", action: "update", data: { deletedAt: 200, deletedBy: "u2", updatedAt: 200 } })]);
+    expect(trash(store)).toEqual(["i2", "i1"]);
+    store.applyChanges(W, [change({ syncId: 13, action: "update", data: { deletedAt: null, deletedBy: null, updatedAt: 300 } })]);
+    expect(trash(store)).toEqual(["i2"]);
+
+    store.applyLocal(op("tx-del", [{ kind: "issue.delete", issueId: "i1" }]));
+    expect(trash(store)).toEqual(["i1", "i2"]);
+    store.rollback("tx-del");
+    expect(trash(store)).toEqual(["i2"]);
+    expect(store.issues.get("i1")).toMatchObject({ deletedAt: null, pending: false });
+  });
+
+  it("archive ops apply optimistically to issues, projects and labels", async () => {
+    const { store } = await newStore();
+    const snapshot = fullSnapshot();
+    snapshot.entities.push({ entity: "label", rows: [{ ...bug }] });
+    store.loadSnapshotPage(snapshot);
+    store.applyLocal(op("tx-a", [{ kind: "issue.archive", issueId: "i1", archived: true }]));
+    expect(store.issues.get("i1")).toMatchObject({ archivedAt: expect.any(Number), pending: true });
+    store.applyLocal(op("tx-p", [{ kind: "project.archive", projectId: "p2", archived: true }], null));
+    store.applyLocal(op("tx-l", [{ kind: "label.archive", labelId: "l1", archived: true }], null));
+    expect(store.projects.get("p2")?.archivedAt).toEqual(expect.any(Number));
+    expect(store.labels.get("l1")?.archivedAt).toEqual(expect.any(Number));
+    store.applyLocal(op("tx-a2", [{ kind: "issue.archive", issueId: "i1", archived: false }]));
+    expect(store.issues.get("i1")?.archivedAt).toBeNull();
+    // Archiving is not deleting.
+    expect(trash(store)).toEqual([]);
   });
 });

@@ -60,10 +60,13 @@ const OLDER_THRESHOLD_PX = 320;
 const INBOX_GRID =
   "grid grid-cols-[24px_minmax(0,1fr)_auto_2.75rem] items-center gap-x-3 px-4 sm:grid-cols-[24px_64px_minmax(0,1fr)_auto_2.75rem]";
 
-/** The notifications the user can open: newest first, only of projects they still see. */
-function inboxItems(store: WorkspaceRuntime["store"]): Notification[] {
+/**
+ * The notifications the user can open: newest first, only of projects they still see, and none whose issue is in
+ * the Trash (Task 3.8; it comes back with a restore). Hidden here, from the store: no row is written or deleted.
+ */
+export function inboxItems(store: WorkspaceRuntime["store"]): Notification[] {
   return [...store.notifications.values()]
-    .filter((n) => store.projects.has(n.projectId))
+    .filter((n) => store.projects.has(n.projectId) && store.issues.get(n.issueId)?.deletedAt == null)
     .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
 }
 

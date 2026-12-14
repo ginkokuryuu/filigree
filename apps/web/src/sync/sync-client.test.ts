@@ -57,6 +57,9 @@ const issue = (id: string, projectId: string, over: Partial<Issue> = {}): Issue 
   updatedAt: 1,
   priority: 0,
   sortOrder: null,
+  deletedAt: null,
+  deletedBy: null,
+  archivedAt: null,
   ...over,
 });
 

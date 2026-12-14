@@ -171,4 +171,17 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    // Task 3.8: soft delete and archive. Columns only, NULL on every existing issue (no backfill, Task 2.5's
+    // rule). `issues_deleted` is partial, so it holds only deleted issues: it writes no entry here (every row is
+    // NULL), costs one row per delete, and makes Task 4.2's "deleted more than 30 days ago" scan a range read.
+    // `archived_at` is not indexed: an archive costs the issue row, not an index entry.
+    version: 8,
+    up: (sql) => {
+      sql.exec("ALTER TABLE issues ADD COLUMN deleted_at INTEGER");
+      sql.exec("ALTER TABLE issues ADD COLUMN deleted_by TEXT");
+      sql.exec("ALTER TABLE issues ADD COLUMN archived_at INTEGER");
+      sql.exec("CREATE INDEX issues_deleted ON issues (deleted_at) WHERE deleted_at IS NOT NULL");
+    },
+  },
 ];

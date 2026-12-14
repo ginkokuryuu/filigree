@@ -61,8 +61,8 @@ function cacheOf(store: WorkspaceStore): Cache {
   if (cache === undefined) {
     const version = observable.box(0);
     const bump = () => runInAction(() => version.set(version.get() + 1));
-    // Everything a view reads: issues, states, labels (and links), members (assignee group names).
-    const maps = [store.issues, store.workflowStates, store.labels, store.labelIds, store.members] as unknown as ObservableMap[];
+    // Everything a view reads: issues, states, labels (and links), members (assignee group names), projects (archived ones).
+    const maps = [store.issues, store.workflowStates, store.labels, store.labelIds, store.members, store.projects] as unknown as ObservableMap[];
     for (const map of maps) observe(map, bump);
     const byKey = new Map<string, string>();
     untracked(() => {
@@ -90,9 +90,14 @@ const SCAN_CHUNK = 1000;
  */
 function* deriveSteps(store: WorkspaceStore, { mine, userId, projectId, display, filter }: ListInputs): Generator<void, ListView> {
   const base: IssueView[] = [];
+  // A page across projects (All issues, My issues) leaves out the archived projects' issues; a project's own page keeps them.
+  const archived = projectId === undefined ? archivedProjects(store) : NO_PROJECTS;
   let scanned = 0;
   for (const issue of store.issues.values()) {
-    if (mine ? issue.assigneeId === userId : projectId === undefined || issue.projectId === projectId) base.push(issue);
+    // Deleted (in the Trash) and archived issues are in no view (Task 3.8): two field checks per issue.
+    if (issue.deletedAt == null && issue.archivedAt == null && (archived.size === 0 || !archived.has(issue.projectId))) {
+      if (mine ? issue.assigneeId === userId : projectId === undefined || issue.projectId === projectId) base.push(issue);
+    }
     if (++scanned % SCAN_CHUNK === 0) yield;
   }
   const states = [...store.workflowStates.values()].filter((s) => projectId === undefined || s.projectId === projectId);
@@ -103,6 +108,26 @@ function* deriveSteps(store: WorkspaceStore, { mine, userId, projectId, display,
   const shown = filterIssues(base, filter, ctx);
   yield;
   return { states, hasIssues: base.length > 0, entries, shown, groups: groupIssues(shown, display, ctx) };
+}
+
+const NO_PROJECTS: ReadonlySet<string> = new Set();
+
+/** The archived projects' ids (a project scan: a workspace has few). */
+function archivedProjects(store: WorkspaceStore): ReadonlySet<string> {
+  let ids: Set<string> | undefined;
+  for (const p of store.projects.values()) if (p.archivedAt !== null) (ids ??= new Set()).add(p.id);
+  return ids ?? NO_PROJECTS;
+}
+
+/**
+ * The issues client search looks through (the palette's Issues group, Task 3.8): none in the Trash, none archived,
+ * none of an archived project. Server search finds archived ones with "Include archived" (Task 3.6).
+ */
+export function* searchableIssues(store: WorkspaceStore): Generator<IssueView> {
+  const archived = archivedProjects(store);
+  for (const issue of store.issues.values()) {
+    if (issue.deletedAt == null && issue.archivedAt == null && !archived.has(issue.projectId)) yield issue;
+  }
 }
 
 function derive(store: WorkspaceStore, inputs: ListInputs): ListView {

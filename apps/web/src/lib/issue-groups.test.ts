@@ -33,6 +33,9 @@ function issue(id: string, projectId: string, stateId: string, createdAt = 0): I
     updatedAt: createdAt,
     priority: 0,
     sortOrder: null,
+    deletedAt: null,
+    deletedBy: null,
+    archivedAt: null,
   };
 }
 

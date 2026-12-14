@@ -35,7 +35,7 @@ export const LIVENESS_TIMEOUT_MS = 10_000;
  * (a new entity, op kind or message field it would fail to parse): that client is then told to reload
  * instead of reconnecting forever. A bump needs no migration: the outbox survives the reload.
  */
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 /** The snapshot request header carrying `PROTOCOL_VERSION`; a missing or other value is answered 426. */
 export const PROTOCOL_HEADER = "x-filigree-protocol";
 

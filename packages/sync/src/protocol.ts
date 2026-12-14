@@ -127,6 +127,15 @@ export const op = z.discriminatedUnion("kind", [
   // Soft: sets `removedAt`. The uploader or a role that may edit the issue. The committing object deletes
   // the R2 object after the commit. Removing a removed attachment is a no-op.
   z.object({ kind: z.literal("attachment.remove"), attachmentId: id }),
+  // Task 3.8. Soft: sets the issue's `deletedAt` and `deletedBy` (an ordinary update; the row stays, and the
+  // Trash shows it). At most one per transaction: no op or transaction deletes more than one issue.
+  z.object({ kind: z.literal("issue.delete"), issueId: id }),
+  // Clears `deletedAt` and `deletedBy`; the issue keeps its key. Restoring a live issue is a no-op.
+  z.object({ kind: z.literal("issue.restore"), issueId: id }),
+  // `archived: true` sets `archivedAt`, `false` clears it (so Undo and unarchive need no other op).
+  z.object({ kind: z.literal("issue.archive"), issueId: id, archived: z.boolean() }),
+  z.object({ kind: z.literal("project.archive"), projectId: id, archived: z.boolean() }),
+  z.object({ kind: z.literal("label.archive"), labelId: id, archived: z.boolean() }),
 ]);
 export type Op = z.infer<typeof op>;
 
@@ -306,62 +315,73 @@ function utf8Length(s: string): number {
   return n;
 }
 
+const oversized = (raw: string): boolean => raw.length * 3 > TX_MAX_BYTES && utf8Length(raw) > TX_MAX_BYTES;
+
+/**
+ * A client frame, decoded once: the message, or why it failed with the JSON value it held (undefined when the
+ * frame was not JSON or was over `TX_MAX_BYTES`, which is never parsed). `isOutdatedHello` and `rejectableTxId`
+ * read a failed frame's `json`, so an invalid frame near the cap is parsed once, not again per question.
+ */
+export type ClientFrame = { ok: true; msg: ClientMessage } | { ok: false; error: unknown; json: unknown };
+
+/** Never throws: a frame over TX_MAX_BYTES fails with a ZodError, non-JSON with the SyntaxError. */
+export function decodeClientMessage(raw: string): ClientFrame {
+  // UTF-8 length is at least the UTF-16 length, and at most 3x it.
+  if (oversized(raw)) {
+    const error = new z.ZodError([{ code: "custom", path: [], message: `frame exceeds ${TX_MAX_BYTES} bytes`, input: undefined }]);
+    return { ok: false, error, json: undefined };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (error) {
+    return { ok: false, error, json: undefined };
+  }
+  const parsed = clientMessage.safeParse(json);
+  return parsed.success ? { ok: true, msg: parsed.data } : { ok: false, error: parsed.error, json };
+}
+
 /** Throws ZodError on bad input and on a frame over TX_MAX_BYTES; SyntaxError on non-JSON. */
 export function parseClientMessage(raw: string): ClientMessage {
-  // UTF-8 length is at least the UTF-16 length, and at most 3x it.
-  if (raw.length * 3 > TX_MAX_BYTES && utf8Length(raw) > TX_MAX_BYTES) {
-    throw new z.ZodError([
-      { code: "custom", path: [], message: `frame exceeds ${TX_MAX_BYTES} bytes`, input: undefined },
-    ]);
-  }
-  return clientMessage.parse(JSON.parse(raw));
+  const frame = decodeClientMessage(raw);
+  if (!frame.ok) throw frame.error;
+  return frame.msg;
 }
 
 export function parseServerMessage(raw: string): ServerMessage {
   return serverMessage.parse(JSON.parse(raw));
 }
 
-/** Longest frame `isOutdatedHello` looks at: a hello is about 100 bytes, so it never re-parses a big frame. */
-const HELLO_MAX_CHARS = 4096;
-
 /**
- * Whether a frame that failed `parseClientMessage` is a `hello` from another protocol version (its `v`
+ * Whether a frame that failed `decodeClientMessage` is a `hello` from another protocol version (its `v`
  * missing or not `PROTOCOL_VERSION`), judged before its other fields, which that version may shape
  * differently. The object closes such a socket with `CLOSE_UPDATE_REQUIRED` instead of 1007.
  */
-export function isOutdatedHello(raw: string): boolean {
-  if (raw.length > HELLO_MAX_CHARS) return false;
-  try {
-    const msg: unknown = JSON.parse(raw);
-    if (typeof msg !== "object" || msg === null || (msg as { t?: unknown }).t !== "hello") return false;
-    return (msg as { v?: unknown }).v !== PROTOCOL_VERSION;
-  } catch {
-    return false;
-  }
+export function isOutdatedHello(frame: ClientFrame): boolean {
+  if (frame.ok) return false;
+  const msg = frame.json;
+  if (typeof msg !== "object" || msg === null || (msg as { t?: unknown }).t !== "hello") return false;
+  return (msg as { v?: unknown }).v !== PROTOCOL_VERSION;
 }
 
 /** Longest `tx.id` a `reject` echoes for a frame that failed the schema (a client's ids are 36-character UUIDs). */
 const REJECTABLE_TX_ID_MAX_CHARS = 200;
 
 /**
- * The `tx.id` of a frame that failed `parseClientMessage` yet is JSON with `t: "tx"` and a string
+ * The `tx.id` of a frame that failed `decodeClientMessage` yet is JSON with `t: "tx"` and a string
  * `tx.id`: a transaction this version cannot accept, such as an op kind or field from another protocol
  * version (version skew). The object answers it `reject { code: "invalid" }`, so the client rolls that
  * edit back and keeps syncing. null for a frame that is not JSON, is not a `tx`, has no usable id or
  * is over `TX_MAX_BYTES`: those still close the socket with 1007.
  */
-export function rejectableTxId(raw: string): string | null {
-  if (raw.length * 3 > TX_MAX_BYTES && utf8Length(raw) > TX_MAX_BYTES) return null;
-  try {
-    const msg: unknown = JSON.parse(raw);
-    if (typeof msg !== "object" || msg === null || (msg as { t?: unknown }).t !== "tx") return null;
-    const tx = (msg as { tx?: unknown }).tx;
-    const txId = typeof tx === "object" && tx !== null ? (tx as { id?: unknown }).id : undefined;
-    if (typeof txId !== "string" || txId === "" || txId.length > REJECTABLE_TX_ID_MAX_CHARS) return null;
-    return txId;
-  } catch {
-    return null;
-  }
+export function rejectableTxId(frame: ClientFrame): string | null {
+  if (frame.ok) return null;
+  const msg = frame.json;
+  if (typeof msg !== "object" || msg === null || (msg as { t?: unknown }).t !== "tx") return null;
+  const tx = (msg as { tx?: unknown }).tx;
+  const txId = typeof tx === "object" && tx !== null ? (tx as { id?: unknown }).id : undefined;
+  if (typeof txId !== "string" || txId === "" || txId.length > REJECTABLE_TX_ID_MAX_CHARS) return null;
+  return txId;
 }
 
 /**

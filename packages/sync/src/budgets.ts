@@ -39,6 +39,16 @@ import type { Op } from "./protocol";
  * Task 2.4 (measured):
  * - `notification.markRead` 2: the notification's `read_at` 1 (no index holds it), `applied_tx` 1. No
  *   `sync_log` change. Already read: `applied_tx` 1.
+ *
+ * Task 3.8 (measured, `apps/worker/test/trash.test.ts`):
+ * - `issue.delete` 6: issue 3 (the row, its `updated_at` index entry, its new `issues_deleted` partial-index
+ *   entry), `activity` 1, `sync_log` 1, `applied_tx` 1. Decision 0003's 5 plus the partial-index entry.
+ * - `issue.restore` 5: as a delete, less one: leaving the partial index is not counted (a delete counts the
+ *   row, not its index entry, as with `member.remove`). A live issue: `applied_tx` 1.
+ * - `issue.archive` 5 either way: issue 2 (the row and `updated_at`; `archived_at` is not indexed),
+ *   `activity` 1, `sync_log` 1, `applied_tx` 1. Already so: `applied_tx` 1.
+ * - `project.archive` and `label.archive` 3: the row's `archived_at` 1 (not indexed), `sync_log` 1,
+ *   `applied_tx` 1. Already so: `applied_tx` 1.
  */
 export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "issue.create": 9,
@@ -57,6 +67,11 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "notification.markRead": 2,
   "attachment.add": 4,
   "attachment.remove": 3,
+  "issue.delete": 6,
+  "issue.restore": 5,
+  "issue.archive": 5,
+  "project.archive": 3,
+  "label.archive": 3,
 };
 
 /**

@@ -20,6 +20,7 @@ import { MembersPage } from "@/routes/settings.members";
 import { ProfilePage } from "@/routes/settings.profile";
 import { ProjectsPage } from "@/routes/settings.projects";
 import { SignInPage } from "@/routes/sign-in";
+import { TrashPage } from "@/routes/trash";
 import { WorkspacesPage } from "@/routes/workspaces";
 
 function Root() {
@@ -89,6 +90,8 @@ const inboxRoute = createRoute({
 
 const issueRoute = createRoute({ getParentRoute: () => workspaceRoute, path: "/issue/$key", component: timed(IssuePage) });
 
+const trashRoute = createRoute({ getParentRoute: () => workspaceRoute, path: "/trash", component: timed(TrashPage) });
+
 const settingsRoute = createRoute({ getParentRoute: () => workspaceRoute, path: "/settings", component: SettingsLayout });
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/", component: timed(SettingsIndex) });
 const settingsProfileRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/profile", component: timed(ProfilePage) });
@@ -105,6 +108,7 @@ const routeTree = rootRoute.addChildren([
     myIssuesRoute,
     inboxRoute,
     issueRoute,
+    trashRoute,
     settingsRoute.addChildren([settingsIndexRoute, settingsProfileRoute, settingsMembersRoute, settingsProjectsRoute, settingsLabelsRoute]),
   ]),
 ]);

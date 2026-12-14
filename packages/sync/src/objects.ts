@@ -35,4 +35,9 @@ export const OP_SCOPE: Record<Op["kind"], "project" | "workspace"> = {
   "notification.markRead": "workspace",
   "attachment.add": "project",
   "attachment.remove": "project",
+  "issue.delete": "project",
+  "issue.restore": "project",
+  "issue.archive": "project",
+  "project.archive": "workspace",
+  "label.archive": "workspace",
 };

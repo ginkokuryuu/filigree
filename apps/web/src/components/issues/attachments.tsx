@@ -16,7 +16,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ClipboardE
 import { toast } from "sonner";
 import { FileContext } from "@/components/issues/file-context";
 import { formatBytes, openOnClick } from "@/components/issues/file-references";
-import { useCanEdit } from "@/components/issues/pickers";
+import { ReadOnlyIssue, useCanEdit } from "@/components/issues/pickers";
 import { Button } from "@/components/ui/button";
 import { attachmentsOn } from "@/lib/session";
 import { uploadAttachment } from "@/lib/upload";
@@ -330,7 +330,9 @@ const AttachmentItem = observer(function AttachmentItem({ attachment: a }: { att
   const url = `/api/w/${encodeURIComponent(workspace.id)}/files/${encodeURIComponent(a.id)}`;
   const uploader = store.members.get(a.uploaderId)?.name ?? "a former member";
   const me = store.members.get(user.id);
-  const mayRemove = me !== undefined && canRemoveAttachment(me, a);
+  // On a deleted issue's page nothing is removed (the server takes no op on it but a restore).
+  const readOnly = useContext(ReadOnlyIssue);
+  const mayRemove = !readOnly && me !== undefined && canRemoveAttachment(me, a);
   const image = a.contentType.startsWith("image/");
   const video = a.contentType.startsWith("video/");
 

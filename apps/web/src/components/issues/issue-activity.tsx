@@ -5,13 +5,13 @@
 // "Ana Ruiz (via Claude Code)", with the agent badge.
 import { canEditComment, type Activity, type Comment, type Label, type Priority } from "@filigree/domain";
 import type { Actor } from "@filigree/sync";
-import { AlignLeft, CirclePlus, Ellipsis, Link as LinkIcon, Pencil, Tag, Type, UserMinus } from "lucide-react";
+import { AlignLeft, Archive, ArchiveRestore, CirclePlus, Ellipsis, Link as LinkIcon, Pencil, RotateCcw, Tag, Trash2, Type, UserMinus } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { copyText } from "@/components/issues/issue-header";
 import { issueParam } from "@/components/issues/issue-row";
-import { LabelChip, useCanEdit } from "@/components/issues/pickers";
+import { LabelChip, ReadOnlyIssue, useCanEdit } from "@/components/issues/pickers";
 import { PriorityIcon } from "@/components/issues/priority-icon";
 import { TimeAgo } from "@/components/issues/properties-panel";
 import { StatusIcon } from "@/components/issues/status-icon";
@@ -159,6 +159,15 @@ function describe(store: WorkspaceStore, line: Activity): { icon: ReactNode; tex
         ),
       };
     }
+    // Task 3.8: a time in `toValue` is a delete (an archive), `null` a restore (an unarchive).
+    case "deletedAt":
+      return json(line.toValue) === null
+        ? { icon: <RotateCcw aria-hidden className={ICON} />, text: "restored the issue from the Trash" }
+        : { icon: <Trash2 aria-hidden className={ICON} />, text: "moved the issue to the Trash" };
+    case "archivedAt":
+      return json(line.toValue) === null
+        ? { icon: <ArchiveRestore aria-hidden className={ICON} />, text: "unarchived the issue" }
+        : { icon: <Archive aria-hidden className={ICON} />, text: "archived the issue" };
   }
 }
 
@@ -221,7 +230,9 @@ const CommentCard = observer(function CommentCard({ comment, issue }: { comment:
   const [editing, setEditing] = useState(false);
   const author = store.members.get(comment.authorId);
   const me = store.members.get(user.id);
-  const mayEdit = me !== undefined && canEditComment(me, comment);
+  // On a deleted issue's page no comment is edited (the server takes no op on it but a restore).
+  const readOnly = useContext(ReadOnlyIssue);
+  const mayEdit = !readOnly && me !== undefined && canEditComment(me, comment);
   const edited = comment.updatedAt > comment.createdAt;
 
   return (
@@ -319,6 +330,8 @@ export const IssueActivity = observer(function IssueActivity({ issue }: { issue:
           submitLabel="Comment"
           onSubmit={(body) => send(client, [{ kind: "comment.create", commentId: uuidv7(), issueId: issue.id, body }])}
         />
+      ) : issue.deletedAt != null ? (
+        <p className="text-sm text-ink-2">Restore the issue to comment on it.</p>
       ) : (
         <p className="text-sm text-ink-2">Viewers can read the comments but not add one.</p>
       )}

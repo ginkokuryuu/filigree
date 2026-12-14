@@ -218,6 +218,10 @@ export function applyTransaction(
       if (counted > TX_MAX_OPS) {
         throw new Reject("invalid", `transaction has ${counted} ops; at most ${TX_MAX_OPS} are allowed (sortOrder-only moves aside): send them in smaller transactions`);
       }
+      // Deletes are one issue at a time (Global Constraints: no bulk delete), stricter than `TX_MAX_OPS`.
+      if (tx.ops.filter((o) => o.kind === "issue.delete").length > 1) {
+        throw new Reject("invalid", "a transaction deletes at most one issue");
+      }
 
       // (3) Scope: one transaction, one scope (rule 5).
       const role = member.role as Role;
@@ -283,6 +287,12 @@ const OP_ACTION: Record<Op["kind"], Action | null> = {
   "attachment.add": "issue.write",
   // The uploader or a role that may edit the issue (`canRemoveAttachment`), checked in apply.
   "attachment.remove": null,
+  "issue.delete": "issue.delete",
+  // Anyone who may edit issues restores one (Task 3.8).
+  "issue.restore": "issue.write",
+  "issue.archive": "issue.write",
+  "project.archive": "project.manage",
+  "label.archive": "project.manage",
 };
 
 /** Whether `role` may apply an op of this kind. */
@@ -368,6 +378,19 @@ function applyWorkspaceOps(
         mirrored.push({ table: "labels", labelId: op.labelId });
         break;
       }
+      case "label.archive": {
+        // An archived label leaves the pickers and stays on its issues (`issue.addLabel` refuses it).
+        const label = db.first<{ archived_at: number | null }>("SELECT archived_at FROM labels WHERE id = ?", op.labelId);
+        if (!label) throw new Reject("not_found", `${at}: label ${op.labelId} not found`);
+        if ((label.archived_at !== null) === op.archived) break; // already so: a no-op
+        const patch: Partial<Label> = { archivedAt: op.archived ? now : null };
+        updateRow(db, "label", patch, op.labelId);
+        changes.push(
+          appendChange(db, { txId: tx.id, actor, entity: "label", entityId: op.labelId, projectId: null, action: "update", data: patch }, now),
+        );
+        mirrored.push({ table: "labels", labelId: op.labelId });
+        break;
+      }
       case "member.setRole": {
         const target = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", op.userId);
         if (!target) throw new Reject("not_found", `${at}: ${op.userId} is not a member`);
@@ -437,6 +460,23 @@ function applyWorkspaceOps(
         if (op.patch.visibility !== undefined) patch.visibility = op.patch.visibility;
         if (op.patch.color !== undefined) patch.color = op.patch.color;
         if (Object.keys(patch).length === 0) throw new Reject("invalid", `${at}: patch sets no field`);
+        updateRow(db, "project", patch, op.projectId);
+        changes.push(
+          appendChange(
+            db,
+            { txId: tx.id, actor, entity: "project", entityId: op.projectId, projectId: op.projectId, action: "update", data: patch },
+            now,
+          ),
+        );
+        mirrored.push({ table: "projects", projectId: op.projectId });
+        break;
+      }
+      case "project.archive": {
+        // Hidden from the sidebar and from "All issues"; its issues stay, found with "Include archived" (Task 3.6).
+        const project = db.first<{ archived_at: number | null }>("SELECT archived_at FROM projects WHERE id = ?", op.projectId);
+        if (!project) throw new Reject("not_found", `${at}: project ${op.projectId} not found`);
+        if ((project.archived_at !== null) === op.archived) break; // already so: a no-op
+        const patch: Partial<Project> = { archivedAt: op.archived ? now : null };
         updateRow(db, "project", patch, op.projectId);
         changes.push(
           appendChange(
@@ -655,6 +695,9 @@ function applyProjectOps(
           updatedAt: now,
           priority: op.priority ?? 0,
           sortOrder: null,
+          deletedAt: null,
+          deletedBy: null,
+          archivedAt: null,
         };
         // No `activity` row: the issue page's "created the issue" line comes from createdAt and creatorId.
         insertEntity(db, "issue", issue);
@@ -664,12 +707,13 @@ function applyProjectOps(
         break;
       }
       case "issue.update": {
-        const issue = db.first<IssueFieldsRow>(
-          "SELECT project_id, title, description, state_id, assignee_id, priority FROM issues WHERE id = ?",
+        const issue = db.first<IssueFieldsRow & { deleted_at: number | null }>(
+          "SELECT project_id, title, description, state_id, assignee_id, priority, deleted_at FROM issues WHERE id = ?",
           op.issueId,
         );
         if (!issue) throw new Reject("not_found", `${at}: issue ${op.issueId} not found`);
         if (issue.project_id !== projectId) throw new Reject("invalid", `${at}: issue ${op.issueId} is in another project`);
+        if (issue.deleted_at !== null) throw new Reject("invalid", `${at}: issue ${op.issueId} is in the Trash`);
         const patch: IssuePatch = {};
         for (const f of PATCH_FIELDS) {
           if (op.patch[f] !== undefined) Object.assign(patch, { [f]: op.patch[f] });
@@ -765,12 +809,13 @@ function applyProjectOps(
         break;
       }
       case "comment.update": {
-        const comment = db.first<{ project_id: string; author_id: string }>(
-          "SELECT project_id, author_id FROM comments WHERE id = ?",
+        const comment = db.first<{ project_id: string; issue_id: string; author_id: string }>(
+          "SELECT project_id, issue_id, author_id FROM comments WHERE id = ?",
           op.commentId,
         );
         if (!comment) throw new Reject("not_found", `${at}: comment ${op.commentId} not found`);
         if (comment.project_id !== projectId) throw new Reject("invalid", `${at}: comment ${op.commentId} is in another project`);
+        checkIssue(db, at, comment.issue_id, projectId);
         if (!canEditComment({ userId: actor.userId, role }, { authorId: comment.author_id })) {
           throw new Reject("forbidden", `${at}: only the author edits a comment`);
         }
@@ -804,12 +849,13 @@ function applyProjectOps(
         break;
       }
       case "attachment.remove": {
-        const attachment = db.first<{ project_id: string; uploader_id: string; size: number; removed_at: number | null }>(
-          "SELECT project_id, uploader_id, size, removed_at FROM attachments WHERE id = ?",
+        const attachment = db.first<{ project_id: string; issue_id: string; uploader_id: string; size: number; removed_at: number | null }>(
+          "SELECT project_id, issue_id, uploader_id, size, removed_at FROM attachments WHERE id = ?",
           op.attachmentId,
         );
         if (!attachment) throw new Reject("not_found", `${at}: attachment ${op.attachmentId} not found`);
         if (attachment.project_id !== projectId) throw new Reject("invalid", `${at}: attachment ${op.attachmentId} is in another project`);
+        checkIssue(db, at, attachment.issue_id, projectId);
         if (!canRemoveAttachment({ userId: actor.userId, role }, { uploaderId: attachment.uploader_id })) {
           throw new Reject("forbidden", `${at}: only its uploader or a member who may edit the issue removes an attachment`);
         }
@@ -821,6 +867,36 @@ function applyProjectOps(
           appendChange(db, { txId: tx.id, actor, entity: "attachment", entityId: op.attachmentId, projectId, action: "update", data }, now),
         );
         removedAttachments.push({ id: op.attachmentId, size: attachment.size });
+        break;
+      }
+      case "issue.delete": {
+        // Soft (Task 3.8): an ordinary update under the issue's project. The row, its key and its children stay;
+        // every client keeps it and shows it only in the Trash. A deleted issue again: `checkIssue` refuses it.
+        checkIssue(db, at, op.issueId, projectId);
+        const data: Partial<Issue> = { deletedAt: now, deletedBy: actor.userId, updatedAt: now };
+        updateRow(db, "issue", data, op.issueId);
+        changes.push(appendChange(db, { txId: tx.id, actor, entity: "issue", entityId: op.issueId, projectId, action: "update", data }, now));
+        record(op.issueId, "deletedAt", "null", JSON.stringify(now));
+        break;
+      }
+      case "issue.restore": {
+        // The one op a deleted issue takes. A live issue: a no-op (an Undo that raced a failed delete).
+        const issue = checkIssue(db, at, op.issueId, projectId, { deleted: true });
+        if (issue.deleted_at === null) break;
+        const data: Partial<Issue> = { deletedAt: null, deletedBy: null, updatedAt: now };
+        updateRow(db, "issue", data, op.issueId);
+        changes.push(appendChange(db, { txId: tx.id, actor, entity: "issue", entityId: op.issueId, projectId, action: "update", data }, now));
+        record(op.issueId, "deletedAt", JSON.stringify(issue.deleted_at), "null");
+        break;
+      }
+      case "issue.archive": {
+        const issue = checkIssue(db, at, op.issueId, projectId);
+        if ((issue.archived_at !== null) === op.archived) break; // already so: a no-op
+        const archivedAt = op.archived ? now : null;
+        const data: Partial<Issue> = { archivedAt, updatedAt: now };
+        updateRow(db, "issue", data, op.issueId);
+        changes.push(appendChange(db, { txId: tx.id, actor, entity: "issue", entityId: op.issueId, projectId, action: "update", data }, now));
+        record(op.issueId, "archivedAt", JSON.stringify(issue.archived_at), JSON.stringify(archivedAt));
         break;
       }
       default:
@@ -842,11 +918,25 @@ function updateRow<E extends "issue" | "label" | "comment" | "project">(db: Coun
   );
 }
 
-/** The issue exists and is in the transaction's project. */
-function checkIssue(db: CountingSql, at: string, issueId: string, projectId: string): void {
-  const issue = db.first<{ project_id: string }>("SELECT project_id FROM issues WHERE id = ?", issueId);
+/**
+ * The issue exists, is in the transaction's project and is not in the Trash: a deleted issue takes no op but
+ * `issue.restore`, which passes `deleted: true` (Task 3.8). Returns its deletion and archive times.
+ */
+function checkIssue(
+  db: CountingSql,
+  at: string,
+  issueId: string,
+  projectId: string,
+  opts: { deleted?: boolean } = {},
+): { deleted_at: number | null; archived_at: number | null } {
+  const issue = db.first<{ project_id: string; deleted_at: number | null; archived_at: number | null }>(
+    "SELECT project_id, deleted_at, archived_at FROM issues WHERE id = ?",
+    issueId,
+  );
   if (!issue) throw new Reject("not_found", `${at}: issue ${issueId} not found`);
   if (issue.project_id !== projectId) throw new Reject("invalid", `${at}: issue ${issueId} is in another project`);
+  if (issue.deleted_at !== null && opts.deleted !== true) throw new Reject("invalid", `${at}: issue ${issueId} is in the Trash`);
+  return issue;
 }
 
 function checkState(db: CountingSql, at: string, stateId: string, projectId: string): void {

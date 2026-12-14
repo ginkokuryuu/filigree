@@ -8,6 +8,12 @@ const latest = WORKSPACE_MIGRATIONS.at(-1)!.version;
 let n = 0;
 const fresh = () => env.WORKSPACE.getByName(`migrate-test-${Date.now()}-${n++}`);
 
+/** Back to the shape before version 8 (Task 3.8): no deletion or archive columns on issues, no partial index. */
+function undoV8(sql: SqlStorage): void {
+  sql.exec("DROP INDEX issues_deleted");
+  for (const c of ["deleted_at", "deleted_by", "archived_at"]) sql.exec(`ALTER TABLE issues DROP COLUMN ${c}`);
+}
+
 const tableNames = (sql: SqlStorage) =>
   sql
     .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -53,7 +59,7 @@ describe("workspace migrations", () => {
           "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'issues' AND name NOT LIKE 'sqlite_%'",
         )
         .toArray();
-      expect(indexes).toHaveLength(3);
+      expect(indexes).toHaveLength(4);
       // comments(issue_id, created_at) and attachments(issue_id) are the only other indexes; activity and
       // notifications are clustered on their keys.
       const others = sql
@@ -91,6 +97,7 @@ describe("workspace migrations", () => {
       // Back to the version 1 shape: no v2 tables, no priority column, no project colour (v3), no notifications
       // (v4), no attachments (v5), no sort order (v6).
       for (const t of ["labels", "issue_labels", "comments", "activity", "notifications", "attachments"]) sql.exec(`DROP TABLE ${t}`);
+      undoV8(sql);
       sql.exec("ALTER TABLE issues DROP COLUMN sort_order");
       sql.exec("ALTER TABLE issues DROP COLUMN priority");
       sql.exec("ALTER TABLE projects DROP COLUMN color");
@@ -109,6 +116,7 @@ describe("workspace migrations", () => {
       sql.exec("ALTER TABLE projects DROP COLUMN color");
       sql.exec("DROP TABLE notifications");
       sql.exec("DROP TABLE attachments");
+      undoV8(sql);
       sql.exec("ALTER TABLE issues DROP COLUMN sort_order");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
       sql.exec("INSERT INTO projects (id, key, name, visibility, created_at, archived_at) VALUES ('p1', 'WEB', 'Web', 'workspace', 0, NULL)");
@@ -123,6 +131,7 @@ describe("workspace migrations", () => {
       const sql = state.storage.sql;
       sql.exec("DROP TABLE notifications");
       sql.exec("DROP TABLE attachments");
+      undoV8(sql);
       sql.exec("ALTER TABLE issues DROP COLUMN sort_order");
       sql.exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'");
 
@@ -145,6 +154,7 @@ describe("workspace migrations", () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
       sql.exec("DROP TABLE attachments");
+      undoV8(sql);
       sql.exec("ALTER TABLE issues DROP COLUMN sort_order");
       sql.exec("UPDATE meta SET value = '4' WHERE key = 'schema_version'");
 
@@ -244,7 +254,7 @@ describe("migration 7: Review and Feedback", () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
       atVersion6(sql, { issues: 3 });
-      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 6, to: 7 });
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7))).toEqual({ from: 6, to: 7 });
       const states = statesInOrder(sql);
       expect(states.map((s) => s.name)).toEqual(["Backlog", "Todo", "In Progress", "Review", "Feedback", "Done", "Canceled"]);
       expect(states.filter((s) => s.name === "Review" || s.name === "Feedback").map((s) => s.category)).toEqual(["started", "started"]);
@@ -256,7 +266,7 @@ describe("migration 7: Review and Feedback", () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
       atVersion6(sql, { issues: 3 });
-      migrate(state.storage, WORKSPACE_MIGRATIONS);
+      migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7));
       const rows = sql
         .exec<{ entity: string; action: string; project_id: string; actor: string; data: string }>(
           "SELECT entity, action, project_id, actor, data FROM sync_log WHERE tx_id = 'migrate:7' ORDER BY sync_id",
@@ -279,7 +289,7 @@ describe("migration 7: Review and Feedback", () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
       atVersion6(sql, { issues: 0, states: [...OLD_STATES.slice(0, 3), ["review", "started"], ...OLD_STATES.slice(3)] });
-      migrate(state.storage, WORKSPACE_MIGRATIONS);
+      migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7));
       expect(statesInOrder(sql).map((s) => s.name)).toEqual(["Backlog", "Todo", "In Progress", "review", "Feedback", "Done", "Canceled"]);
       expect(sql.exec("SELECT 1 FROM sync_log WHERE tx_id = 'migrate:7'").toArray()).toHaveLength(1);
     });
@@ -294,7 +304,7 @@ describe("migration 7: Review and Feedback", () => {
       second.forEach(([name, category], position) => {
         sql.exec("INSERT INTO workflow_states (id, project_id, name, category, position) VALUES (?, 'p2', ?, ?, ?)", `t${position}`, name, category, position);
       });
-      migrate(state.storage, WORKSPACE_MIGRATIONS);
+      migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7));
       const namesOf = (id: string) =>
         sql.exec<{ name: string }>("SELECT name FROM workflow_states WHERE project_id = ? ORDER BY position", id).toArray().map((r) => r.name);
       expect(namesOf("p1")).toEqual(["Backlog", "Todo", "In Progress", "Review", "Feedback", "Done", "Canceled"]);
@@ -319,7 +329,7 @@ describe("migration 7: Review and Feedback", () => {
         const count = () =>
           sql.exec<{ n: number }>("SELECT (SELECT count(*) FROM workflow_states) + (SELECT count(*) FROM sync_log) AS n").one().n;
         const before = count();
-        migrate(state.storage, WORKSPACE_MIGRATIONS);
+        migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7));
         return count() - before;
       });
     expect(await written(3)).toBe(4);
@@ -330,19 +340,19 @@ describe("migration 7: Review and Feedback", () => {
     await runInDurableObject(fresh(), async (_instance, state) => {
       const sql = state.storage.sql;
       atVersion6(sql, { issues: 0, owner: false });
-      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 6, to: 7 });
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7))).toEqual({ from: 6, to: 7 });
       expect(statesInOrder(sql)).toHaveLength(5);
 
       atVersion6(sql, { issues: 0, states: [["Backlog", "backlog"], ["Done", "completed"]] });
-      migrate(state.storage, WORKSPACE_MIGRATIONS);
+      migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7));
       expect(statesInOrder(sql).map((s) => s.name)).toEqual(["Backlog", "Review", "Feedback", "Done"]);
 
       atVersion6(sql, { issues: 0, states: [["Todo", "unstarted"], ["In Progress", "started"]] });
-      migrate(state.storage, WORKSPACE_MIGRATIONS);
+      migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7));
       expect(statesInOrder(sql).map((s) => s.name)).toEqual(["Todo", "In Progress", "Review", "Feedback"]);
 
       atVersion6(sql, { issues: 0, states: [["Todo", "unstarted"], ["Done", "completed"]] });
-      migrate(state.storage, WORKSPACE_MIGRATIONS);
+      migrate(state.storage, WORKSPACE_MIGRATIONS.filter((m) => m.version <= 7));
       expect(statesInOrder(sql).map((s) => s.name)).toEqual(["Todo", "Review", "Feedback", "Done"]);
     });
   });

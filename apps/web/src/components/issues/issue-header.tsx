@@ -1,14 +1,19 @@
 // The issue page's header bar and title (layout spec §5): the breadcrumb (project, then the key), the
-// overflow menu (copy link, copy key), and the title, edited in place. §5's Subscribe is left out (Task 2.4's
-// recipients are fixed); archive and delete wait for the ops that do them.
+// overflow menu (copy link, copy key, archive), delete (soft, to the Trash, Task 3.8), and the title, edited in
+// place. §5's Subscribe is left out (Task 2.4's recipients are fixed). Under the bar, a deleted issue shows
+// "In Trash · Restore" and an archived one "Archived · Unarchive" (`IssueStateBanner`).
+import { can } from "@filigree/domain";
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, Ellipsis, Hash, Link as LinkIcon } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronRight, Ellipsis, Hash, Link as LinkIcon, RotateCcw, Trash2 } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useState } from "react";
 import { toast } from "sonner";
 import { issueKeyLabel, issueParam } from "@/components/issues/issue-row";
+import { canEditIssues, useCanEdit } from "@/components/issues/pickers";
+import { TimeAgo } from "@/components/issues/properties-panel";
+import { archiveIssue, deleteIssue, restoreIssue } from "@/components/issues/trash-actions";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { projectSwatch } from "@/lib/legend";
 import { cn } from "@/lib/utils";
@@ -25,10 +30,17 @@ export async function copyText(text: string, what: string): Promise<void> {
   }
 }
 
-/** The 56px bar above the issue: breadcrumb, then the overflow menu. */
+/** The 56px bar above the issue: breadcrumb, then the overflow menu and delete. */
 export const IssueHeader = observer(function IssueHeader({ issue }: { issue: IssueView }) {
-  const { workspace, store } = useWorkspace();
+  const { workspace, store, client, user } = useWorkspace();
+  // False on a deleted issue's page (`ReadOnlyIssue`): neither archive nor delete is offered there.
+  const canEdit = useCanEdit();
+  const role = store.members.get(user.id)?.role;
+  const canDelete = canEdit && role !== undefined && can(role, "issue.delete");
   const project = store.projects.get(issue.projectId);
+  const key = issueKeyLabel(issue, project?.key);
+  // A provisional key (`WEB-?`) belongs to an issue the server has not created yet: nothing to archive or delete.
+  const created = issue.key !== null;
   const link = () => `${window.location.origin}/w/${workspace.slug}/issue/${encodeURIComponent(issueParam(issue))}`;
   return (
     <header className="flex h-header shrink-0 items-center gap-2 border-b px-4">
@@ -46,7 +58,7 @@ export const IssueHeader = observer(function IssueHeader({ issue }: { issue: Iss
         </Link>
         <ChevronRight aria-hidden className="size-3.5 shrink-0 text-ink-3" />
         <span aria-current="page" className={cn("key-ref text-sm", issue.key === null && "unconfirmed")}>
-          {issueKeyLabel(issue, project?.key)}
+          {key}
         </span>
       </nav>
       <DropdownMenu>
@@ -65,9 +77,60 @@ export const IssueHeader = observer(function IssueHeader({ issue }: { issue: Iss
             <Hash />
             Copy key
           </DropdownMenuItem>
+          {canEdit && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={!created} onSelect={() => archiveIssue(client, issue, key, issue.archivedAt === null)}>
+                {issue.archivedAt === null ? <Archive /> : <ArchiveRestore />}
+                {issue.archivedAt === null ? "Archive" : "Unarchive"}
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
+      {canDelete && (
+        <Button variant="ghost" size="icon-sm" aria-label="Move to Trash" title="Move to Trash" disabled={!created} onClick={() => deleteIssue(client, issue, key)}>
+          <Trash2 />
+        </Button>
+      )}
     </header>
+  );
+});
+
+/**
+ * The strip under the header bar of a deleted issue ("In Trash", who deleted it and when, Restore) or an archived
+ * one ("Archived", Unarchive). Restore and Unarchive need `issue.write`; a viewer reads the strip only. Nothing for
+ * a live, unarchived issue.
+ */
+export const IssueStateBanner = observer(function IssueStateBanner({ issue }: { issue: IssueView }) {
+  const { store, client, user } = useWorkspace();
+  // The role, not `useCanEdit`: the deleted page is read-only, yet a member restores it from here.
+  const mayChange = canEditIssues(store, user.id);
+  const key = issueKeyLabel(issue, store.projects.get(issue.projectId)?.key);
+  const deleted = issue.deletedAt !== null;
+  if (!deleted && issue.archivedAt === null) return null;
+  const deleter = issue.deletedBy === null ? undefined : store.members.get(issue.deletedBy);
+  return (
+    <div role="status" className="flex min-h-strip shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b bg-group px-4 py-1.5 text-sm">
+      {deleted ? <Trash2 aria-hidden className="size-4 text-ink-2" /> : <Archive aria-hidden className="size-4 text-ink-2" />}
+      <span className="font-semibold text-ink">{deleted ? "In Trash" : "Archived"}</span>
+      {deleted && issue.deletedAt !== null && (
+        <span className="text-ink-2">
+          <span aria-hidden>·</span> Deleted by {deleter?.name ?? "a former member"} <TimeAgo ms={issue.deletedAt} />
+        </span>
+      )}
+      {mayChange && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="ml-auto"
+          onClick={() => (deleted ? void restoreIssue(client, issue, key) : archiveIssue(client, issue, key, false))}
+        >
+          {deleted ? <RotateCcw aria-hidden /> : <ArchiveRestore aria-hidden />}
+          {deleted ? "Restore" : "Unarchive"}
+        </Button>
+      )}
+    </div>
   );
 });
 

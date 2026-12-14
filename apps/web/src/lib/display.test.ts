@@ -68,6 +68,9 @@ function row(number: number, over: Partial<IssueView> = {}): IssueView {
     updatedAt: 100,
     priority: 0,
     sortOrder: null,
+    deletedAt: null,
+    deletedBy: null,
+    archivedAt: null,
     ...over,
   };
 }

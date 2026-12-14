@@ -12,8 +12,8 @@ import { FileViewerProvider } from "@/components/issues/attachment-viewer";
 import { AttachmentDropZone, IssueAttachments } from "@/components/issues/attachments";
 import { IssueActivity } from "@/components/issues/issue-activity";
 import { IssueDescription } from "@/components/issues/issue-description";
-import { IssueHeader, IssueTitle } from "@/components/issues/issue-header";
-import { useCanEdit } from "@/components/issues/pickers";
+import { IssueHeader, IssueStateBanner, IssueTitle } from "@/components/issues/issue-header";
+import { ReadOnlyIssue, useCanEdit } from "@/components/issues/pickers";
 import { PropertiesPanel } from "@/components/issues/properties-panel";
 import { registerFocusedIssue, useShortcutLayer } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
@@ -74,13 +74,25 @@ export const IssuePage = observer(function IssuePage() {
  * flight) belongs to one issue and must never carry over to the next one shown.
  */
 export const IssueDetail = observer(function IssueDetail({ issue, pane = false }: { issue: IssueView; pane?: boolean }) {
+  // A deleted issue opens read-only, under "In Trash · Restore" (Task 3.8): the server takes no op on it but a restore.
+  const deleted = issue.deletedAt !== null;
+  return (
+    <ReadOnlyIssue.Provider value={deleted}>
+      <IssueDetailBody issue={issue} pane={pane} />
+    </ReadOnlyIssue.Provider>
+  );
+});
+
+const IssueDetailBody = observer(function IssueDetailBody({ issue, pane }: { issue: IssueView; pane: boolean }) {
   const { workspace, store, client } = useWorkspace();
   const canEdit = useCanEdit();
+  const deleted = issue.deletedAt !== null;
   const router = useRouter();
   const pending = store.pendingFieldsOf(issue.id);
   const save = (patch: Partial<Pick<Issue, "title" | "description">>) => update(client, issue, patch);
-  // S, P, A and L change this issue (shortcuts.ts); keyed by issue, so this registers once per issue shown.
-  useEffect(() => registerFocusedIssue(issue.id), [issue.id]);
+  // S, P, A and L change this issue (shortcuts.ts); keyed by issue, so this registers once per issue shown. Not a
+  // deleted one: it takes no change.
+  useEffect(() => (deleted ? undefined : registerFocusedIssue(issue.id)), [issue.id, deleted]);
   // Esc goes back where the page was opened from, or to the issue's project when it was opened directly.
   // In the Inbox's pane, Esc is the Inbox's (it closes the pane).
   useShortcutLayer(
@@ -105,6 +117,7 @@ export const IssueDetail = observer(function IssueDetail({ issue, pane = false }
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", pane && "@container")}>
       <IssueHeader issue={issue} />
+      <IssueStateBanner issue={issue} />
       <FileViewerProvider issue={issue}>
         <div
           className={cn(

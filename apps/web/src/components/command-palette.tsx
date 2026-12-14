@@ -1,10 +1,10 @@
 // The command palette (UI layout spec §6, Task 2.7), opened with Mod+K or the sidebar's Search row: one input,
-// then the groups, in layout §6's order: Issues (key or title, from the local store), Navigation (inbox, my
-// issues, all issues, settings, each project) and Actions (for the focused issue, change its status, priority,
-// assignee or labels; then new issue and the shortcut list). The first row is selected, so Enter after typing
-// an issue's key or title opens it. The field actions open a page of the palette with that field's values;
-// S, P, A and L open the same pages when the focused issue shows no picker for the field (a hidden column, a
-// narrow row).
+// then the groups, in layout §6's order: Issues (key or title, from the local store; none deleted or archived),
+// Navigation (inbox, my issues, all issues, settings, trash, each project) and Actions (for the focused issue,
+// change its status, priority, assignee or labels; then new issue and the shortcut list). The first row is
+// selected, so Enter after typing an issue's key or title opens it. The field actions open a page of the palette
+// with that field's values; S, P, A and L open the same pages when the focused issue shows no picker for the
+// field (a hidden column, a narrow row).
 //
 // 640px wide, on the popover ground with the hairline ring and the overlay shadow, over the flat scrim. It
 // opens with no entrance and within one frame: it is bundled (no lazy chunk), it reads the local store, and
@@ -25,6 +25,7 @@ import {
   SignalHigh,
   SquarePen,
   Tag,
+  Trash2,
   UserRound,
   type LucideIcon,
 } from "lucide-react";
@@ -39,6 +40,7 @@ import { StatusIcon } from "@/components/issues/status-icon";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Dialog, DialogPortal, DialogTitle } from "@/components/ui/dialog";
 import { PRIORITY_LABELS, PRIORITY_ORDER } from "@/lib/display";
+import { searchableIssues } from "@/lib/list-view";
 import { projectSwatch, swatchColor } from "@/lib/legend";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import { cn } from "@/lib/utils";
@@ -244,7 +246,8 @@ const PaletteContent = observer(function PaletteContent({
   const navigate = useNavigate();
   const createIssue = useCreateIssue();
   const issue = issueId === null ? undefined : store.issues.get(issueId);
-  const canEdit = canEditIssues(store, user.id);
+  // A deleted issue takes no change (it is read-only until restored), so it has no field actions.
+  const canEdit = canEditIssues(store, user.id) && issue?.deletedAt == null;
   // A field page needs an issue the user may change; otherwise the palette opens at its root.
   const [page, setPage] = useState<PalettePage>(issue !== undefined && canEdit ? initialPage : "root");
   const [query, setQuery] = useState("");
@@ -295,12 +298,14 @@ const PaletteContent = observer(function PaletteContent({
   if (page !== "root" && issue !== undefined) {
     body = <FieldPage field={page} issue={issue} query={query} onDone={onClose} />;
   } else {
-    const issues = searchIssues(store.issues.values(), query);
+    // Never an issue in the Trash, an archived one, or one of an archived project (Task 3.8).
+    const issues = searchIssues(searchableIssues(store), query);
     const nav: { value: string; label: string; icon: LucideIcon; run: () => Promise<void> }[] = [
       { value: "nav:inbox", label: "Inbox", icon: Inbox, run: () => navigate({ to: "/w/$slug/inbox", params: { slug: workspace.slug }, search: {} }) },
       { value: "nav:my-issues", label: "My issues", icon: CircleUserRound, run: () => navigate({ to: "/w/$slug/my-issues", params: { slug: workspace.slug }, search: {} }) },
       { value: "nav:issues", label: "All issues", icon: LayoutList, run: () => navigate({ to: "/w/$slug/issues", params: { slug: workspace.slug }, search: {} }) },
       { value: "nav:settings", label: "Settings", icon: Settings, run: () => navigate({ to: "/w/$slug/settings", params: { slug: workspace.slug } }) },
+      { value: "nav:trash", label: "Trash", icon: Trash2, run: () => navigate({ to: "/w/$slug/trash", params: { slug: workspace.slug } }) },
     ];
     const navShown = nav.filter((n) => matchesText(`go to ${n.label}`, query));
     const projects = activeProjects(store).filter((p) => matchesText(`go to ${p.key} ${p.name} project`, query));
