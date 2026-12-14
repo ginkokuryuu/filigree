@@ -1,0 +1,58 @@
+// The search bar's grammar for highlighting and autocomplete (Task 3.7). It mirrors the EBNF in
+// docs/query-language.md token for token, but unlike parse.ts (which stops at the first error and builds the AST)
+// it keeps going through half-typed input, and autocomplete reads the node under the cursor: a `Field` whose
+// `FieldColon` names the field whose values to suggest. Field names and `or`, `and`, `me`, `empty` are matched
+// case-insensitively, as the parser does: field names by `$[xX]` classes, the keywords by `keyword` (tokens.ts).
+// Regenerate parser.ts and parser.terms.ts after an edit (lezer.test.ts fails while they are stale):
+//   pnpm --filter @filigree/query exec lezer-generator --typeScript src/lezer/query.grammar -o src/lezer/parser.ts
+@precedence { list }
+
+@top Query { item* }
+
+item { OrKw | AndKw | Not | Group | Field | Text | "," }
+
+Group { "(" item* ")" }
+
+// A leading `-` negates the term after it; after a field's colon, the whole field.
+Not { "-" }
+
+// `state: a, b`: a comma after a value joins the next value to the list (parse.ts's `field`).
+Field { FieldColon Not? Value (!list "," Value)* }
+
+Value { Word | String | Me | Empty }
+
+// Outside a field `me` and `empty` are ordinary words.
+Text { Word | String | Me | Empty }
+
+@external specialize { Word } keyword from "./tokens" { OrKw, AndKw, Me, Empty }
+
+@tokens {
+  // parse.ts's WS is JavaScript's \s.
+  ws { $[ \t\n\r\u000b\u000c\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff] }
+  space { ws+ }
+  FieldColon {
+    (
+      $[pP]$[rR]$[oO]$[jJ]$[eE]$[cC]$[tT] |
+      $[aA]$[sS]$[sS]$[iI]$[gG]$[nN]$[eE]$[eE] |
+      $[sS]$[tT]$[aA]$[tT]$[eE] |
+      $[lL]$[aA]$[bB]$[eE]$[lL] |
+      $[pP]$[rR]$[iI]$[oO]$[rR]$[iI]$[tT]$[yY] |
+      $[cC]$[rR]$[eE]$[aA]$[tT]$[eE]$[dD] |
+      $[uU]$[pP]$[dD]$[aA]$[tT]$[eE]$[dD] |
+      $[rR]$[eE]$[pP]$[oO]$[rR]$[tT]$[eE]$[rR]
+    ) ":"
+  }
+  // A word never starts with `-` (that is negation) and stops at whitespace, parentheses, commas and quotes.
+  Word {
+    ![\-(),"\t\n\r\u000b\u000c \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]
+    ![(),"\t\n\r\u000b\u000c \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*
+  }
+  // An unterminated quote still ends the string (at the end of the input), so the rest is not misread.
+  String { '"' (![\\"] | "\\" _)* '"'? }
+  "(" ")" "," "-"
+  @precedence { FieldColon, Word }
+}
+
+@skip { space }
+
+@detectDelim

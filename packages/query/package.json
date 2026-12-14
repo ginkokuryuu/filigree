@@ -11,9 +11,13 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@filigree/domain": "workspace:*"
+    "@filigree/domain": "workspace:*",
+    "@lezer/common": "1.5.7",
+    "@lezer/highlight": "1.2.5",
+    "@lezer/lr": "1.4.13"
   },
   "devDependencies": {
-    "@filigree/seed": "workspace:*"
+    "@filigree/seed": "workspace:*",
+    "@lezer/generator": "1.8.1"
   }
 }

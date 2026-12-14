@@ -5,7 +5,7 @@ import tseslint from "typescript-eslint";
 const STUB_METHODS = "/^(getByName|idFromName|idFromString|newUniqueId)$/";
 
 export default tseslint.config(
-  { ignores: ["**/dist", "**/node_modules", ".superpowers", "spikes", "**/.wrangler", "apps/worker/worker-configuration.d.ts"] },
+  { ignores: ["**/dist", "**/node_modules", ".superpowers", "spikes", "**/.wrangler", "apps/worker/worker-configuration.d.ts", "packages/query/src/lezer/parser.ts", "packages/query/src/lezer/parser.terms.ts"] },
   js.configs.recommended,
   tseslint.configs.recommended,
   {

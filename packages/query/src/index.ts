@@ -7,5 +7,6 @@ export type { QueryIssue, IssueTokens, CompileOptions, IssuePredicate, CompiledT
 export { createTokenCache } from "./token-cache";
 export type { TokenCache } from "./token-cache";
 export { tokenize } from "./tokenize";
+export { serialize, serializeValue, quote } from "./serialize";
 export { compileToSql, compileFacetSql, costlyClauses, hasFreeText, searchPaging, worstCaseCost, SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE } from "./compile-sql";
 export type { SqlOptions, SearchSqlOptions, SearchPaging, FacetField } from "./compile-sql";
