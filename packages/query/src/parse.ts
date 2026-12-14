@@ -9,7 +9,23 @@ import {
 const WS = /\s/;
 const WORD_STOP = /[\s(),"]/;
 
+/**
+ * The longest query, in UTF-16 code units (Task 3.6). A longer one is a parse error at this offset, so the client
+ * and the server refuse the same input: on the server every term becomes SQL that runs per candidate issue.
+ */
+export const QUERY_MAX_LENGTH = 1000;
+/**
+ * Most terms in a query: each field value (`state: a, b` is two) and each free-text term (a word or a quoted
+ * phrase). The next one is a parse error at its start. Keeps every query inside SQLite's expression depth
+ * limit (100 in workerd; 48 top-level `label:` terms already failed to prepare, Task 3.6). The server also caps
+ * costly clauses for CPU (SERVER_SEARCH_MAX_COSTLY_CLAUSES); the client does not.
+ */
+export const QUERY_MAX_TERMS = 32;
+
 export function parseQuery(input: string): ParseResult {
+  if (input.length > QUERY_MAX_LENGTH) {
+    return { ok: false, error: { message: `the query is longer than ${QUERY_MAX_LENGTH} characters`, offset: QUERY_MAX_LENGTH } };
+  }
   try {
     return { ok: true, ast: new Parser(input).query() };
   } catch (e) {
@@ -24,8 +40,15 @@ type Item = { word: string; quoted: boolean; offset: number };
 class Parser {
   private s: string;
   private i = 0;
+  /** Terms read so far (QUERY_MAX_TERMS). */
+  private terms = 0;
   constructor(s: string) {
     this.s = s;
+  }
+
+  /** Counts the term starting at `offset`; the one past QUERY_MAX_TERMS is an error there. */
+  private term(offset: number): void {
+    if (++this.terms > QUERY_MAX_TERMS) throw new QueryError(`the query has more than ${QUERY_MAX_TERMS} terms`, offset);
   }
 
   // query = sep [or] sep EOF
@@ -107,13 +130,19 @@ class Parser {
   private primary(): QueryNode {
     const c = this.s[this.i];
     if (c === "(") return this.group();
-    if (c === '"') return { kind: "text", terms: [this.quoted()] };
+    if (c === '"') {
+      this.term(this.i);
+      return { kind: "text", terms: [this.quoted()] };
+    }
     const start = this.i;
     const word = this.word();
     if (word === "") throw new QueryError(`unexpected "${c ?? "end"}"`, this.i);
     const colon = word.indexOf(":");
     const name = colon > 0 ? fieldOf(word.slice(0, colon)) : null;
-    if (!name) return { kind: "text", terms: [word] };
+    if (!name) {
+      this.term(start);
+      return { kind: "text", terms: [word] };
+    }
     this.i = start + colon + 1; // re-read after "field:"
     return this.field(name, start);
   }
@@ -157,10 +186,14 @@ class Parser {
   private value(after: string): Item {
     const offset = this.i;
     const c = this.s[this.i];
-    if (c === '"') return { word: this.quoted(), quoted: true, offset };
+    if (c === '"') {
+      this.term(offset);
+      return { word: this.quoted(), quoted: true, offset };
+    }
     if (c === undefined || WORD_STOP.test(c) || c === "-" || this.keyword()) {
       throw new QueryError(`expected a value after ${after}`, this.i);
     }
+    this.term(offset);
     return { word: this.word(), quoted: false, offset };
   }
 

@@ -186,7 +186,7 @@ describe("SQL + FTS5 compiler on the real tables", () => {
     expect(await search(ws, "!!! foo-bar")).toEqual([adjacent]);
   });
 
-  it("label: compiles to EXISTS", async () => {
+  it("label: compiles to an IN subquery on the label", async () => {
     const ws = await setup();
     const [bug, both, none] = await createIssues(ws, [{ title: "one" }, { title: "two" }, { title: "three" }]);
     const labels = { bug: crypto.randomUUID(), ui: crypto.randomUUID() };
@@ -210,7 +210,7 @@ describe("SQL + FTS5 compiler on the real tables", () => {
     const { sql, params } = compileFacetSql(q, "label", { projectIds: [ws.projectId], includeArchived: false });
     const counts = await runInDurableObject(ws.stub, (_i, state) => state.storage.sql.exec<{ value: string | null; count: number }>(sql, ...params).toArray());
     expect(Object.fromEntries(counts.map((c) => [c.value ?? "none", c.count]))).toEqual({ [labels.bug]: 2, [labels.ui]: 1, none: 1 });
-    // A key lookup per candidate: the plan reads issue_labels through its primary key.
+    // The label's issues are listed once (a scan of issue_labels and a Bloom filter), then probed per candidate.
     const byLabel = compileToSql(resolveQuery((parseQuery("label: bug") as { ok: true; ast: never }).ast, await contextOf(ws)), {
       projectIds: [ws.projectId],
       includeArchived: false,
@@ -223,8 +223,8 @@ describe("SQL + FTS5 compiler on the real tables", () => {
         .map((r) => r.detail)
         .join(" | "),
     );
-    expect(plan).toMatch(/SEARCH issue_labels (EXISTS )?USING PRIMARY KEY \(issue_id=\? AND label_id=\?\)/);
-    expect(plan).not.toMatch(/SCAN issue_labels/);
+    expect(plan).toMatch(/LIST SUBQUERY \d+ \| SCAN issue_labels/);
+    expect(plan).not.toMatch(/USING PRIMARY KEY \(issue_id=\? AND label_id=\?\)/);
   });
 
   it("free-text pages are ordered by rank with an offset, capped at 10 pages", async () => {

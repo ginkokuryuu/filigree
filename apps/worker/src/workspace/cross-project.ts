@@ -64,6 +64,8 @@ export async function forEachHost<T>(
 // Search (Task 3.6). One RPC per host, merged here; with one host (Phase 3) the merge passes its page through.
 // Structured pages merge by `updated_at DESC, id`, exactly; free-text pages by rank (lower first), which is
 // approximate across hosts, since bm25 is relative to each object's index (Task 4.4); facets add their counts.
+// bm25's statistics (document frequencies, lengths) also count issues the user cannot see, in projects of the
+// same object: a weak, aggregate effect on the order of visible results that reveals no project, key or count.
 // The cursor is opaque to the client: versioned base64url JSON holding one position per host still to read.
 
 /** What a search or facets call answers instead of a page (a non-member, a bad cursor or field, the index building). */
@@ -79,12 +81,17 @@ const SEARCH_CURSOR_VERSION = 1;
 /** Longer cursors are refused unread (one host's position is under 100 characters). */
 const SEARCH_CURSOR_MAX_LENGTH = 4_096;
 const SEARCH_CURSOR_MAX_HOSTS = 64;
+/** An `ObjectName` (`@filigree/sync`): a workspace id, or `<workspaceId>:<projectId>` after a split. */
+const OBJECT_NAME = /^[A-Za-z0-9-]{1,64}(?::[A-Za-z0-9-]{1,64})?$/;
+
+/** An empty positions map with no prototype, so no host name (`__proto__`) can reach a setter. */
+const noPositions = (): SearchPositions => Object.create(null) as SearchPositions;
 
 type WirePosition = null | { u: number; i: string } | { o: number };
 
 /** The opaque cursor for `positions` (never empty: no hosts left means no cursor). */
 export function encodeSearchCursor(positions: SearchPositions): string {
-  const h: Record<string, WirePosition> = {};
+  const h = Object.create(null) as Record<string, WirePosition>;
   for (const [object, at] of Object.entries(positions)) {
     h[object] = at === null ? null : at.kind === "keyset" ? { u: at.updatedAt, i: at.id } : { o: at.offset };
   }
@@ -94,7 +101,7 @@ export function encodeSearchCursor(positions: SearchPositions): string {
 
 /**
  * The positions in a cursor `encodeSearchCursor` made, or null for anything else: not base64url JSON, another
- * version, a malformed position, an offset past SEARCH_MAX_OFFSET, keyset and offset positions mixed.
+ * version, a host name that is not an `ObjectName`, a malformed position, an offset past SEARCH_MAX_OFFSET, keyset and offset positions mixed.
  */
 export function decodeSearchCursor(cursor: string): SearchPositions | null {
   if (cursor.length === 0 || cursor.length > SEARCH_CURSOR_MAX_LENGTH || !/^[A-Za-z0-9_-]+$/.test(cursor)) return null;
@@ -110,9 +117,10 @@ export function decodeSearchCursor(cursor: string): SearchPositions | null {
   if (v !== SEARCH_CURSOR_VERSION || typeof h !== "object" || h === null || Array.isArray(h)) return null;
   const entries = Object.entries(h as Record<string, unknown>);
   if (entries.length === 0 || entries.length > SEARCH_CURSOR_MAX_HOSTS) return null;
-  const positions: SearchPositions = {};
+  const positions = noPositions();
   const kinds = new Set<HostCursor["kind"]>();
   for (const [object, wire] of entries) {
+    if (!OBJECT_NAME.test(object)) return null;
     if (wire === null) {
       positions[object] = null;
       continue;
@@ -166,7 +174,7 @@ export function mergeSearchPages(hosts: readonly HostPage[]): { issues: SearchIs
     issues.push(hosts[best]!.page.issues[taken[best]!]!);
     taken[best]!++;
   }
-  const next: SearchPositions = {};
+  const next = noPositions();
   let capped = false;
   hosts.forEach(({ object, from, page }, k) => {
     const t = taken[k]!;

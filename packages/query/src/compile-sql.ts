@@ -137,14 +137,23 @@ function compile(q: ResolvedQuery, neg: boolean, top: boolean, ctx: Ctx): Frag {
         : or([{ sql: "i.assignee_id IS NULL", params: [] }, inList("i.assignee_id", q.ids, true)]);
     }
     case "label": {
-      // Carries any of `ids`; with no labels at all: `none`. A key lookup per candidate (decision 0004 rule 2:
-      // same issue, same project), never `i.id IN (SELECT issue_id …)`, which scans every link.
+      // Carries any of `ids`; with no labels at all: `none`. The label's issues are listed once per clause (an
+      // uncorrelated `IN` subquery: one scan of issue_labels and a Bloom filter), then probed per candidate.
+      // Task 3.6 measured the earlier per-candidate form, `EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id
+      // AND label_id = ?)`, at 1.2 ms per clause over 5,000 issues; this form beat or matched it on every shape
+      // timed but 8 negated clauses (now beyond the server's label-clause guard). `issue_id` is NOT NULL (a column of
+      // issue_labels' WITHOUT ROWID primary key, which SQLite keeps NOT NULL), so `NOT IN` has no NULL trap: an
+      // issue is in the list or it is not. Split-decomposable (decision 0004 rule 2): a link
+      // lives in its issue's project, so the list only ever holds issues of the project being tested.
       const any: Frag =
         q.ids.length === 0
           ? FALSE
-          : { sql: `EXISTS (${LABELS_OF} AND label_id ${q.ids.length === 1 ? "= ?" : `IN (${q.ids.map(() => "?").join(", ")})`})`, params: [...q.ids] };
+          : {
+              sql: `i.id ${neg ? "NOT IN" : "IN"} (SELECT issue_id FROM issue_labels WHERE label_id ${q.ids.length === 1 ? "= ?" : `IN (${q.ids.map(() => "?").join(", ")})`})`,
+              params: [...q.ids],
+            };
       if (!neg) return or([any, q.none ? { sql: `NOT EXISTS (${LABELS_OF})`, params: [] } : FALSE]);
-      const notAny: Frag = any === FALSE ? TRUE : { sql: `NOT ${any.sql}`, params: any.params };
+      const notAny: Frag = any === FALSE ? TRUE : any;
       return and([notAny, q.none ? { sql: `EXISTS (${LABELS_OF})`, params: [] } : TRUE]);
     }
     case "date": {
@@ -223,7 +232,10 @@ function whereOf(q: ResolvedQuery, opts: SqlOptions): Where {
   // The spec writes `f MATCH ?`; SQLite resolves no column `f` through an alias (workerd: "no such column: f"),
   // so the match names the FTS5 table's hidden column of its own name.
   if (ranked) clauses.push({ sql: "f.issues_fts MATCH ?", params: [matchString(ctx.join)] });
-  return { from: ranked ? "FROM issues i\nJOIN issues_fts f ON f.rowid = i.rowid" : "FROM issues i", clauses, ranked };
+  // FTS5 first, pinned with CROSS JOIN (SQLite never reorders one). With a plain JOIN, SQLite reordered it once
+  // 13-16 negated terms sat beside the ranked one: it read every issue and ran the MATCH per issue, 78-99 ms on
+  // 5,000 issues against 7-9 ms pinned (Task 3.6).
+  return { from: ranked ? "FROM issues_fts f\nCROSS JOIN issues i ON i.rowid = f.rowid" : "FROM issues i", clauses, ranked };
 }
 
 /** `col IN (?, …)` even for one value (the visible projects). */

@@ -40,10 +40,15 @@ export type HostCursor = { kind: "keyset"; updatedAt: number; id: string } | { k
 export type HostSearchPage = { mode: SearchPaging; issues: SearchIssue[]; ranks: number[] | null; full: boolean };
 
 /**
- * Why a host answers no page: the actor is not a member, the cursor does not fit the query, or the query has
- * free text while the FTS5 backfill runs (`progress` 0–1). A project the actor cannot see is never a refusal.
+ * Why a host answers no page: the actor is not a member, the cursor does not fit the query, the query has more
+ * costly clauses than server search allows (`message` and `offset` as a parse error's), or the query has free
+ * text while the FTS5 backfill runs (`progress` 0–1). A project the actor cannot see is never a refusal.
  */
-export type SearchRefusal = { error: "forbidden" } | { error: "bad_cursor" } | { error: "index_building"; progress: number };
+export type SearchRefusal =
+  | { error: "forbidden" }
+  | { error: "bad_cursor" }
+  | { error: "too_costly"; message: string; offset: number }
+  | { error: "index_building"; progress: number };
 
 export type HostSearchOptions = { projectIds: readonly string[] | null; cursor: HostCursor | null };
 export type HostFacetOptions = { projectIds: readonly string[] | null; field: FacetField };
@@ -54,6 +59,50 @@ export type FacetRefusal = SearchRefusal | { error: "bad_field" };
 export type FacetCount = { id: string; count: number };
 export const FACET_NONE = "none";
 export const FACET_FIELDS: readonly FacetField[] = ["state", "assignee", "priority", "label"];
+
+/**
+ * Most costly clauses a server search or facets call takes: a CPU guard, server-only (the client compiler has
+ * none). A costly clause is each `label:` field clause, negated or not (`label: a, b` is one), and each free-text
+ * group under `not` or `or`: each is its own subquery (a pass over issue_labels, or an FTS5 MATCH outside the
+ * ranked join) probed per candidate issue. Free text in the top-level AND ranks through the join and is not costly.
+ * Controller ruling (Task 3.6): the value keeps the worst query at QUERY_MAX_TERMS (32) and this cap under the
+ * 10 ms limit at 5,000 issues (search.timing.ts). 3 did not: 3 `-label:` clauses with 29 structured clauses
+ * measured 11 ms (8th of 9); at 2 the worst shape measured 9 ms.
+ */
+export const SERVER_SEARCH_MAX_COSTLY_CLAUSES = 2;
+
+/** The costly clauses in a query (SERVER_SEARCH_MAX_COSTLY_CLAUSES). */
+export function costlyClauses(ast: QueryNode, underNotOrOr = false): number {
+  switch (ast.kind) {
+    case "and":
+      return ast.children.reduce((n, c) => n + costlyClauses(c, underNotOrOr), 0);
+    case "or":
+      return ast.children.reduce((n, c) => n + costlyClauses(c, true), 0);
+    case "not":
+      return costlyClauses(ast.child, true);
+    case "field":
+      return ast.field === "label" ? 1 : 0;
+    case "text":
+      return underNotOrOr ? 1 : 0;
+  }
+}
+
+/**
+ * The parse-style error for a query over SERVER_SEARCH_MAX_COSTLY_CLAUSES, or null. The AST carries no source
+ * offsets, so the offset is 0 (the start of the query), not the extra clause's.
+ */
+export function serverSearchGuard(ast: QueryNode): { message: string; offset: number } | null {
+  if (costlyClauses(ast) <= SERVER_SEARCH_MAX_COSTLY_CLAUSES) return null;
+  return {
+    message: `Server search allows at most ${SERVER_SEARCH_MAX_COSTLY_CLAUSES} label filters or negated/alternative text terms`,
+    offset: 0,
+  };
+}
+
+const costlyRefusal = (ast: QueryNode): SearchRefusal | null => {
+  const over = serverSearchGuard(ast);
+  return over === null ? null : { error: "too_costly", ...over };
+};
 
 /** Search pages include archived issues (the "Include archived" path); deleted ones never (Task 3.8). */
 const INCLUDE_ARCHIVED = true;
@@ -127,6 +176,8 @@ export function isHostCursor(v: unknown): v is HostCursor {
 export function searchHost(sql: SqlStorage, actor: Actor, role: Role, ast: QueryNode, opts: HostSearchOptions): HostSearchPage | SearchRefusal {
   const cursor = opts.cursor;
   checkProjectIds(opts.projectIds);
+  const tooCostly = costlyRefusal(ast);
+  if (tooCostly !== null) return tooCostly;
   if (cursor !== null && !isHostCursor(cursor)) return { error: "bad_cursor" };
   const { resolved, projectIds, keys } = prepare(sql, actor, role, ast, opts.projectIds);
   const mode = searchPaging(resolved);
@@ -163,6 +214,8 @@ export function searchHost(sql: SqlStorage, actor: Actor, role: Role, ast: Query
 export function facetsHost(sql: SqlStorage, actor: Actor, role: Role, ast: QueryNode, opts: HostFacetOptions): { counts: FacetCount[] } | FacetRefusal {
   checkProjectIds(opts.projectIds);
   if (!FACET_FIELDS.includes(opts.field)) return { error: "bad_field" };
+  const tooCostly = costlyRefusal(ast);
+  if (tooCostly !== null) return tooCostly;
   const { resolved, projectIds } = prepare(sql, actor, role, ast, opts.projectIds);
   if (projectIds.length === 0) return { counts: [] };
   const refusal = ftsRefusal(sql, resolved);

@@ -8,14 +8,14 @@
 // rows (about 1 µs a row in rowid order, about 7 µs a row read through an index at random).
 import { env, runInDurableObject } from "cloudflare:test";
 import { generateWorkspace, PRESETS } from "@filigree/seed";
-import { parseQuery, type FacetField } from "@filigree/query";
+import { parseQuery, QUERY_MAX_TERMS, type FacetField } from "@filigree/query";
 import { describe, expect, it } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
-import { facetsHost, searchHost, type HostCursor, type HostSearchPage } from "../src/workspace/search";
+import { costlyClauses, facetsHost, searchHost, SERVER_SEARCH_MAX_COSTLY_CLAUSES, type HostCursor, type HostSearchPage } from "../src/workspace/search";
 import { createWorkspace, type Stub } from "./helpers";
 
 const DESIGN_LINE_MS = 7;
-/** The 10 ms CPU limit itself: the line for the one case the controller ruled on (the label facet, below). */
+/** The 10 ms CPU limit itself: the line for the cases the controller ruled on (the label facet; queries at both caps). */
 const HARD_LIMIT_MS = 10;
 const RUNS = 9;
 const ISSUES = 5_000;
@@ -182,6 +182,40 @@ describe("search RPC CPU", { retry: 2, timeout: 60_000 }, () => {
       ["-label: empty", "state", DESIGN_LINE_MS],
     ] as const) {
       expectUnderLine(await timeFacets(q, field), `facets ${field} of "${q}"`, lineMs);
+    }
+  });
+
+  it("the worst queries at both caps (QUERY_MAX_TERMS terms, SERVER_SEARCH_MAX_COSTLY_CLAUSES) stay under 10 ms", async () => {
+    // Controller ruling (Task 3.6, fix round 1): at both caps a server search is held to the 10 ms hard limit, not
+    // the 7 ms design line. The costly-clause cap was chosen by this test: at 3, "3 -label + 29 structured" measured
+    // 11 ms (8th of 9), so it is 2. The shapes are every one measured at the caps; each is exactly 32 terms where
+    // it can be, its costly clauses at the cap, the rest structured clauses or ranked free text (neither costly).
+    const c = SERVER_SEARCH_MAX_COSTLY_CLAUSES;
+    const STRUCT = ["-state: Done", "-priority: low", "-assignee: empty", "created: >2026-01-01", "-reporter: me", "updated: <2027-01-01", "-state: Canceled", "-priority: urgent"];
+    const struct = (n: number) => Array.from({ length: n }, (_, i) => STRUCT[i % STRUCT.length]).join(" ");
+    const labels = ["-label: Bug", "-label: Feature", "-label: Docs"].slice(0, c).join(" ");
+    const words = ["-cache", "-sync", "-login"].slice(0, c).join(" ");
+    const mixed = ["-label: Bug", "-cache", "-label: Feature"].slice(0, c).join(" ");
+    const anyOf = `(${["label: Bug", "label: Feature", "label: Docs"].slice(0, c).join(" or ")})`;
+    const shapes = [
+      labels,
+      `${labels} ${struct(QUERY_MAX_TERMS - c)}`,
+      `${labels} imp* ${struct(QUERY_MAX_TERMS - c - 1)}`,
+      `${labels} imp* support ${struct(QUERY_MAX_TERMS - c - 2)}`,
+      `${words} ${struct(QUERY_MAX_TERMS - c)}`,
+      `${words} imp* ${struct(QUERY_MAX_TERMS - c - 1)}`,
+      `${mixed} ${struct(QUERY_MAX_TERMS - c)}`,
+      `${anyOf} ${struct(QUERY_MAX_TERMS - c)}`,
+      `-label: empty ${labels.split(" -label")[0]} ${struct(QUERY_MAX_TERMS - 2)}`,
+      Array.from({ length: QUERY_MAX_TERMS }, (_, i) => `WEB-${i + 1}`).join(" "),
+      `imp* ${Array.from({ length: QUERY_MAX_TERMS - 1 }, (_, i) => `WEB-${i + 1}`).join(" ")}`,
+    ];
+    for (const q of shapes) {
+      const parsed = parseQuery(q);
+      expect(parsed.ok, q).toBe(true);
+      if (parsed.ok) expect(costlyClauses(parsed.ast), q).toBeLessThanOrEqual(c);
+      const { times, page } = await timeSearch(q);
+      expectUnderLine(times, `at the caps "${q.length > 70 ? `${q.slice(0, 70)}…` : q}" (${page.issues.length} on the page)`, HARD_LIMIT_MS);
     }
   });
 });

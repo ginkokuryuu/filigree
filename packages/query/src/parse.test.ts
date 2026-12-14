@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { randomQueries } from "../test/random-query";
 import type { Field, QueryNode, Value } from "./ast";
-import { parseQuery } from "./parse";
+import { parseQuery, QUERY_MAX_LENGTH, QUERY_MAX_TERMS } from "./parse";
 
 const t = (value: string): Value => ({ kind: "text", value });
 const me: Value = { kind: "me" };
@@ -145,6 +145,33 @@ describe("parseQuery", () => {
         expect(r.error.message.length).toBeGreaterThan(0);
       }
     }
+  });
+
+  it("a query over QUERY_MAX_LENGTH characters is an error where it passes the cap", () => {
+    expect(QUERY_MAX_LENGTH).toBe(1000);
+    const at = "a".repeat(QUERY_MAX_LENGTH);
+    expect(parseQuery(at)).toMatchObject({ ok: true });
+    const over = parseQuery(`${at}b`);
+    expect(over).toEqual({ ok: false, error: { message: `the query is longer than ${QUERY_MAX_LENGTH} characters`, offset: QUERY_MAX_LENGTH } });
+    // Checked before anything else: an otherwise broken query over the cap reports the cap.
+    expect(parseQuery(`(${"x ".repeat(600)}`)).toMatchObject({ ok: false, error: { offset: QUERY_MAX_LENGTH } });
+  });
+
+  it("a query over QUERY_MAX_TERMS terms is an error at the start of the first term past the cap", () => {
+    expect(QUERY_MAX_TERMS).toBe(32);
+    // Each field value and each free-text term (a word or a quoted phrase) is a term.
+    const labels = Array.from({ length: QUERY_MAX_TERMS }, (_, i) => `label: l${i}`);
+    expect(parseQuery(labels.join(" "))).toMatchObject({ ok: true });
+    const extra = `${labels.join(" ")} label: last`;
+    expect(parseQuery(extra)).toEqual({
+      ok: false,
+      error: { message: `the query has more than ${QUERY_MAX_TERMS} terms`, offset: extra.indexOf("last") },
+    });
+    // Values in one list, words and quoted phrases count alike.
+    const mixed = `state: ${Array.from({ length: 15 }, (_, i) => `s${i}`).join(", ")} ${Array.from({ length: 13 }, (_, i) => `w${i}`).join(" ")} "q1" "q2" -x (y or z)`;
+    const r = parseQuery(mixed);
+    expect(r).toEqual({ ok: false, error: { message: `the query has more than ${QUERY_MAX_TERMS} terms`, offset: mixed.indexOf("z)") } });
+    expect(parseQuery(mixed.replace(" or z", ""))).toMatchObject({ ok: true });
   });
 
   it("a meaningful share of the random queries parse ok", () => {

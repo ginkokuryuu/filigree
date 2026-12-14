@@ -112,12 +112,15 @@ each rule below says what both do.
 
 - `not` is pushed down to the leaves, so no `NOT` ever wraps a compound. Each leaf has a negative form that tests
   the NULL itself: `-assignee: ana` is `(i.assignee_id IS NULL OR i.assignee_id <> ?)`.
-- `label:` is `[NOT] EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id AND label_id = ?)`, a primary-key
-  lookup per candidate; `empty` adds `NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id)`.
+- `label:` is `i.id [NOT] IN (SELECT issue_id FROM issue_labels WHERE label_id = ?)`: the label's issues are listed
+  once per clause and probed per candidate (the per-candidate `EXISTS` form cost 1.2 ms per clause over 5,000
+  issues, Task 3.6). `issue_id` is never NULL, so `NOT IN` has no NULL trap. `empty` adds
+  `NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id)`.
 - Dates compare the resolved epoch-ms bounds; an open end (`EPOCH_MIN`/`EPOCH_MAX`) is left out.
 - Free text is an FTS5 string of double-quoted phrases, one per term (`"login" "bug"`, `"foo bar"`, `"cach" *`),
   built from `compileTerm`'s tokens, so no FTS5 operator in user text reaches FTS5. The plain terms of the query's
-  top-level AND join `issues_fts f` and rank by `f.rank, i.id`; a term under `not` or `or`, or one carrying a key,
+  top-level AND join `issues_fts f` (pinned first: `FROM issues_fts f CROSS JOIN issues i`, since SQLite reordered
+  a plain join beside many negated terms and ran the MATCH per issue) and rank by `f.rank, i.id`; a term under `not` or `or`, or one carrying a key,
   is `i.rowid [NOT] IN (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?)`. A key alternative is
   `(i.project_id = ? AND CAST(i.number AS TEXT) = ?)` (prefix: `LIKE '<digits>%'`).
 - Pages of `SEARCH_PAGE_SIZE` (50): with free text anywhere, `OFFSET` up to `SEARCH_MAX_OFFSET` (450, 10 pages of
@@ -129,12 +132,28 @@ each rule below says what both do.
   a single word over 32 KB can match differently on the server and the client. Task 3.5 leaves it out of the parity
   test (`apps/worker/test/query-parity.test.ts`), which checks every other rule here on both compilers.
 
+### Server search
+
+The search API (Task 3.6) takes at most `SERVER_SEARCH_MAX_COSTLY_CLAUSES` (2) costly clauses. A costly clause is
+each `label:` field clause, negated or not (`label: a, b` is one), and each free-text group under `not` or `or`
+(`-cache -sync` is two, `-(cache sync)` one): each compiles to its own subquery probed per candidate issue. Free
+text in the top-level AND ranks through the FTS5 join and is not costly. One more is a 400
+`{ error: { message: "Server search allows at most 2 label filters or negated/alternative text terms", offset: 0 } }`:
+the AST carries no source offsets, so the offset is 0. The Worker route checks it before any object request and the
+object checks it again before compiling. It is a CPU guard for the server only; the client compiler has no such cap.
+
 ## Errors
 
 The parser stops at the first error and reports `{ message, offset }`, with `0 <= offset <= input.length`. The message
 is written where the error happens: `expected a value after state:`, `missing ")" for the "(" at 0`,
 `")" has no matching "("`, `unterminated quote`, `"yesterday" is not a date (use 2026-01-31, now or now-7d)`.
 `parseQuery` never throws.
+
+Two size caps (Task 3.6), checked by the parser so the client and the server refuse the same queries:
+
+- `QUERY_MAX_LENGTH` (1000): a longer query is `the query is longer than 1000 characters`, at offset 1000.
+- `QUERY_MAX_TERMS` (32): each field value (`state: a, b` is two) and each free-text term (a word or a quoted
+  phrase) is a term; the one past the cap is `the query has more than 32 terms`, at its start.
 
 ## Refinements to decision 0007
 

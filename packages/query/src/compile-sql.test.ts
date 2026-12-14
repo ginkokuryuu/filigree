@@ -48,17 +48,19 @@ describe("compileToSql", () => {
   it("the spec's example compiles to the spec's SQL shape", () => {
     const q = 'project: WEB assignee: me state: Open, "In Progress" label: -wontfix updated: >now-7d login bug';
     const { sql, params } = sqlOf(q);
+    // The join is pinned FTS5-first with CROSS JOIN (Task 3.6): SQLite otherwise reorders it once many negated
+    // terms sit beside a ranked one and runs the MATCH per issue (78-99 ms measured on 5,000 issues, 7-9 ms pinned).
     expect(sql).toBe(
       [
-        "SELECT i.* FROM issues i",
-        "JOIN issues_fts f ON f.rowid = i.rowid",
+        "SELECT i.* FROM issues_fts f",
+        "CROSS JOIN issues i ON i.rowid = f.rowid",
         "WHERE i.project_id IN (?, ?)",
         "  AND i.deleted_at IS NULL",
         "  AND i.archived_at IS NULL",
         "  AND i.project_id = ?",
         "  AND i.assignee_id = ?",
         "  AND i.state_id IN (?, ?)",
-        "  AND NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id AND label_id = ?)",
+        "  AND i.id NOT IN (SELECT issue_id FROM issue_labels WHERE label_id = ?)",
         "  AND i.updated_at >= ?",
         "  AND f.issues_fts MATCH ?",
         "ORDER BY f.rank, i.id",
@@ -126,20 +128,21 @@ describe("compileToSql", () => {
     expect(hasFreeText(resolve("state: open -foo"))).toBe(true);
   });
 
-  it("label: compiles to EXISTS", () => {
-    const exists = "EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id AND label_id = ?)";
-    expect(where("label: bug")).toEqual([exists]);
-    expect(where("label: -bug")).toEqual([`NOT ${exists}`]);
-    expect(where("label: bug, wontfix")).toEqual(["EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id AND label_id IN (?, ?))"]);
+  it("label: compiles to an IN subquery on the label", () => {
+    const has = "i.id IN (SELECT issue_id FROM issue_labels WHERE label_id = ?)";
+    const hasNot = "i.id NOT IN (SELECT issue_id FROM issue_labels WHERE label_id = ?)";
+    expect(where("label: bug")).toEqual([has]);
+    expect(where("label: -bug")).toEqual([hasNot]);
+    expect(where("label: bug, wontfix")).toEqual(["i.id IN (SELECT issue_id FROM issue_labels WHERE label_id IN (?, ?))"]);
     const none = "NOT EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id)";
     expect(where("label: empty")).toEqual([none]);
-    expect(where("label: bug, empty")).toEqual([`(${exists} OR ${none})`]);
-    expect(where("label: -bug, empty")).toEqual([`(NOT ${exists} AND EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id))`]);
+    expect(where("label: bug, empty")).toEqual([`(${has} OR ${none})`]);
+    expect(where("label: -bug, empty")).toEqual([`(${hasNot} AND EXISTS (SELECT 1 FROM issue_labels WHERE issue_id = i.id))`]);
     // An unknown label matches nothing; its negation everything.
     expect(where("label: nosuch")).toEqual(["0"]);
     expect(where("label: -nosuch")).toEqual([]);
-    // Never the IN-subquery form, which scans every issue_labels row.
-    expect(sqlOf("label: bug -label: wontfix").sql).not.toMatch(/IN \(SELECT issue_id/);
+    // Never the per-candidate EXISTS for a label id: 1.2 ms per clause over 5,000 issues (Task 3.6).
+    expect(sqlOf("label: bug -label: wontfix").sql).not.toMatch(/WHERE issue_id = i\.id AND label_id/);
   });
 
   it("negation never meets a NULL: assignee is guarded", () => {
@@ -188,7 +191,7 @@ describe("compileToSql", () => {
     ]);
     // A key term beside plain terms: the plain ones rank through the join.
     const { sql, params } = sqlOf("crash WEB-12");
-    expect(sql).toContain("JOIN issues_fts f");
+    expect(sql).toContain("FROM issues_fts f\nCROSS JOIN issues i ON i.rowid = f.rowid");
     expect(params).toEqual([...VISIBLE, '"web 12"', "p-web", "12", '"crash"']);
   });
 
@@ -240,8 +243,8 @@ describe("compileToSql", () => {
   });
 
   it("withRank selects the bm25 rank of a ranked query only", () => {
-    expect(sqlOf("login", { withRank: true }).sql).toMatch(/^SELECT i\.\*, f\.rank AS search_rank FROM issues i\n/);
-    expect(sqlOf("login").sql).toMatch(/^SELECT i\.\* FROM issues i\n/);
+    expect(sqlOf("login", { withRank: true }).sql).toMatch(/^SELECT i\.\*, f\.rank AS search_rank FROM issues_fts f\n/);
+    expect(sqlOf("login").sql).toMatch(/^SELECT i\.\* FROM issues_fts f\n/);
     // No join, no rank: the column is left out.
     expect(sqlOf("-login", { withRank: true }).sql).toMatch(/^SELECT i\.\* FROM issues i\n/);
     expect(sqlOf("state: open", { withRank: true }).sql).toMatch(/^SELECT i\.\* FROM issues i\n/);
@@ -256,8 +259,8 @@ describe("compileFacetSql", () => {
     const state = compileFacetSql(q, "state", opts);
     expect(state.sql).toBe(
       [
-        "SELECT i.state_id AS value, COUNT(*) AS count FROM issues i",
-        "JOIN issues_fts f ON f.rowid = i.rowid",
+        "SELECT i.state_id AS value, COUNT(*) AS count FROM issues_fts f",
+        "CROSS JOIN issues i ON i.rowid = f.rowid",
         "WHERE i.project_id IN (?, ?)",
         "  AND i.deleted_at IS NULL",
         "  AND i.archived_at IS NULL",
