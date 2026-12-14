@@ -1,7 +1,8 @@
-import type { Member } from "@filigree/domain";
+import type { Attachment, Member } from "@filigree/domain";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import type { Attachment } from "@filigree/domain";
+import { describe, expect, it, vi } from "vitest";
 import { FileContext, type FileResolver } from "./file-context";
 import { Markdown } from "./markdown";
 
@@ -163,6 +164,37 @@ describe("Markdown", () => {
       const root = renderWith("![gone](/api/w/ws1/files/a3) [other](/api/w/ws2/files/a2)");
       expect(root.textContent?.match(/File removed/g)).toHaveLength(2);
       expect(root.querySelector("img, a, video")).toBeNull();
+    });
+
+    it("opens the viewer on a plain click, and leaves a Ctrl-click to the browser", () => {
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+      const open = vi.fn();
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      act(() =>
+        root.render(
+          <FileContext.Provider value={{ ...resolver, open }}>
+            <Markdown source="[spec](/api/w/ws1/files/a2) ![shot](/api/w/ws1/files/a1)" members={members} />
+          </FileContext.Provider>,
+        ),
+      );
+      const click = (el: Element, init: MouseEventInit) => {
+        const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init });
+        act(() => void el.dispatchEvent(event));
+        return event;
+      };
+      const link = host.querySelector('a[href="/api/w/ws1/files/a1"]')!;
+      const plain = click(link, {});
+      expect(plain.defaultPrevented).toBe(true);
+      expect(open).toHaveBeenCalledExactlyOnceWith("a1");
+      open.mockClear();
+      const ctrl = click(link, { ctrlKey: true });
+      expect(ctrl.defaultPrevented).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+      expect(click(host.querySelector('a[href="/api/w/ws1/files/a2"]')!, {}).defaultPrevented).toBe(true);
+      act(() => root.unmount());
+      host.remove();
     });
 
     it("keeps a file link as a plain link, and an image as an img, with no context", () => {

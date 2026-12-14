@@ -27,15 +27,19 @@ export function parseFileUrl(url: string): { workspaceId: string; attachmentId: 
   }
 }
 
-/** The markdown that references `a`: an image for an image, a link for anything else. */
-export function referenceFor(workspaceId: string, a: Pick<Attachment, "id" | "name" | "contentType">): string {
-  const label = a.name.replace(/[\\[\]]/g, "\\$&").replace(/\r\n|[\r\n]/g, " ");
-  return `${a.contentType.startsWith("image/") ? "!" : ""}[${label}](${fileUrl(workspaceId, a.id)})`;
+/** `name` as markdown link or image text: `\`, `[` and `]` escaped, line breaks a space. */
+function escapeLabel(name: string): string {
+  return name.replace(/[\\[\]]/g, "\\$&").replace(/\r\n|[\r\n]/g, " ");
 }
 
-/** The line shown while a file uploads. Its empty target makes it an image with no source, which renders nothing. */
+/** The markdown that references `a`: an image for an image, a link for anything else. */
+export function referenceFor(workspaceId: string, a: Pick<Attachment, "id" | "name" | "contentType">): string {
+  return `${a.contentType.startsWith("image/") ? "!" : ""}[${escapeLabel(a.name)}](${fileUrl(workspaceId, a.id)})`;
+}
+
+/** The line shown while a file uploads. Its empty target is no image, so the renderer shows its alt text as plain text. */
 export function uploadingPlaceholder(name: string): string {
-  return `![Uploading ${name}…]()`;
+  return `![Uploading ${escapeLabel(name)}\u2026]()`;
 }
 
 /**

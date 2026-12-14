@@ -19,7 +19,11 @@ describe("file references", () => {
   });
 
   it("names the uploading placeholder", () => {
-    expect(uploadingPlaceholder("x.png")).toBe("![Uploading x.png…]()");
+    expect(uploadingPlaceholder("x.png")).toBe("![Uploading x.png\u2026]()");
+  });
+
+  it("escapes the name in the placeholder as in a reference", () => {
+    expect(uploadingPlaceholder("a]b[c\\d\ne.png")).toBe("![Uploading a\\]b\\[c\\\\d e.png\u2026]()");
   });
 
   it("inserts a block on its own line", () => {
