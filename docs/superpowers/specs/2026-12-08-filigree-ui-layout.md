@@ -64,6 +64,8 @@ Operate surface: people come to finish a task. Familiar tracker patterns beat no
 - Layout switch: list / board icon toggle.
 - **New issue**: the one primary button on the page. Opens the create dialog with this project preselected.
 - Below 768px: title row + one icon row; the filter box collapses to an icon.
+- Header tools (filter box, Filter, Display, layout switch) sit inline with the title from 1024px. Below 1024px they take their own row.
+- Manual order exists on the board only. The list has no manual order, and its Display menu does not offer it.
 
 ## 3. List view
 
@@ -149,4 +151,4 @@ The look is set in [`DESIGN.md`](../../../DESIGN.md) (repo root): the Survey She
 
 ## 9. Accessibility floor (applies now)
 
-Every icon-only control has an accessible name; every picker is keyboard-operable (Radix); focus is always visible; rows and cards are links (the title is the accessible name, the key is read first); colour is never the only signal for status or priority (icon shape differs); targets ≥ 32px on desktop rows, ≥ 44px on touch.
+Every icon-only control has an accessible name; every picker is keyboard-operable (Radix); focus is always visible; rows and cards are links (the title is the accessible name, the key is read first); colour is never the only signal for status or priority (icon shape differs); rows are 40px; in-row controls (checkbox, pickers) have a hit area of ≥ 24px (WCAG 2.5.8 AA; 32px would overlap at 27px spacing); targets on touch are ≥ 44px.

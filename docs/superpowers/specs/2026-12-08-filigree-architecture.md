@@ -63,13 +63,15 @@ The client is a single-page app served as Workers static assets. Speed comes fro
 
 ## Speed rules
 
-A page change appears within one frame (16 ms), because nothing between a click and the new page waits on the network. Gateweave Track, also on Cloudflare Workers, breaks this rule: each page change waits for session and workspace lookups in D1, and takes 0.45 to 1.25 s.
+A page change appears within one frame, because nothing between a click and the new page waits on the network. Gateweave Track, also on Cloudflare Workers, breaks this rule: each page change waits for session and workspace lookups in D1, and takes 0.45 to 1.25 s.
 
 - No network request between a click and the new page. Every page draws from the local store; the server is contacted only in the background, to sync and save changes.
 - Check sign-in once, when the app opens and when the WebSocket connects. If the session has expired, the server closes the connection and the app goes to the sign-in page.
 - Keep workspace details (name, role, settings) in the local store, like issues. Never fetch them per page.
 - Ship page code with the app or preload it, so a click never waits on a JavaScript download.
-- An automated browser test measures click-to-new-page time on a large test workspace and fails the build above one frame.
+- An automated browser test measures click-to-new-page time on a large test workspace. Issue pages and the Inbox must paint in the first frame after the input with no refresh missed (≥ 95 % per run); list pages and palette → issue have a 33 ms p95 on the 10,000-issue seed. No network request between an input and the new page; a page may fetch after it is shown. Measured from the input event to after the destination frame's paint.
+
+*2026-12-14 (user ruling, plan Task 2.8): the single 16 ms click-to-page budget became the two-part budget above. Issue pages take 11–15 ms of work, so a real input that lands late in a refresh can still paint one refresh later.*
 
 ## Sync layer
 
@@ -194,10 +196,10 @@ Everything around the core also runs on Cloudflare, with no outside services.
 | Config and routing | Workers KV | Deployment settings; each workspace's Durable Object is found by name, so routing needs no KV writes |
 | Scheduled work | Cron Triggers | Sync log pruning, cleanup, SLA checks (5 cron triggers per account on Free) |
 | Product analytics | Workers Analytics Engine (100,000 data points a day on Free) | Keep analytics off the workspace databases |
-| Observability | Workers Logs and Tail Workers; browser errors posted to a Worker endpoint and counted in Workers Analytics Engine | Trace each sync transaction by its ID |
+| Observability | Workers Logs (Tail Workers are Workers Paid only: Cloudflare refused them with code 100150 on 2026-12-13, so the CPU gate moves to Workers Logs, plan Task 2.10); browser errors posted to a Worker endpoint and counted in Workers Analytics Engine | Trace each sync transaction by its ID |
 | Email | Cloudflare Email Service (beta), to addresses verified in the deployer's account only | Sending to anyone else needs the Paid plan, so the design doesn't rely on email |
 
-*2026-12-13 (user ruling, plan Task 2.4): in-app notifications do not use Queues. The Durable Object that commits a change writes the notification rows itself, after the commit (after a project split, the workspace object writes them from the host's outbox), because at one Queue message per change the 10,000 Queue operations a day run out at about 3,333 changes, below the planned 5,000 edits a day. The Wrangler config therefore declares no Queue.*
+*2026-12-13 (user ruling, plan Task 2.4): in-app notifications do not use Queues. The Durable Object that commits a change writes the notification rows itself, after the commit (after a project split, the workspace object writes them from the host's outbox), because at one Queue message per change the 10,000 Queue operations a day run out at about 3,333 changes, below the planned edits a day (5,000 then; 4,900 since Task 2.4's measurement). The Wrangler config therefore declares no Queue.*
 
 *2026-12-13 (user ruling, plan Task 2.3): attachments no longer use presigned URLs straight from the browser. R2 has no blocking spend limit and budget alerts only send email, so the Worker streams every file through its binding and stops at its own caps (decision 0006).*
 
