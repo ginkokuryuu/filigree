@@ -28,7 +28,7 @@ export default defineConfig({
         test: { name: "sync", root: "packages/sync", passWithNoTests: true },
       },
       {
-        test: { name: "query", root: "packages/query", passWithNoTests: true },
+        test: { name: "query", root: "packages/query" },
       },
       {
         // Unit tests only: the Playwright specs in apps/web/e2e run through `pnpm e2e`.
