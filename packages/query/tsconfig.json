@@ -1,4 +1,8 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // The perf test imports @filigree/seed, whose sources import each other with `.ts` extensions.
+    "allowImportingTsExtensions": true
+  },
   "include": ["src", "test"]
 }

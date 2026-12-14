@@ -28,7 +28,10 @@ export default defineConfig({
         test: { name: "sync", root: "packages/sync", passWithNoTests: true },
       },
       {
-        test: { name: "query", root: "packages/query" },
+        // The client compiler's 10,000-issue timing (Task 3.3) needs an otherwise idle machine too: under the
+        // full suite's load the same filter ran 3x slower. The query tests take about two seconds, so the whole
+        // project runs last, after the CPU-timing group.
+        test: { name: "query", root: "packages/query", sequence: { groupOrder: 2 } },
       },
       {
         // Unit tests only: the Playwright specs in apps/web/e2e run through `pnpm e2e`.

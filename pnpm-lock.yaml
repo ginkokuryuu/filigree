@@ -343,6 +343,10 @@ importers:
       '@filigree/domain':
         specifier: workspace:*
         version: link:../domain
+    devDependencies:
+      '@filigree/seed':
+        specifier: workspace:*
+        version: link:../../tools/seed
 
   packages/sync:
     dependencies:

@@ -78,6 +78,34 @@ client predicate and the SQL compiler only compare those, so they cannot disagre
   - Open ends are `EPOCH_MIN`/`EPOCH_MAX` (the Date limits), so every bound is a finite number.
   - Defensive: an invalid ISO date (the parser already rejects them) matches nothing and never throws.
 
+## Matching
+
+Two compilers turn a `ResolvedQuery` into a match: `compileToPredicate` (`packages/query/src/compile-client.ts`, a
+predicate over the local store) and the SQL + FTS5 compiler (Task 3.4). They must return the same issues (Task 3.5), so
+each rule below says what both do.
+
+- **Logic is two-valued.** A missing assignee or label counts as "not in the list", never as unknown, so
+  `-assignee: ana` matches unassigned issues and `-label: bug` matches unlabelled ones. In SQL, guard every comparison
+  on a nullable column (`assignee_id IS NOT NULL AND assignee_id IN (...)`) so `NOT` never meets a NULL.
+- **Empty lists.** An empty `ids`/`values`/`ranges` list is false; `not` of it is true. `and[]` is true, `or[]` is false.
+- **Fields.** `project`, `state`, `reporter`: the column is in `ids`. `assignee`: in `ids`, or unassigned when `none`.
+  `label`: the issue carries any of `ids`, or has no labels when `none`. `priority`: in `values`. Dates:
+  `from <= t < to` for any range.
+- **Deleted and archived.** A deleted issue never matches. An archived issue matches only with `includeArchived` (server
+  search, Task 3.6). Both are checked outside the query, so negation never brings them back.
+- **Free text.** Text matches the issue's title and description, tokenized like FTS5 `unicode61 remove_diacritics 2`
+  (`tokenize`, a port of SQLite's own tables, `packages/query/src/tokenize.ts`). Every term must match.
+  - A term ending in `*` is a prefix term; that `*` is removed before tokenizing. Any other `*`, quote or FTS5 operator
+    is an ordinary separator.
+  - A term that tokenizes to nothing (`!!!`, `*`) is dropped. A text node with no terms left is true (`-!!!` matches
+    nothing).
+  - One token: it is a token of the title or the description (a prefix term: some token starts with it).
+  - Several tokens (`foo-bar`, `"foo bar"`): a phrase. The tokens are adjacent and in order within one column. A prefix
+    term's last token is a prefix. FTS5: `"foo bar"` and `"foo ba" *`.
+  - A term carrying an issue key (`WEB-12`) also matches that issue: same project and `String(number)` equal to the
+    digits; with `*`, `String(number)` starts with them. Digits compare as text, so `WEB-012` names no issue. An issue
+    with no number yet (a pending create, client only) never matches by key.
+
 ## Errors
 
 The parser stops at the first error and reports `{ message, offset }`, with `0 <= offset <= input.length`. The message

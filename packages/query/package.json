@@ -10,5 +10,8 @@
   },
   "dependencies": {
     "@filigree/domain": "workspace:*"
+  },
+  "devDependencies": {
+    "@filigree/seed": "workspace:*"
   }
 }
