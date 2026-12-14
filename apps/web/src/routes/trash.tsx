@@ -3,18 +3,25 @@
 // with Restore. Read from the local store: every client keeps a deleted issue (the snapshot includes it), so
 // opening the Trash makes no request (Task 2.8), and a restore is an ordinary change every client applies. A row
 // opens the issue's own page, read-only under "In Trash · Restore". A viewer sees the Trash but restores nothing.
+// Virtualized as the issue list is (TanStack Virtual, the same row height, remembered size and deferred overscan):
+// with a few hundred deleted issues, mounting every row cost about 85 ms a visit (fix round 1, perf-trash.spec.ts).
 import { workspaceObjectName } from "@filigree/sync";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { RotateCcw } from "lucide-react";
 import { observer } from "mobx-react-lite";
+import { useRef } from "react";
 import { toast } from "sonner";
 import { IssueLink, issueKeyLabel } from "@/components/issues/issue-row";
 import { canEditIssues } from "@/components/issues/pickers";
 import { StatusIcon } from "@/components/issues/status-icon";
 import { restoreIssue } from "@/components/issues/trash-actions";
+import { rememberedRect, ROW_PX, TOUCH_PX, useDeferredOverscan } from "@/components/issues/virtual-issue-list";
 import { MemberAvatar } from "@/components/member-avatar";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
+import { useMediaQuery } from "@/lib/use-media-query";
 import { cn, formatAge, formatFullDate, formatRelative } from "@/lib/utils";
+import type { IssueView } from "@/store/workspace-store";
 import { useWorkspace } from "@/lib/workspace-runtime";
 
 /** The row grid: status, key (from 640px), title, deleted by (from 768px), when, Restore. The list's columns and gaps. */
@@ -36,7 +43,6 @@ const TrashRow = observer(function TrashRow({ issueId, mayRestore }: { issueId: 
   };
   return (
     <div
-      role="listitem"
       data-issue-id={issue.id}
       className={cn(
         TRASH_GRID,
@@ -80,13 +86,9 @@ export const TrashPage = observer(function TrashPage() {
   return (
     <>
       <PageHeader title="Trash" count={firstLoad ? undefined : issues.length} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1">
         {issues.length > 0 ? (
-          <div role="list" aria-label="Deleted issues">
-            {issues.map((issue) => (
-              <TrashRow key={issue.id} issueId={issue.id} mayRestore={mayRestore} />
-            ))}
-          </div>
+          <TrashList issues={issues} mayRestore={mayRestore} />
         ) : firstLoad ? null : (
           <p className="max-w-prose px-4 py-10 text-sm text-ink-2">
             The Trash is empty. An issue you delete waits here, with its comments and history, until someone restores it.
@@ -96,3 +98,36 @@ export const TrashPage = observer(function TrashPage() {
     </>
   );
 });
+
+/** The rows, virtualized: only those in view (and, from the second frame, the overscan) are in the DOM. */
+function TrashList({ issues, mayRestore }: { issues: readonly IssueView[]; mayRestore: boolean }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const coarse = useMediaQuery("(pointer: coarse)");
+  const overscan = useDeferredOverscan();
+  const virtualizer = useVirtualizer({
+    count: issues.length,
+    getScrollElement: () => scroller.current,
+    estimateSize: () => (coarse ? TOUCH_PX : ROW_PX),
+    getItemKey: (i) => issues[i]!.id,
+    ...rememberedRect(),
+    overscan,
+  });
+  return (
+    <div ref={scroller} className="h-full overflow-y-auto [overflow-anchor:none]">
+      <div role="list" aria-label="Deleted issues" className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        {virtualizer.getVirtualItems().map((v) => (
+          <div
+            key={v.key}
+            role="listitem"
+            aria-setsize={issues.length}
+            aria-posinset={v.index + 1}
+            className="absolute top-0 left-0 w-full"
+            style={{ height: v.size, transform: `translateY(${v.start}px)` }}
+          >
+            <TrashRow issueId={issues[v.index]!.id} mayRestore={mayRestore} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

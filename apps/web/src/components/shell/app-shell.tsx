@@ -59,8 +59,9 @@ function useShellKeymap() {
     pick: (field, issueId) => {
       const result = openPickerOn(issueId, field);
       if (result !== "missing") return result === "opened";
-      // A deleted issue takes no change (Task 3.8).
-      if (!canEditIssues(store, user.id) || store.issues.get(issueId)?.deletedAt !== null) return false;
+      // A missing issue, or a deleted one (it takes no change, Task 3.8): nothing to pick.
+      const issue = store.issues.get(issueId);
+      if (!canEditIssues(store, user.id) || issue === undefined || issue.deletedAt !== null) return false;
       palette.open({ page: field, issueId });
       return true;
     },

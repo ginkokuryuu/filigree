@@ -1,7 +1,8 @@
 import type { Op } from "@filigree/sync";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { archiveIssue, deleteIssue, restoreIssue, UNDO_MS } from "./trash-actions";
+import { UNDO_MS } from "@/lib/undo";
+import { archiveIssue, deleteIssue, restoreIssue } from "./trash-actions";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
 

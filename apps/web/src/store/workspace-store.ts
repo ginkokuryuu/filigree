@@ -489,13 +489,22 @@ export class WorkspaceStore {
     return this.visibleNotifications;
   }
 
-  /** Observable: the unread count as the server last said, less the pending reads of rows it counted unread. */
+  /**
+   * Observable: the unread count as the server last said, less the pending reads of rows it counted unread, and
+   * less the loaded unread rows whose issue is in the Trash (Task 3.8: the Inbox hides them, so nothing could clear
+   * them; a restore counts them again). An unread row on a deleted issue that is not loaded yet (an older page)
+   * still counts: a known limit until the purge (Task 4.2) deletes its issue's notifications.
+   */
   get unreadCount(): number {
-    let pendingReads = 0;
+    let uncounted = 0;
     for (const [id, n] of this.visibleNotifications) {
-      if (n.readAt !== null && this.confirmedNotifications.get(id)?.readAt === null) pendingReads++;
+      if (n.readAt !== null) {
+        if (this.confirmedNotifications.get(id)?.readAt === null) uncounted++;
+      } else if (this.visible.issue.get(n.issueId)?.deletedAt != null) {
+        uncounted++;
+      }
     }
-    return Math.max(0, this.serverUnread - pendingReads);
+    return Math.max(0, this.serverUnread - uncounted);
   }
 
   /** Observable: whether the first page of notifications has arrived. */

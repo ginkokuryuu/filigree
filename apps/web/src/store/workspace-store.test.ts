@@ -1075,6 +1075,22 @@ describe("notifications", () => {
     ops: [{ kind: "notification.markRead", createdAt: 100, id }],
   });
 
+  it("the unread count leaves out a loaded notification whose issue is deleted, and counts it again on restore", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    store.loadNotificationPage({ items: [note("n1"), note("n2", { issueId: "i2", projectId: "p2" }), note("n3", { readAt: 50 })], nextCursor: null, unread: 2 }, { older: false, keepUnread: false });
+    expect(store.unreadCount).toBe(2);
+    // Deleted (here optimistically, then confirmed): its unread notification no longer counts; a read one never did.
+    store.applyLocal({ id: "tx-del", projectId: "p1", ops: [{ kind: "issue.delete", issueId: "i1" }] });
+    expect(store.unreadCount).toBe(1);
+    store.confirm(ack("tx-del", 11));
+    store.applyChanges(W, [change({ syncId: 11, txId: "tx-del", action: "update", data: { deletedAt: 70, deletedBy: ME, updatedAt: 70 } })]);
+    expect(store.unreadCount).toBe(1);
+    // Restored: it counts again.
+    store.applyChanges(W, [change({ syncId: 12, action: "update", data: { deletedAt: null, deletedBy: null, updatedAt: 80 } })]);
+    expect(store.unreadCount).toBe(2);
+  });
+
   it("a page and a push merge by id, and a pending markRead shows at once and rolls back", async () => {
     const { store } = await newStore();
     expect(store.notificationsLoaded).toBe(false);

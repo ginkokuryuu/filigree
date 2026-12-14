@@ -34,13 +34,14 @@ export default defineConfig({
   // http://localhost and WebKit does not.
   // channel "chromium" needs the full browser: CI must run `playwright install --with-deps chromium`.
   projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" }, testIgnore: "perf.spec.ts" },
+    { name: "chromium", use: { ...devices["Desktop Chrome"], channel: "chromium" }, testIgnore: ["perf.spec.ts", "perf-trash.spec.ts"] },
     // The click-to-page budgets (Task 2.8): alone on the machine (after every other spec, one worker), never retried
     // (a retry would be a second chance at the gate), and run `PERF_REPEAT` times (default 1) to see the spread.
     {
       name: "perf",
       use: { ...devices["Desktop Chrome"], channel: "chromium" },
-      testMatch: "perf.spec.ts",
+      // perf-trash.spec.ts: the Trash timed as a list page with 300 deleted issues (Task 3.8).
+      testMatch: ["perf.spec.ts", "perf-trash.spec.ts"],
       dependencies: ["chromium"],
       workers: 1,
       retries: 0,

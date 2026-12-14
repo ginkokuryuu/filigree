@@ -20,6 +20,7 @@ import { ReadOnlyIssue, useCanEdit } from "@/components/issues/pickers";
 import { Button } from "@/components/ui/button";
 import { attachmentsOn } from "@/lib/session";
 import { uploadAttachment } from "@/lib/upload";
+import { UNDO_MS } from "@/lib/undo";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
 
@@ -83,8 +84,8 @@ function useUploads(workspaceId: string, issueId: string, canAdd: boolean): Uplo
 
 export { formatBytes };
 
-/** How long "Attachment removed · Undo" waits before the removal is sent (layout spec §6). */
-export const REMOVE_UNDO_MS = 5_000;
+/** How long "Attachment removed · Undo" waits before the removal is sent: the shared Undo window (layout spec §6). */
+export const REMOVE_UNDO_MS = UNDO_MS;
 
 interface PendingRemoval {
   issueId: string;

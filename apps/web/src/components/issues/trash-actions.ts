@@ -4,10 +4,7 @@
 // is pending, so a sign-out or a closed tab inside the toast's window loses nothing.
 import type { Op, TxId } from "@filigree/sync";
 import { toast } from "sonner";
-import { REMOVE_UNDO_MS } from "./attachments";
-
-/** How long the Undo toast stays: the attachment toast's window (layout §6). */
-export const UNDO_MS = REMOVE_UNDO_MS;
+import { UNDO_MS } from "@/lib/undo";
 
 type Client = { mutate(ops: Op[]): TxId };
 type IssueRef = { id: string };

@@ -45,6 +45,10 @@ export const seedRowSchemas = {
     updated_at: ms,
     // Optional for rows written before Task 2.1 (e2e specs, older seed files).
     priority: z.literal(PRIORITIES).default(0),
+    // Task 3.8; optional (live, not archived). The Trash timing spec (e2e/perf-trash.spec.ts) seeds deleted issues.
+    deleted_at: ms.nullable().default(null),
+    deleted_by: id.nullable().default(null),
+    archived_at: ms.nullable().default(null),
   }),
   labels: z.object({ id, name: z.string().min(1).max(50), color: z.enum(LABEL_COLORS), archived_at: ms.nullable() }),
   issue_labels: z.object({ issue_id: id, label_id: id, project_id: id }),
@@ -100,13 +104,30 @@ const UPSERTS: { [T in SeedTable]: { sql: string; columns: readonly (keyof SeedR
     columns: ["id", "project_id", "name", "category", "position"],
   },
   issues: {
-    sql: `INSERT INTO issues (id, project_id, number, title, description, state_id, assignee_id, creator_id, created_at, updated_at, priority)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    sql: `INSERT INTO issues (id, project_id, number, title, description, state_id, assignee_id, creator_id, created_at, updated_at, priority,
+            deleted_at, deleted_by, archived_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (id) DO UPDATE SET project_id = excluded.project_id, number = excluded.number,
           title = excluded.title, description = excluded.description, state_id = excluded.state_id,
           assignee_id = excluded.assignee_id, creator_id = excluded.creator_id, created_at = excluded.created_at,
-          updated_at = excluded.updated_at, priority = excluded.priority`,
-    columns: ["id", "project_id", "number", "title", "description", "state_id", "assignee_id", "creator_id", "created_at", "updated_at", "priority"],
+          updated_at = excluded.updated_at, priority = excluded.priority, deleted_at = excluded.deleted_at,
+          deleted_by = excluded.deleted_by, archived_at = excluded.archived_at`,
+    columns: [
+      "id",
+      "project_id",
+      "number",
+      "title",
+      "description",
+      "state_id",
+      "assignee_id",
+      "creator_id",
+      "created_at",
+      "updated_at",
+      "priority",
+      "deleted_at",
+      "deleted_by",
+      "archived_at",
+    ],
   },
   labels: {
     sql: `INSERT INTO labels (id, name, color, archived_at) VALUES (?, ?, ?, ?)

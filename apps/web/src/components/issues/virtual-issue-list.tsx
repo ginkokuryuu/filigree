@@ -2,7 +2,7 @@
 // pointers), 34px group bands that stick while their rows scroll, overscan 10 (from the frame after the
 // list first draws). Only the rows in view are in the DOM, so a 10,000-issue project renders a few dozen.
 // Groups come from `groupIssues` as ids; each row reads its own issue from the store.
-import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range, type Rect } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range, type Rect, type VirtualizerOptions } from "@tanstack/react-virtual";
 import { ChevronDown, Plus } from "lucide-react";
 import { reaction } from "mobx";
 import { observer } from "mobx-react-lite";
@@ -23,14 +23,43 @@ import { PriorityIcon } from "./priority-icon";
 import { StatusIcon } from "./status-icon";
 
 /** Rows and group bands (DESIGN.md: 40px and 34px; 44px on coarse pointers). */
-const ROW_PX = 40;
+export const ROW_PX = 40;
 const GROUP_PX = 34;
-const TOUCH_PX = 44;
+export const TOUCH_PX = 44;
 export const OVERSCAN = 10;
-
 
 /** The scroll area's size the last time a list measured it. */
 let lastRect: Rect | null = null;
+
+/**
+ * A virtualizer's `initialRect` and `observeElementRect`: the size the last list was shown at, so a list opened
+ * again (this one, or the Trash) renders its rows in its first pass instead of rendering none, measuring and
+ * rendering again (Task 2.8: one frame).
+ */
+export function rememberedRect(): Pick<VirtualizerOptions<HTMLDivElement, Element>, "initialRect" | "observeElementRect"> {
+  return {
+    initialRect: lastRect ?? { width: window.innerWidth, height: window.innerHeight },
+    observeElementRect: (instance, cb) =>
+      observeElementRect(instance, (rect) => {
+        lastRect = rect;
+        cb(rect);
+      }),
+  };
+}
+
+/** The list's overscan: none in the first frame (only the rows in view), `OVERSCAN` from the frame after it. */
+export function useDeferredOverscan(): number {
+  const [overscan, setOverscan] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => (timer = setTimeout(() => setOverscan(OVERSCAN))));
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, []);
+  return overscan;
+}
 
 
 /** What the page can ask of the list: the legend strip's jump. */
@@ -148,28 +177,13 @@ export const VirtualIssueList = observer(function VirtualIssueList({
   const barSpace = bulkBarSpace.get();
   // The first frame draws the rows in view only; the overscan follows right after it (Task 2.8: a page change
   // fits in one frame, and the rows out of view are not part of what the user sees change).
-  const [overscan, setOverscan] = useState(0);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => (timer = setTimeout(() => setOverscan(OVERSCAN))));
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
-  }, []);
+  const overscan = useDeferredOverscan();
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scroller.current,
     estimateSize: (i) => (coarse ? TOUCH_PX : items[i]?.kind === "group" ? GROUP_PX : ROW_PX),
     getItemKey: (i) => keys[i]!,
-    // The list's size when it was last shown, so a list opened again renders its rows in its first pass
-    // instead of rendering none, measuring and rendering again (Task 2.8: one frame).
-    initialRect: lastRect ?? { width: window.innerWidth, height: window.innerHeight },
-    observeElementRect: (instance, cb) =>
-      observeElementRect(instance, (rect) => {
-        lastRect = rect;
-        cb(rect);
-      }),
+    ...rememberedRect(),
     overscan,
     rangeExtractor,
     // A row scrolled to the top stops under the sticky group band, not behind it; one scrolled to the bottom
