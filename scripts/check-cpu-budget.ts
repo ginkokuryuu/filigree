@@ -20,14 +20,18 @@
 // seconds, and the runner's clock can differ from it (a request sent at 01:28:57.012 by a laptop's clock had
 // 01:28:56), so the window is widened by `SKEW_MS` on each side, then to whole seconds. load-staging.ts keeps
 // 5 s quiet before `--since`, so the widened window takes in no warm-up. Rows take a minute or two to become
-// queryable: the check first waits, up to 5 minutes, until each dataset's rows stand for at least the
-// invocations the load made (`--worker-invocations`, `--object-invocations`), and fails if they never do. Other
+// queryable: the check first waits, up to 5 minutes, polling every 15 s, until each dataset's rows stand for at
+// least the invocations the load made (`--worker-invocations`, `--object-invocations`). The sampled estimate can
+// stay a little below that count for good, so a sampled dataset (rows stand for more invocations than there are
+// rows) is also settled once its stored row count has not grown over two consecutive polls and the rows stand for
+// at least 90 % of the load. It fails at the deadline otherwise (rows still growing, under 90 %, or an exact count
+// that never arrived). Other
 // traffic to the script in the window is judged too: keep staging quiet during a run.
 //
 // The token needs Account Analytics Read. CLOUDFLARE_API_BASE_URL overrides the API base (as for wrangler).
 // A bad argument exits 2 with the usage.
 import { parseArgs } from "node:util";
-import { COLD_CAP_US, evaluateGate, invocationFromRow, OVER_LIMIT_SHARE, WARM_CAP_US, WARM_LIMIT_US, waitDecision, type Invocation, type Source } from "./cpu-gate.ts";
+import { COLD_CAP_US, evaluateGate, invocationFromRow, OVER_LIMIT_SHARE, WARM_CAP_US, WARM_LIMIT_US, waitDecision, type DatasetCount, type Invocation, type Poll, type Source } from "./cpu-gate.ts";
 
 /** The SQL API's largest page. */
 const MAX_ROWS = 10_000;
@@ -103,17 +107,30 @@ async function query<T>(sql: string): Promise<T[]> {
   return (JSON.parse(text) as { data: T[] }).data;
 }
 
-/** The invocations the window's rows stand for: on these sampled datasets `count()` sums `sampleInterval`. */
-const represented = async (source: Source) =>
-  Number((await query<{ n: number | string }>(`SELECT count() AS n FROM ${DATASET[source]} WHERE ${where}`))[0]?.n ?? 0);
+/**
+ * One dataset's rows in the window: how many are stored, and the invocations they stand for (the sum of their
+ * `sampleInterval`, which is what `count()` returns on these sampled datasets). The SQL API has no raw row count
+ * (`count(*)` is weighted too), so the intervals are read and counted here; the page limit is checked as for the
+ * rows themselves.
+ */
+const counts = async (source: Source): Promise<DatasetCount> => {
+  const rows = await query<{ sampleInterval: number | string }>(`SELECT sampleInterval FROM ${DATASET[source]} WHERE ${where} LIMIT ${MAX_ROWS}`);
+  if (rows.length >= MAX_ROWS) fail(`${MAX_ROWS} or more ${source} rows from ${since} to ${until}: too many to check; is the window right?`);
+  return { represented: rows.reduce((sum, r) => sum + Number(r.sampleInterval ?? 1), 0), rows: rows.length };
+};
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const deadline = Date.now() + WAIT_MAX_MS;
+const history: Poll[] = [];
 for (;;) {
-  const now = { worker: await represented("worker"), object: await represented("object") };
-  console.error(`rows so far stand for ${now.worker} of ${expected.worker} Worker and ${now.object} of ${expected.object} object invocations`);
-  const decision = waitDecision(now, expected, Date.now() + POLL_MS > deadline);
+  const now: Poll = { worker: await counts("worker"), object: await counts("object") };
+  history.push(now);
+  console.error(
+    `rows so far: ${now.worker.rows} Worker rows stand for ${now.worker.represented} of ${expected.worker} invocations, ` +
+      `${now.object.rows} object rows for ${now.object.represented} of ${expected.object}`,
+  );
+  const decision = waitDecision(history, expected, Date.now() + POLL_MS > deadline);
   if (decision.action === "fail") fail(decision.reason);
   if (decision.action === "done") {
     console.error(`done waiting: ${decision.reason}`);

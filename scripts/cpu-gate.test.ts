@@ -124,23 +124,66 @@ describe("cpu gate", () => {
 });
 
 describe("cpu gate wait", () => {
-  const expected = { worker: 367, object: 230 };
+  const expected = { worker: 495, object: 365 };
+  /** One poll: what each dataset's rows stand for, and how many rows that is. */
+  const poll = (wRep: number, wRows: number, oRep: number, oRows: number) => ({
+    worker: { represented: wRep, rows: wRows },
+    object: { represented: oRep, rows: oRows },
+  });
 
-  it("done once both datasets' rows stand for at least the load's invocations, before or at the deadline", () => {
-    expect(waitDecision({ worker: 367, object: 230 }, expected, false)).toMatchObject({ action: "done" });
+  it("unsampled: done once both datasets reach the load's invocations, before or at the deadline", () => {
+    expect(waitDecision([poll(495, 495, 365, 365)], expected, false)).toMatchObject({ action: "done" });
     // Other traffic in the window only adds.
-    expect(waitDecision({ worker: 583, object: 569 }, expected, true)).toMatchObject({ action: "done" });
+    expect(waitDecision([poll(583, 583, 569, 569)], expected, true)).toMatchObject({ action: "done" });
   });
 
-  it("a shortfall keeps waiting, then fails at the deadline: the missing rows could be the ones over the limit", () => {
-    expect(waitDecision({ worker: 366, object: 230 }, expected, false)).toEqual({ action: "wait" });
-    expect(waitDecision({ worker: 367, object: 0 }, expected, false)).toEqual({ action: "wait" });
-    const d = waitDecision({ worker: 366, object: 230 }, expected, true);
-    expect(d).toEqual({ action: "fail", reason: "gave up waiting: rows stand for 366 of 367 Worker and 230 of 230 object invocations" });
+  it("unsampled: a shortfall keeps waiting whatever the plateau, then fails at the deadline", () => {
+    const short = [poll(494, 494, 365, 365), poll(494, 494, 365, 365), poll(494, 494, 365, 365)];
+    expect(waitDecision(short, expected, false)).toEqual({ action: "wait" });
+    const d = waitDecision(short, expected, true);
+    expect(d).toEqual({ action: "fail", reason: expect.stringContaining("Worker: rows stand for 494 of 495 invocations, no sampling observed") });
   });
 
-  it("zero rows fails at the deadline", () => {
-    expect(waitDecision({ worker: 0, object: 0 }, expected, true)).toMatchObject({ action: "fail" });
+  it("sampled undercount that plateaus is done (the regression: 490 of 495 never reached it)", () => {
+    const flat = poll(490, 264, 365, 365);
+    expect(waitDecision([poll(480, 250, 365, 365), flat, flat, flat], expected, false)).toMatchObject({ action: "done" });
+    expect(waitDecision([flat, flat, flat], expected, true)).toMatchObject({ action: "done" });
+    // Both datasets sampled and short.
+    const both = poll(490, 264, 364, 200);
+    expect(waitDecision([both, both, both], expected, false)).toMatchObject({ action: "done" });
+  });
+
+  it("sampled: one poll without growth is not yet a plateau", () => {
+    const flat = poll(490, 264, 365, 365);
+    expect(waitDecision([poll(480, 250, 365, 365), flat, flat], expected, false)).toEqual({ action: "wait" });
+    expect(waitDecision([flat], expected, false)).toEqual({ action: "wait" });
+  });
+
+  it("sampled: rows still growing at the deadline fail", () => {
+    const d = waitDecision([poll(400, 200, 365, 365), poll(440, 230, 365, 365), poll(490, 264, 365, 365)], expected, true);
+    expect(d).toEqual({ action: "fail", reason: expect.stringContaining("Worker: rows still growing") });
+  });
+
+  it("sampled: below 90 % of the expected count fails even on a plateau", () => {
+    const low = poll(445, 240, 365, 365);
+    expect(waitDecision([low, low, low], expected, false)).toEqual({ action: "wait" });
+    const d = waitDecision([low, low, low], expected, true);
+    expect(d).toEqual({ action: "fail", reason: expect.stringContaining("Worker: rows stand for 445 of 495 invocations, under 90 %") });
+    // Exactly 90 % passes.
+    const edge = poll(446, 240, 365, 365);
+    expect(waitDecision([edge, edge, edge], expected, false)).toMatchObject({ action: "done" });
+  });
+
+  it("a dataset with no rows fails at the deadline", () => {
+    const none = poll(0, 0, 0, 0);
+    expect(waitDecision([none, none, none], expected, false)).toEqual({ action: "wait" });
+    expect(waitDecision([none, none, none], expected, true)).toMatchObject({ action: "fail" });
+    const noObject = poll(495, 495, 0, 0);
+    expect(waitDecision([noObject, noObject, noObject], expected, true)).toMatchObject({ action: "fail" });
+  });
+
+  it("no object load expected: an empty object dataset does not block", () => {
+    expect(waitDecision([poll(495, 495, 0, 0)], { worker: 495, object: 0 }, false)).toMatchObject({ action: "done" });
   });
 });
 

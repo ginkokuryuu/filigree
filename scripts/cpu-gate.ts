@@ -29,7 +29,9 @@
 // can be sampled away; the printed table shows how many rows stood for how many invocations. Task 2.10's Workers
 // Logs source (head sampling 1) sees every invocation.
 //
-// `waitDecision` decides when the check stops waiting for rows to become queryable.
+// `waitDecision` decides when the check stops waiting for rows to become queryable. The sampled `count()` is an
+// estimate that can land a little below what the load made and stay there (490 of 495 on 2026-12-14), so under
+// sampling the wait ends on a plateau of the raw row count, not on reaching the exact count (it once did, f4cc56d).
 
 /** The Free plan's CPU limit per invocation, in µs: at most `OVER_LIMIT_SHARE` of warm invocations above it. */
 export const WARM_LIMIT_US = 10_000;
@@ -198,24 +200,55 @@ export function evaluateGate(worker: readonly Invocation[], object: readonly Inv
 
 export type Represented = { worker: number; object: number };
 
+/** One dataset at one poll: the invocations its rows stand for (`count()`), and how many stored rows that is. */
+export type DatasetCount = { represented: number; rows: number };
+
+/** One poll of both datasets. */
+export type Poll = { worker: DatasetCount; object: DatasetCount };
+
 export type WaitDecision = { action: "done"; reason: string } | { action: "wait" } | { action: "fail"; reason: string };
 
+/** Under sampling, the share of the expected invocations the rows must stand for before a plateau may end the wait. */
+export const SAMPLED_FLOOR = 0.9;
+/** Under sampling, how many consecutive polls with the same raw row count make a plateau (two without growth). */
+const PLATEAU_POLLS = 3;
+
+/** `null`: this dataset is settled; otherwise why it is not. */
+function datasetShortfall(name: string, history: readonly DatasetCount[], expected: number): string | null {
+  const now = history[history.length - 1]!;
+  if (now.represented >= expected) return null;
+  const of = `${name}: rows stand for ${now.represented} of ${expected} invocations`;
+  // Sampled when the rows stand for more invocations than there are rows. An exact count has no such excuse: a
+  // plateau short of it only means ingestion stopped early, and the missing rows could be the ones over the limit.
+  if (now.represented === now.rows) return `${of}, no sampling observed`;
+  if (now.represented < SAMPLED_FLOOR * expected) return `${of}, under ${SAMPLED_FLOOR * 100} % of them`;
+  const recent = history.slice(-PLATEAU_POLLS);
+  if (recent.length < PLATEAU_POLLS || recent.some((d) => d.rows !== now.rows)) {
+    return `${name}: rows still growing (${now.rows} stored, standing for ${now.represented} of ${expected} invocations)`;
+  }
+  return null;
+}
+
 /**
- * Whether to stop waiting for the window's rows, from the invocations each dataset's rows stand for so far (the
- * SQL API's `count()`, a sum of sample intervals): done once both reach what the load made (other traffic in the
- * window only adds); at the deadline a shortfall fails, because the missing rows could be the ones over the
- * limit.
+ * Whether to stop waiting for the window's rows, from the polls so far (the last is now). A dataset is settled when
+ * its rows stand for at least the invocations the load made (other traffic in the window only adds), or, when it
+ * is sampled (the rows stand for more invocations than there are rows), once its raw row count has not grown over
+ * two consecutive polls and the rows stand for at least 90 % of them: the sampled `count()` is an estimate that can
+ * land below the exact count and stay there. Done when both are settled; otherwise it waits, and at the deadline
+ * fails with each unsettled dataset's reason, because the missing rows could be the ones over the limit.
  */
-export function waitDecision(represented: Represented, expected: Represented, atDeadline: boolean): WaitDecision {
-  if (represented.worker >= expected.worker && represented.object >= expected.object) {
+export function waitDecision(history: readonly Poll[], expected: Represented, atDeadline: boolean): WaitDecision {
+  const unsettled = [
+    datasetShortfall("Worker", history.map((p) => p.worker), expected.worker),
+    datasetShortfall("object", history.map((p) => p.object), expected.object),
+  ].filter((reason): reason is string => reason !== null);
+  const now = history[history.length - 1]!;
+  if (unsettled.length === 0) {
     return {
       action: "done",
-      reason: `rows stand for ${represented.worker} Worker and ${represented.object} object invocations, at least the ${expected.worker} and ${expected.object} the load made`,
+      reason: `rows stand for ${now.worker.represented} Worker and ${now.object.represented} object invocations (${now.worker.rows} and ${now.object.rows} rows) against the ${expected.worker} and ${expected.object} the load made`,
     };
   }
   if (!atDeadline) return { action: "wait" };
-  return {
-    action: "fail",
-    reason: `gave up waiting: rows stand for ${represented.worker} of ${expected.worker} Worker and ${represented.object} of ${expected.object} object invocations`,
-  };
+  return { action: "fail", reason: `gave up waiting: ${unsettled.join("; ")}` };
 }
