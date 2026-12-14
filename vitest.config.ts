@@ -11,8 +11,10 @@ export default defineConfig({
         // The CPU-timing tests (Task 2.5): wall time stands for CPU time only on an otherwise idle machine, so they
         // run in a group of their own, after every other project has finished (`sequence.groupOrder`).
         extends: "apps/worker/vitest.config.ts",
-        // Named *.timing.ts, so the worker project's default include leaves them out.
-        test: { name: "worker-cpu", include: ["test/**/*.timing.ts"], sequence: { groupOrder: 1 } },
+        // Named *.timing.ts, so the worker project's default include leaves them out. One file at a time: timing
+        // files run side by side slow each other down (Task 3.6: search.timing.ts's 5,000-issue load pushed
+        // bulk-cpu.timing.ts over its line), so they must not compete for the CPU.
+        test: { name: "worker-cpu", include: ["test/**/*.timing.ts"], sequence: { groupOrder: 1 }, fileParallelism: false },
       },
       {
         test: { name: "seed", root: "tools/seed", passWithNoTests: true },

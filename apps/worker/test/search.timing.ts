@@ -4,12 +4,8 @@
 // host's search runs synchronously over SQLite with no I/O to wait on, so its wall time here is its CPU time on
 // this machine. Of 9 timed calls after a warm-up, the 8th fastest must be at or under the 7 ms design line
 // (decision 0002). Timed: the worst structured pages, the free-text page that matches about 20 % of the issues
-// (bm25 ranks the whole match set on every page), and facets calls.
-//
-// FIXME (task-3.6-report.md, CPU concern): the cases marked `overLine` measured over the design line on this
-// machine (some over the 10 ms limit), so their line assertion is switched off, never loosened; they still run
-// and log their times. The numbers and the proposed bounds went to the controller. Each scans most of the
-// 5,000 issue rows (about 1 µs a row in rowid order, about 7 µs a row read through an index at random).
+// (bm25 ranks the whole match set on every page), and facets calls. Most of these read most of the 5,000 issue
+// rows (about 1 µs a row in rowid order, about 7 µs a row read through an index at random).
 import { env, runInDurableObject } from "cloudflare:test";
 import { generateWorkspace, PRESETS } from "@filigree/seed";
 import { parseQuery, type FacetField } from "@filigree/query";
@@ -19,22 +15,21 @@ import { facetsHost, searchHost, type HostCursor, type HostSearchPage } from "..
 import { createWorkspace, type Stub } from "./helpers";
 
 const DESIGN_LINE_MS = 7;
+/** The 10 ms CPU limit itself: the line for the one case the controller ruled on (the label facet, below). */
+const HARD_LIMIT_MS = 10;
 const RUNS = 9;
 const ISSUES = 5_000;
 
 const seed = generateWorkspace({ ...PRESETS.perf, issuesPerProject: ISSUES });
 
-/**
- * The 8th fastest of 9 runs is at or under the design line; the clock moved. `overLine`: a case known to measure
- * over it (the FIXME above), timed and logged without the line assertion.
- */
-function expectUnderLine(times: number[], label: string, overLine = false): void {
+/** The 8th fastest of 9 runs is at or under `lineMs` (the design line unless a ruling says otherwise); the clock moved. */
+function expectUnderLine(times: number[], label: string, lineMs = DESIGN_LINE_MS): void {
   const sorted = [...times].sort((x, y) => x - y);
   const runs = `${label} (ms): ${sorted.map((t) => t.toFixed(2)).join(", ")}`;
   console.log(runs);
   expect(sorted, runs).toHaveLength(RUNS);
   expect(sorted[Math.floor(RUNS / 2)], runs).toBeGreaterThan(0);
-  if (!overLine) expect(sorted[RUNS - 2], runs).toBeLessThanOrEqual(DESIGN_LINE_MS);
+  expect(sorted[RUNS - 2], runs).toBeLessThanOrEqual(lineMs);
 }
 
 type Loaded = { stub: Stub; owner: string; reporter: string };
@@ -141,17 +136,17 @@ describe("search RPC CPU", { retry: 2, timeout: 60_000 }, () => {
     // Every issue, first page; labelled issues (EXISTS per row); unlabelled ones with more conditions; rare
     // matches (every row read for a handful); a reporter and an or; then the last keyset page. Each reads the
     // project's rows and sorts the matches by updated_at.
-    const queries: [string, boolean][] = [
-      ["", false],
-      ["-label: empty", true],
-      ["label: empty -assignee: empty priority: low, high", true],
-      ["label: Security priority: urgent created: <2026-04-01", true],
-      [`(state: Todo or label: Bug) -state: Done reporter: "${reporter}"`, true],
+    const queries = [
+      "",
+      "-label: empty",
+      "label: empty -assignee: empty priority: low, high",
+      "label: Security priority: urgent created: <2026-04-01",
+      `(state: Todo or label: Bug) -state: Done reporter: "${reporter}"`,
     ];
-    for (const [q, overLine] of queries) {
+    for (const q of queries) {
       const { times, page } = await timeSearch(q);
       expect(page.mode, q).toBe("keyset");
-      expectUnderLine(times, `structured "${q}" (${page.issues.length} on the page, ${await matches(q)} matches)`, overLine);
+      expectUnderLine(times, `structured "${q}" (${page.issues.length} on the page, ${await matches(q)} matches)`);
     }
     const last = [...seed.issues].sort((a, b) => b.updated_at - a.updated_at || (a.id < b.id ? -1 : 1))[ISSUES - 51]!;
     const deep = await timeSearch("", { kind: "keyset", updatedAt: last.updated_at, id: last.id });
@@ -167,23 +162,26 @@ describe("search RPC CPU", { retry: 2, timeout: 60_000 }, () => {
       const { times, page } = await timeSearch("imp*", { kind: "offset", offset });
       expect(page.ranks).not.toBeNull();
       expect(page.issues).toHaveLength(50);
-      expectUnderLine(times, `free text "imp*" at offset ${offset} (bm25 over ${n} matches)`, true);
+      expectUnderLine(times, `free text "imp*" at offset ${offset} (bm25 over ${n} matches)`);
     }
     const support = await timeSearch("support");
     expectUnderLine(support.times, `free text "support" (bm25 over ${await matches("support")} matches)`);
     const unranked = await timeSearch("-imp*");
     expect(unranked.page.ranks).toBeNull();
-    expectUnderLine(unranked.times, `free text "-imp*" (no rank, ${await matches("-imp*")} matches)`, true);
+    expectUnderLine(unranked.times, `free text "-imp*" (no rank, ${await matches("-imp*")} matches)`);
   });
 
-  it("facets stay under 7 ms CPU", async () => {
-    for (const [q, field, overLine] of [
-      ["", "label", true],
-      ["", "assignee", true],
-      ["imp*", "assignee", false],
-      ["-label: empty", "state", true],
+  it("facets stay under 7 ms CPU (the label facet of every issue under 10 ms)", async () => {
+    for (const [q, field, lineMs] of [
+      // Controller ruling (Task 3.6, task-3.6-report.md "Quiet re-measure"): at 5,000 issues this case measured
+      // 7-9 ms, so it is held to the 10 ms hard limit rather than the 7 ms design line. Task 3.7 counts live
+      // facets on the client, so the server facets path serves only "Include archived" and MCP.
+      ["", "label", HARD_LIMIT_MS],
+      ["", "assignee", DESIGN_LINE_MS],
+      ["imp*", "assignee", DESIGN_LINE_MS],
+      ["-label: empty", "state", DESIGN_LINE_MS],
     ] as const) {
-      expectUnderLine(await timeFacets(q, field), `facets ${field} of "${q}"`, overLine);
+      expectUnderLine(await timeFacets(q, field), `facets ${field} of "${q}"`, lineMs);
     }
   });
 });
