@@ -250,7 +250,7 @@ test("removing an attachment hides it at once, then removes it in both browsers 
   // Hidden here at once, with Undo; nothing is sent yet, so B still has it.
   await expect(attachments(a.page).getByRole("listitem")).toHaveCount(0);
   await expect(a.page.getByText("Attachment removed")).toBeVisible();
-  await expect(a.page.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect(a.page.getByRole("button", { name: "Undo", exact: true })).toBeVisible();
   await expect(attachments(b.page).getByRole("img", { name: "notes.png" })).toBeVisible();
   // Gone from both once the window ends, rows and all: the uploader's finished upload does not come back as
   // "Uploading".
@@ -274,7 +274,7 @@ test("Undo after removing an attachment keeps the file in both browsers", async 
   await expect(attachments(a.page).getByRole("listitem")).toHaveCount(1);
   await attachments(a.page).getByRole("button", { name: "Remove keep.png" }).click();
   await expect(attachments(a.page).getByRole("listitem")).toHaveCount(0);
-  await a.page.getByRole("button", { name: "Undo" }).click();
+  await a.page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(attachments(a.page).getByRole("img", { name: "keep.png" })).toBeVisible();
   // Past the undo window nothing was sent: both still have it, B after a reload too (the server's copy).
   await a.page.waitForTimeout(6_500);

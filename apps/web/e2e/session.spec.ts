@@ -40,7 +40,10 @@ test("a cached user renders at once but syncs only after /api/me confirms them",
   await expect(issueRow(a.page, "Rendered before confirmation")).toBeVisible();
   await a.page.waitForTimeout(1000);
   expect(socketsOpened).toBe(0);
-  await expect(syncStatus(a.page)).toHaveAttribute("data-status", "offline");
+  // Waiting for the first connection reads "Connecting", never "Offline" (final review 2026-12-14).
+  await expect(syncStatus(a.page)).toHaveAttribute("data-status", "connecting");
+  await expect(syncStatus(a.page)).toContainText("Connecting");
+  await expect(syncStatus(a.page)).not.toContainText("Offline");
 
   release();
   await expect(syncStatus(a.page)).toHaveAttribute("data-status", "live", { timeout: 15_000 });
