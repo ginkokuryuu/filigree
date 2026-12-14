@@ -1,6 +1,6 @@
 # 0006: Attachments and avatars through the R2 binding, with Filigree's own guards
 
-Status: **decided 2026-12-13** (user ruling; the daily upload cap of 300 by controller ruling the same day). Built in Task 2.3, measured locally on Miniflare's R2. The staging measurements below are filled in by the controller after the first deploy with `filigree-staging-files`.
+Status: **decided 2026-12-13** (user ruling; the daily upload cap of 300 by controller ruling the same day). Built in Task 2.3, measured locally on Miniflare's R2, then checked on staging with `filigree-staging-files` by the controller (2026-12-13 and 2026-12-14; "Staging" below).
 
 ## Question
 
@@ -71,9 +71,39 @@ One upload writes 6 rows. A day at the cap: 300 × 6 = **1,800 rows, 18 % of dec
 
 Downloads spend the same 100,000 object requests a day that sync uses.
 
-### Staging (controller, after the first deploy with R2)
+### Staging (controller, real R2)
 
-To record here: an upload and a download; the 413 guard; a cap hit with a temporary `USER_UPLOADS_PER_HOUR = 1` dashboard var (removed afterwards); a short-body upload (the 400 `length_mismatch` path on production workerd); one 10 MiB upload and one 10 MiB download with their CPU time from the Tail Worker's points. The CPU cost of streaming through the Worker is not documented; the upload pipes the body natively (one JavaScript write for the sniffed head, then `pipeTo`), so it should stay low, but a warm 10 MiB upload or download over 10 ms blocks the task.
+Run against the persistent `loadtest` workspace as its owner, through a dev session.
+
+**Guards** (2026-12-13):
+
+| Check | Result |
+|---|---|
+| 100 KB PNG upload, then download | 201, then 200; the bytes are identical |
+| Download headers | `X-Content-Type-Options: nosniff`; `Content-Security-Policy: sandbox; default-src 'none'`; `Content-Disposition: inline` for the image; `Cache-Control: private, max-age=31536000, immutable` |
+| Download while signed out | 401 |
+| 11 MiB upload | 413 |
+| SVG upload | 415 |
+| HTML sent as `image/png` | 415 (the type is sniffed, not taken from the header) |
+| 1 KB chunked upload (no `Content-Length` from the client) | accepted, with its exact size: the edge supplies the length |
+| 11 MiB chunked upload | 413 |
+
+**CPU of a 10 MiB file** (2026-12-14, 01:16–01:17 UTC). The source is the SQL API's `events.workersInvocations`: `cpuTimeUs` in µs, and `startupCpuTimeUs`, which is above 0 only on an isolate's first invocation (a cold one; its startup CPU is reported there, not in `cpuTimeUs`). The Tail Worker named here before was retired (Workers Paid only).
+
+| Transfer | Warm | Cold |
+|---|---|---|
+| 10 MiB upload | 5.31 ms and 5.61 ms | 10.28 ms and 10.56 ms |
+| 10 MiB download | 3.63 ms | 7.42–9.93 ms |
+
+Cold invocations also spent 33–46 ms of startup CPU, which is counted apart. Every warm transfer is under the 10 ms limit, which was the blocking rule, and every cold one is under the 50 ms cold cap. The upload pipes the body natively (one JavaScript write for the sniffed head, then `pipeTo`), as expected. `MAX_FILE_BYTES` stays 10 MiB.
+
+The probe files are still on the `loadtest` workspace: 2 of about 101 KB and 4 of 10 MiB, on one issue. Removing them in the UI, or Task 4.2's reconcile, frees the space.
+
+**Still open:**
+
+- **A real cap hit on staging was not run.** Each cap's 429, 503 and 507 path is unit-tested on the Miniflare R2 binding with the limits lowered through vars, and that is accepted for Gate 2 (ruling 2026-12-14).
+- **A short-body upload** (the 400 `length_mismatch` path on production workerd) cannot be sent with `fetch`; it is unit-tested.
+- **The user's R2 budget alert** is not confirmed yet. It is the backstop for what the code cannot count, so the user confirms it at the start of Gate 2.
 
 ## Decision
 

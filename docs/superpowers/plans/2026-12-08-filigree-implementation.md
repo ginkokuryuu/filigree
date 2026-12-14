@@ -93,7 +93,7 @@ filigree/
       src/mcp/                 MCP server + tools (Phase 3)
       src/oauth/               consent page + grant listing (Phase 3)
       src/jobs/                cron housekeeping, Workflows (Phase 4; no Queue consumer module, Task 2.4)
-      src/tail/                Tail Worker (separate wrangler env)
+      src/route-mark.ts        route marks for the CPU gate (the Tail Worker was retired 2026-12-14, Task 2.10)
       test/                    Vitest workers-pool tests
     web/
       src/main.tsx, src/router.tsx
@@ -1005,7 +1005,7 @@ Turn the sync slice into a tracker your own team can use every day, with page ch
 - [ ] **Staging (controller and user steps, before and after the push):**
   - before the push: the user enables R2 on the account and sets a budget alert (e.g. $1); the controller creates `filigree-staging-files` (see Wrangler above);
   - after the push: the controller checks the deploy;
-  - a short manual check: an upload and a download; the 413 guard; a cap hit, by temporarily setting `USER_UPLOADS_PER_HOUR = 1` as a dashboard var (remove it afterwards, or the CI load gets 429s); one 10 MB upload and download, with their CPU time read from the Tail Worker points. The CPU cost of streaming through the Worker is not documented, so it is measured here; a warm 10 MB upload or download over 10 ms is a finding that blocks the task.
+  - a short manual check: an upload and a download; the 413 guard; a cap hit, by temporarily setting `USER_UPLOADS_PER_HOUR = 1` as a dashboard var (remove it afterwards, or the CI load gets 429s); one 10 MB upload and download, with their CPU time read from the SQL API's `events.workersInvocations` (`cpuTimeUs`; the Tail Worker was retired). The CPU cost of streaming through the Worker is not documented, so it is measured here; a warm 10 MB upload or download over 10 ms is a finding that blocks the task. *Done 2026-12-14 (decision 0006, "Staging"): warm 10 MiB upload 5.3–5.6 ms, download 3.6 ms; the cap hit is left to the unit tests, and the budget alert is confirmed at Gate 2.*
   - Record the results in decision 0006.
 - [ ] **Decision record** `docs/decisions/0006-attachments.md`:
   - the binding-only rule;
