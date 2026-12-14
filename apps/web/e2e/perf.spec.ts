@@ -4,8 +4,15 @@
 // This drives 123 navigations (a row, a sidebar link, the breadcrumb, Esc back, J then Enter, the palette, the
 // Inbox), discards the first 3 as warm-up and gates the other 120, 60 of each kind (controller ruling, so a p95 is
 // a real percentile), by kind (the user's rulings of 2026-12-14):
-//   - to an issue page or the Inbox: the new page is painted in the first frame after the click, no frame skipped
-//     (frames = 1), for every one of the 60; the milliseconds are recorded for information;
+//   - to an issue page or the Inbox: the new page is painted in the first frame after the click, with no frame
+//     skipped, for at least 95% of the 60 (57): (a) the app's own count (`nav-end`'s `detail.frames`) is 1, and (b) no frame
+//     interval from the frame before the click to the frame that painted the page is longer than 1.5 refresh
+//     periods (a longer one means the main thread missed a vsync). The refresh period is the median frame interval
+//     over the warm-up, from a rAF loop this test adds to the page (never the app's own code). The milliseconds,
+//     the worst interval and the missed refreshes are recorded for information. The 95% is the controller's documented
+//     fallback: locally (Ryzen 5 5600H, 10 runs plus 7 re-runs, 1,020 navigations) every one met (a), and 15 (1.5%,
+//     at most 2 in a run of 60) missed (b), all J+Enter to an issue, with worst intervals of 26.5-29.6 ms against a
+//     limit of 26.1-26.5 ms (headless Chromium's refresh period here is about 17.5 ms);
 //   - to a list page, and from the palette to an issue: p95 ≤ 33 ms (two frames), on this 10,000-issue seed.
 //
 // Settings is not among the navigations (controller ruling): Settings → Members renders from local data in its
@@ -24,8 +31,11 @@ const PER_KIND = 60;
 const MEASURED = 2 * PER_KIND;
 /** The kinds and their budgets (the user's rulings of 2026-12-14). */
 type Kind = "issue or Inbox" | "list or palette";
-/** Issue pages and the Inbox: painted in the first frame after the click. */
+/** Issue pages and the Inbox: painted in the first frame after the click, and no frame interval over 1.5 refreshes. */
 const ISSUE_FRAMES = 1;
+const MISSED_VSYNC = 1.5;
+/** The share of them that must pass (the controller's documented fallback from "all": see the header). */
+const ISSUE_PASS_SHARE = 0.95;
 /** Lists and palette → issue: p95 in milliseconds. */
 const LIST_P95_MS = 33;
 
@@ -43,6 +53,9 @@ interface NavEnd {
   dialog: boolean;
   /** Frames from the click to the frame that drew the destination (`nav-end`'s detail); 1 is the first frame. */
   frames: number | null;
+  /** The navigation's start (the input event's time) and the frames' times, from the last before it to the painting one. */
+  eventTime: number | null;
+  frameTimes: number[];
 }
 
 /**
@@ -50,13 +63,28 @@ interface NavEnd {
  * on the destination, not on the page it left. Test-only; it wraps `performance.mark`.
  */
 function recordNavEnds() {
-  const w = window as unknown as { __navEnds: NavEnd[] };
+  const w = window as unknown as { __navEnds: NavEnd[]; __frameLog: number[] };
   w.__navEnds = [];
+  // The test's own frame clock: one rAF a frame, recording when each frame's callbacks run. A frame that starts
+  // late (the main thread was busy past a vsync) shows as a long interval.
+  const log: number[] = (w.__frameLog = []);
+  const loop = () => {
+    log.push(performance.now());
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
   const mark = performance.mark.bind(performance);
   performance.mark = (name: string, options?: PerformanceMarkOptions) => {
+    // `nav-start` is still there: `nav-end` is marked before the measure clears both.
+    const eventTime = name === "nav-end" ? (performance.getEntriesByName("nav-start", "mark")[0]?.startTime ?? null) : null;
     const entry = mark(name, options);
     if (name === "nav-end") {
+      // The painting frame is the last one logged: `nav-end` runs in the task right after it.
+      let before = log.length - 1;
+      while (before > 0 && eventTime !== null && log[before]! > eventTime) before--;
       w.__navEnds.push({
+        eventTime,
+        frameTimes: log.slice(before),
         path: location.pathname + location.search,
         heading: document.querySelector("main h1")?.textContent ?? null,
         // On screen: the palette may still be mounted, hidden, until the task after the frame.
@@ -73,6 +101,8 @@ interface Run {
   navs: { name: string; kind: Kind; path: string; heading: string; ms: number; atEnd: NavEnd }[];
   /** Non-WebSocket requests made from the first measured navigation's start to the last one's settling. */
   requests: { type: string; url: string }[];
+  /** The frame intervals logged during the warm-up (ms): their median is the refresh period. */
+  warmUpIntervals: number[];
 }
 
 const nav = (page: Page) => page.getByRole("navigation", { name: "Workspace" });
@@ -193,6 +223,7 @@ async function drive(a: Person): Promise<Run> {
   ];
 
   const navs: Run["navs"] = [];
+  let warmUpIntervals: number[] = [];
   for (let i = 0; i < WARM_UP + MEASURED; i++) {
     const step = cycle[i % cycle.length]!;
     if (i === WARM_UP) counting.on = true;
@@ -214,7 +245,18 @@ async function drive(a: Person): Promise<Run> {
     await page.evaluate(() => (window as unknown as { __nextNav: Promise<void> }).__nextNav);
     const at = await arrive(path);
     expect(await page.evaluate(() => performance.getEntriesByName("nav", "measure").length)).toBe(i + 1);
-    navs.push({ name: step.name, kind: step.kind, ...at, ms: 0, atEnd: { path: "", heading: null, dialog: false, frames: null } });
+    navs.push({
+      name: step.name,
+      kind: step.kind,
+      ...at,
+      ms: 0,
+      atEnd: { path: "", heading: null, dialog: false, frames: null, eventTime: null, frameTimes: [] },
+    });
+    // The refresh period: the median frame interval while the warm-up ran.
+    if (i === WARM_UP - 1) {
+      const log = await page.evaluate(() => (window as unknown as { __frameLog: number[] }).__frameLog);
+      warmUpIntervals = log.slice(1).map((t, j) => t - log[j]!);
+    }
   }
   // Anything a measured navigation started has had time to go out.
   await page.waitForTimeout(500);
@@ -230,13 +272,28 @@ async function drive(a: Person): Promise<Run> {
     n.atEnd = ends[i]!;
   });
   expect(projectName).not.toBe("");
-  return { navs, requests };
+  return { navs, requests, warmUpIntervals };
 }
 
 interface Timings {
   repeat: number;
-  /** Issue pages and the Inbox: each navigation's frames (the gate) and milliseconds (for information). */
-  issue: { frames: number[]; framesHistogram: Record<string, number>; medianMs: number; p95Ms: number; ms: number[] };
+  /** The refresh period (median warm-up frame interval) and the warm-up intervals' spread, in ms. */
+  refresh: { periodMs: number; intervalsP5: number; intervalsP95: number; count: number };
+  /**
+   * Issue pages and the Inbox, per navigation: frames (gate a), the worst frame interval from the frame before the
+   * click to the painting frame and the refreshes missed (gate b), and the milliseconds (for information).
+   */
+  issue: {
+    frames: number[];
+    framesHistogram: Record<string, number>;
+    worstIntervalMs: number[];
+    missed: number[];
+    missedHistogram: Record<string, number>;
+    passed: number;
+    medianMs: number;
+    p95Ms: number;
+    ms: number[];
+  };
   /** Lists and palette → issue: the milliseconds (the gate is their p95). */
   list: { medianMs: number; p95Ms: number; maxMs: number; ms: number[] };
   /** All 120 measured, in order. */
@@ -253,6 +310,7 @@ test.describe("click to new page", () => {
 
   let run: Run | null = null;
   let timings: Timings | null = null;
+  let refreshPeriod = 0;
 
   test.beforeAll(async ({ browser, playwright }, testInfo) => {
     const request = await playwright.request.newContext();
@@ -270,20 +328,52 @@ test.describe("click to new page", () => {
     const list = measured.filter((n) => n.kind === "list or palette");
     const issueMs = issue.map((n) => round(n.ms));
     const listMs = list.map((n) => round(n.ms));
+    const histogram = (values: readonly number[]) => {
+      const out: Record<string, number> = {};
+      for (const v of values) out[String(v)] = (out[String(v)] ?? 0) + 1;
+      return out;
+    };
+    const period = median(run.warmUpIntervals);
+    const sortedWarm = [...run.warmUpIntervals].sort((x, y) => x - y);
     const frames = issue.map((n) => n.atEnd.frames ?? -1);
-    const framesHistogram: Record<string, number> = {};
-    for (const f of frames) framesHistogram[String(f)] = (framesHistogram[String(f)] ?? 0) + 1;
+    const intervalsOf = (n: Run["navs"][number]) => n.atEnd.frameTimes.slice(1).map((t, j) => t - n.atEnd.frameTimes[j]!);
+    const worstIntervalMs = issue.map((n) => round(Math.max(0, ...intervalsOf(n))));
+    // An interval over 1.5 periods missed at least one refresh: as many as it spans beyond the first.
+    const missed = issue.map((n) =>
+      intervalsOf(n).reduce((sum, iv) => sum + (iv > MISSED_VSYNC * period ? Math.max(1, Math.round(iv / period) - 1) : 0), 0),
+    );
+    const passed = issue.filter((n, j) => frames[j] === ISSUE_FRAMES && worstIntervalMs[j]! <= MISSED_VSYNC * period).length;
+    refreshPeriod = period;
     timings = {
       repeat: testInfo.repeatEachIndex,
-      issue: { frames, framesHistogram, medianMs: median(issueMs), p95Ms: p95(issueMs), ms: issueMs },
+      refresh: {
+        periodMs: round(period),
+        intervalsP5: round(sortedWarm[Math.floor(sortedWarm.length * 0.05)] ?? 0),
+        intervalsP95: round(sortedWarm[Math.ceil(sortedWarm.length * 0.95) - 1] ?? 0),
+        count: sortedWarm.length,
+      },
+      issue: {
+        frames,
+        framesHistogram: histogram(frames),
+        worstIntervalMs,
+        missed,
+        missedHistogram: histogram(missed),
+        passed,
+        medianMs: median(issueMs),
+        p95Ms: p95(issueMs),
+        ms: issueMs,
+      },
       list: { medianMs: median(listMs), p95Ms: p95(listMs), maxMs: Math.max(...listMs), ms: listMs },
-      navigations: measured.map((n) => `${n.name}: ${n.ms.toFixed(1)} ms, ${n.atEnd.frames} frame(s)`),
+      navigations: measured.map((n) => {
+        const worst = Math.max(0, ...intervalsOf(n));
+        return `${n.name}: ${n.ms.toFixed(1)} ms, ${n.atEnd.frames} frame(s), worst interval ${worst.toFixed(1)} ms`;
+      }),
       warmUp: run.navs.slice(0, WARM_UP).map((n) => `${n.name}: ${n.ms.toFixed(1)} ms`),
     };
     writeFileSync(testInfo.outputPath("nav-timings.json"), JSON.stringify(timings, null, 2));
     const t = timings;
     console.log(
-      `nav (repeat ${t.repeat}): issue or Inbox frames ${JSON.stringify(t.issue.framesHistogram)}, ${t.issue.medianMs}/${t.issue.p95Ms} ms median/p95; list or palette ${t.list.medianMs}/${t.list.p95Ms}/${t.list.maxMs} ms median/p95/max`,
+      `nav (repeat ${t.repeat}): refresh ${t.refresh.periodMs} ms (p5-p95 ${t.refresh.intervalsP5}-${t.refresh.intervalsP95}); issue or Inbox ${t.issue.passed}/${t.issue.frames.length} pass, frames ${JSON.stringify(t.issue.framesHistogram)}, missed ${JSON.stringify(t.issue.missedHistogram)}, worst interval max ${Math.max(...t.issue.worstIntervalMs)}, ${t.issue.medianMs}/${t.issue.p95Ms} ms median/p95; list or palette ${t.list.medianMs}/${t.list.p95Ms}/${t.list.maxMs} ms median/p95/max`,
     );
   });
 
@@ -306,15 +396,19 @@ test.describe("click to new page", () => {
     expect(others.map((r) => `${r.type} ${r.url}`)).toEqual([]);
   });
 
-  test("an issue page or the Inbox is painted in the first frame after the click", async () => {
-    const { frames, framesHistogram } = timings!.issue;
+  test("an issue page or the Inbox is painted in the first frame after the click, with no refresh missed (95%)", async () => {
+    const { frames, framesHistogram, missedHistogram, worstIntervalMs } = timings!.issue;
     expect(frames).toHaveLength(PER_KIND);
     await test.info().attach("nav-timings.json", { body: JSON.stringify(timings, null, 2), contentType: "application/json" });
+    const limit = MISSED_VSYNC * refreshPeriod;
     const late = run!.navs
       .slice(WARM_UP)
-      .filter((n) => n.kind === "issue or Inbox" && n.atEnd.frames !== ISSUE_FRAMES)
-      .map((n) => `${n.name}: ${n.atEnd.frames} frames, ${n.ms.toFixed(1)} ms`);
-    expect(late, `frames: ${JSON.stringify(framesHistogram)}`).toEqual([]);
+      .filter((n) => n.kind === "issue or Inbox")
+      .map((n, j) => ({ n, frames: frames[j]!, worst: worstIntervalMs[j]! }))
+      .filter(({ frames: f, worst }) => f !== ISSUE_FRAMES || worst > limit)
+      .map(({ n, frames: f, worst }) => `${n.name}: ${f} frame(s), worst interval ${worst} ms (limit ${limit.toFixed(1)}), ${n.ms.toFixed(1)} ms`);
+    const allowed = PER_KIND - Math.ceil(ISSUE_PASS_SHARE * PER_KIND);
+    expect(late.length, `refresh ${refreshPeriod.toFixed(2)} ms; frames ${JSON.stringify(framesHistogram)}; missed ${JSON.stringify(missedHistogram)}; late: ${late.join("; ")}`).toBeLessThanOrEqual(allowed);
   });
 
   test(`a list page or palette → issue: p95 ≤ ${LIST_P95_MS} ms`, async () => {
