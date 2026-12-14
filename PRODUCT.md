@@ -14,7 +14,7 @@ Members have one of four roles in a workspace: owner, admin, member, viewer. Cod
 
 ## Product Purpose
 
-An open-source, local-first issue tracker, an alternative to Linear, Jira and YouTrack, that a team hosts itself for free. Every screen reads a local copy of the workspace, so opening an issue, switching views and filtering happen in one frame, with no spinners on common actions. Success: a team runs its daily work in it for months without paying for hosting, without losing data, and without waiting on the network.
+An open-source, local-first issue tracker, an alternative to Linear, Jira and YouTrack, that a team hosts itself for free. Every screen reads a local copy of the workspace, so opening an issue paints in the first frame and switching views takes at most two (the click-to-page budget below), with no spinners on common actions. Success: a team runs its daily work in it for months without paying for hosting, without losing data, and without waiting on the network.
 
 ## Positioning
 
@@ -33,9 +33,9 @@ Speed comes from the same design (a local copy of the data, one Durable Object p
 ## Capabilities and Constraints
 
 - Hard rule: Cloudflare only (Workers, Durable Objects, D1, R2, Queues, Workflows, KV, Analytics Engine, Email Service). Only exceptions: Google and GitHub sign-in.
-- Free plan limits shape the product: 10 ms CPU per request, 100,000 SQLite rows written a day per account (planning value 5,000 edits a day per deployment), 1 GB per workspace object, 1,000 KV writes a day, 10,000 Queue operations a day.
+- Free plan limits shape the product: 10 ms CPU per request, 100,000 SQLite rows written a day per account (planning value 4,900 edits a day per deployment, decision 0003), 1 GB per workspace object, 1,000 KV writes a day, 10,000 Queue operations a day.
 - R2 is optional. Attachments and uploaded avatars exist only when the deployer enables R2; every other feature works without it, and the UI hides what is switched off.
-- Click to new page within one frame (16 ms), with no network request between the click and the page.
+- Click to new page (user ruling 2026-12-14, plan Task 2.8): issue pages and the Inbox paint in the first frame after the click, with no screen refresh missed; list pages, and the palette's issue, paint within two frames (33 ms p95) on 10,000 issues. No network request between the click and the page.
 - Offline editing is out of scope for the first release. The app shows when it is offline; instant UI is the requirement.
 - Deletes are soft. There is no bulk-delete tool.
 - Terminology: workspace, project (with a key and workflow states), issue, label, priority (none, urgent, high, medium, low), comment, activity, member, role, invite, view (saved search), inbox (notifications).
@@ -48,7 +48,7 @@ The name "Filigree" is the only brand asset. There is no logo and no defined voi
 
 - Architecture spec: `docs/superpowers/specs/2026-12-08-filigree-architecture.md`.
 - UI layout spec (structure fixed, look open): `docs/superpowers/specs/2026-12-08-filigree-ui-layout.md`.
-- Decision records 0001–0005 in `docs/decisions/`.
+- Decision records 0001–0006 in `docs/decisions/`.
 - Seed data presets (`tools/seed`) for realistic demo workspaces.
 - No users, testimonials, benchmarks against other products, or pricing exist. Do not invent them.
 
@@ -62,4 +62,4 @@ The name "Filigree" is the only brand asset. There is no logo and no defined voi
 
 ## Accessibility & Inclusion
 
-WCAG 2.2 AA. On top of that, the layout spec's floor (§9): every icon-only control has an accessible name; every picker works by keyboard; focus is always visible; rows and cards are links whose accessible name is the title, with the key read first; colour is never the only signal for status or priority; targets are at least 32px on desktop rows and 44px on touch. Motion respects reduced-motion settings.
+WCAG 2.2 AA. On top of that, the layout spec's floor (§9): every icon-only control has an accessible name; every picker works by keyboard; focus is always visible; rows and cards are links whose accessible name is the title, with the key read first; colour is never the only signal for status or priority; rows are 40px, and in-row controls (checkbox, pickers) have a hit area of at least 24px (WCAG 2.5.8; 32px would overlap at the rows' spacing), 44px on touch. Motion respects reduced-motion settings.

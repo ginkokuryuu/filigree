@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build an open-source, local-first issue tracker that anyone deploys to their own Cloudflare account and runs on the Workers Free plan by default (a Paid plan account runs the same code with more headroom), where every page change appears within one frame.
+**Goal:** Build an open-source, local-first issue tracker that anyone deploys to their own Cloudflare account and runs on the Workers Free plan by default (a Paid plan account runs the same code with more headroom), where page changes are instant: issue pages and the Inbox paint in the first frame after the click, and list pages and the palette's issue within two frames (33 ms p95 on 10,000 issues; Task 2.8).
 
 **Architecture:** React SPA reading and writing a local store (MobX, persisted to IndexedDB); Hono on Workers; one Durable Object per workspace that orders every transaction, stores it in its own SQLite, appends it to a sync log and fans it out over hibernating WebSockets. One small central D1 database holds users, sessions and the workspace directory. Search is one query grammar with two compilers (SQL + FTS5 on the server, a predicate over the local store on the client). Coding agents connect over MCP at `/mcp` with OAuth.
 
@@ -761,9 +761,9 @@ Build the sync engine end to end with the smallest possible tracker on top: issu
 
 # Phase 2 · Core tracker
 
-Turn the sync slice into a tracker your own team can use every day, with every page change inside one frame.
+Turn the sync slice into a tracker your own team can use every day, with page changes inside the click-to-page budget (Task 2.8).
 
-**Gate 2:** your own team runs its daily work in it, and every page change appears within one frame.
+**Gate 2:** your own team runs its daily work in it, and page changes meet the click-to-page budget (user ruling 2026-12-14, Task 2.8): issue pages and the Inbox paint in the first frame after the click, with no screen refresh missed; list pages, and the palette's issue, paint within two frames (33 ms p95) on the 10,000-issue `perf` seed.
 
 *Before starting: decisions 0001–0004 are applied below (2026-12-12); re-read against any later decision records and amend.*
 *Re-read against 0005 and the Phase 2 pre-flight (2026-12-13).*
@@ -1098,8 +1098,8 @@ Turn the sync slice into a tracker your own team can use every day, with every p
 
 **Files:** Create `apps/web/src/perf/nav-timing.ts`, `apps/web/e2e/perf.spec.ts`; Modify `apps/web/src/router.tsx`, `.github/workflows/ci.yml`.
 
-**Interfaces:** `markNavStart()` on `pointerdown` of any link or row, and on the `keydown` that navigates (`Enter`, `J`/`K` then `Enter`); `markNavEnd()` at the first `requestAnimationFrame` after the destination route's commit (scheduled from its `useLayoutEffect`), so the measure covers the frame, not only React's commit; `performance.measure("nav", "nav-start", "nav-end")`. Workspace details (name, slug, role) come from the cached `/api/me` (`lib/session.ts`) and the store's `members`, both local; all route code is in the main bundle.
-- [ ] Tests (on the `perf` seed, CI machine): discard the first 3 navigations as warm-up, then measure 20. `no HTTP request between click and new page` (Playwright `page.on("request")` counts 0 non-WebSocket requests across the 20 navigations, Inbox included); `issue and Inbox navigations paint in the first frame` (≥ 57 of 60 per run, a frame interval ≤ 1.5× the measured refresh period; build fails otherwise); `list and palette→issue navigations ≤ 33 ms p95` (60 per kind, on the 10,000-issue `perf` seed). Measured as above, 60 per kind after 3 warm-ups.
+**Interfaces:** `markNavStart()` on `pointerdown` of any link or row, and on the `keydown` that navigates (`Enter`, `J`/`K` then `Enter`); `markNavEnd()` after the destination frame's paint: at the first `requestAnimationFrame` after the route's commit (scheduled from its `useLayoutEffect`), then the next task, so the measure covers the frame's style, layout and paint, not only React's commit (ruling 2026-12-14); `performance.measure("nav", "nav-start", "nav-end")`. Workspace details (name, slug, role) come from the cached `/api/me` (`lib/session.ts`) and the store's `members`, both local; all route code is in the main bundle.
+- [ ] Tests (on the `perf` seed, CI machine): discard the first 3 navigations as warm-up, then measure 60 per kind. `no HTTP request between click and new page` (Playwright `page.on("request")` counts 0 non-WebSocket requests across the measured navigations, Inbox included); `issue and Inbox navigations paint in the first frame` (≥ 57 of 60 per run, a frame interval ≤ 1.5× the measured refresh period; build fails otherwise); `list and palette→issue navigations ≤ 33 ms p95` (60 per kind, on the 10,000-issue `perf` seed). Measured as above, 60 per kind after 3 warm-ups.
 - [ ] Before the job gates merges, run it 10 times on CI and record its spread. If the spread crosses the budget (57 of 60, or 33 ms) with no regression, bring the data to the user; do not widen the gate silently.
 - [ ] Implement → pass → commit `feat(web): zero-network navigation with a CI budget`.
 

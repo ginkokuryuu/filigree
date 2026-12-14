@@ -48,7 +48,7 @@ On the Free plan, one SQLite Durable Object holds at most 1 GB, gets 10 ms of CP
   Opening a WebSocket costs one request. Outgoing messages and incoming protocol pings are free. But a browser cannot send a protocol ping: the WebSocket API in JavaScript has no ping method. So a browser keep-alive is an application message. `setWebSocketAutoResponse` can answer such a message without waking the object, and the page says it costs no duration. **The page does not say whether the incoming message still counts as a request.**
 
   For billing, 20 incoming messages count as one request. The page does not say whether the Free plan's daily limit counts them the same way, so this record gives both readings, 20:1 and 1:1. An incoming message to a hibernated object wakes it and is counted like any other message.
-- **Rows written: 100,000 a day per account, across every object.** A split adds no row allowance. Decision 0003's planning value of 5,000 edits a day is sized to use about all of it.
+- **Rows written: 100,000 a day per account, across every object.** A split adds no row allowance. Decision 0003's planning value of 5,000 edits a day is sized to use about all of it. *2026-12-14: the planning value is now 4,900 (Task 2.4 measured notifications; decision 0003).*
 - **Per-row write costs** (0003, with the proposed shapes):
   - an issue insert writes 7 rows with FTS5;
   - a comment, 2;
@@ -459,7 +459,7 @@ These plan edits were approved by the user and applied to the plan text on 2026-
   - The host that commits the transaction sends the Queue message.
   - The consumer delivers it to the workspace object through `workspaceStub`.
   - *2026-12-13 (user ruling): the two items above are superseded. There is no Queue and no consumer: the committing object writes notification rows directly after the commit. After a split, the host appends them to a per-host outbox and pushes it to the workspace object (plan Tasks 2.4, 4.3).*
-  - Task 4.2 should also prune read notifications, because they grow forever in the workspace object.
+  - Task 4.2 should also prune read notifications, because they grow forever in the workspace object. *2026-12-14 (ruling): Task 4.2 deletes notifications older than 90 days, read or unread (`NOTIFICATION_RETENTION_DAYS`); the unread count and the list already ignore older rows.*
 - **Task 2.5.** A bulk change over a selection that spans projects sends one transaction per project, of at most 50 ops each.
   - *2026-12-14 (ruling): at most 20 ops each. A 50-issue assign measured 7–10 ms of CPU per commit event, 20 issues 3–4 ms, so `BULK_TX_MAX_ISSUES` is 20 and the server refuses a transaction of more than `TX_MAX_OPS` (20) ops, `sortOrder`-only updates aside (plan Task 2.5).*
 
@@ -483,7 +483,7 @@ These plan edits were approved by the user and applied to the plan text on 2026-
 - **Task 4.2.**
   - The cron calls `forEachHost` for each workspace, so each object prunes its own log.
   - Never prune the workspace `sync_log` below an active split's copy position.
-  - Prune read notifications.
+  - Prune notifications older than 90 days, read or unread (ruling 2026-12-14).
 - **Task 4.3** is rewritten around this record.
   - **Objects.**
     - `ProjectObject` runs the same `WORKSPACE_MIGRATIONS` with `meta.role = "project"`, so mirror tables need no new code and Task 4.8's `user_version` check covers both roles.
