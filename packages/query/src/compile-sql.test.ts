@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { randomQueries } from "../test/random-query";
+import { COST_PIECES, PIECES, randomQueries } from "../test/random-query";
 import { compileFacetSql, compileToSql, costlyClauses, hasFreeText, SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE, searchPaging, worstCaseCost } from "./compile-sql";
 import { parseQuery } from "./parse";
 import { memberNameIndex, resolveQuery, type ResolveContext, type ResolvedQuery } from "./resolve";
@@ -297,17 +297,53 @@ describe("costlyClauses and worstCaseCost", () => {
     for (const q of ["label: bug, empty", "-cache WEB-12", "crash"]) expect(worstCaseCost(ast(q)), q).toBe(cost(q));
   });
 
-  it("equals the subqueries in the compiled statement, over random queries", () => {
+  it("equals the subqueries in the compiled statement, over random queries with labels and keys", () => {
+    // The default pieces plus COST_PIECES (label lists, empty, negation; exact and prefix keys alone and under
+    // not/or), resolved against `ctx`, where the labels bug and wontfix and the projects WEB and API exist, so every
+    // label value and key term compiles to its subquery.
+    const has = (q: ResolvedQuery, kind: "label" | "key"): boolean => {
+      switch (q.kind) {
+        case "and":
+        case "or":
+          return q.children.some((c) => has(c, kind));
+        case "not":
+          return has(q.child, kind);
+        case "label":
+          return kind === "label" && (q.ids.length > 0 || q.none);
+        case "text":
+          return kind === "key" && q.terms.some((t) => t.key !== undefined);
+        default:
+          return false;
+      }
+    };
+    const pieces = [...PIECES, ...COST_PIECES];
     let checked = 0;
-    for (const q of randomQueries(7, 2000)) {
+    let labels = 0;
+    let keys = 0;
+    let both = 0;
+    let costly = 0;
+    for (const q of [...randomQueries(7, 4000, " ", pieces), ...randomQueries(8, 2000, "", pieces)]) {
       const r = parseQuery(q);
       if (!r.ok) continue;
       const resolved = resolveQuery(r.ast, ctx);
       const { sql } = compileToSql(resolved, { ...opts, includeArchived: true, ...(searchPaging(resolved) === "offset" ? { offset: 0 } : {}) });
-      expect(costlyClauses(resolved), q).toBe((sql.match(/\(SELECT /g) ?? []).length);
+      const subqueries = (sql.match(/\(SELECT /g) ?? []).length;
+      expect(costlyClauses(resolved), q).toBe(subqueries);
       checked++;
+      const l = has(resolved, "label");
+      const k = has(resolved, "key");
+      if (l) labels++;
+      if (k) keys++;
+      if (l && k) both++;
+      if (subqueries > 0) costly++;
     }
-    expect(checked).toBeGreaterThan(500);
+    // Measured (Task 3.6 fix round 3): 3,058 queries, 44.1 % with a label clause, 43.9 % with a key term, 25.6 % with
+    // both, 68.4 % with any subquery.
+    expect(checked).toBeGreaterThanOrEqual(2000);
+    expect(labels / checked).toBeGreaterThan(0.25);
+    expect(keys / checked).toBeGreaterThan(0.25);
+    expect(both / checked).toBeGreaterThan(0.05);
+    expect(costly / checked).toBeGreaterThan(0.5);
   });
 });
 

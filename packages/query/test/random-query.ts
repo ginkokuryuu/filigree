@@ -9,6 +9,17 @@ export const PIECES: readonly string[] = [
   "2026-01-01..2026-02-01", ">", "order", "a-b", "x:y",
 ];
 
+/**
+ * Pieces that compile to per-row subqueries (Task 3.6's cost rules): `label:` clauses with value lists, `empty` and
+ * negation, and issue-key terms (exact and prefix) alone and under `not`/`or`. Not in the default set (the parser
+ * and parity tests depend on its exact output); pass `[...PIECES, ...COST_PIECES]` as `pieces`.
+ */
+export const COST_PIECES: readonly string[] = [
+  "label: bug", "label: bug, wontfix", "label: empty", "label: bug, empty", "label: -wontfix", "-label: bug, empty",
+  "label: -bug, empty", "-label: wontfix", "WEB-12", "web-1*", "API-3", "-WEB-12", "-API-3*", "(WEB-12 or crash)",
+  "-(cache API-3)", "(label: bug or web-1*)", "NOPE-4", "crash",
+];
+
 /** mulberry32: a small, fast seeded PRNG returning floats in [0, 1). */
 function prng(seed: number): () => number {
   let a = seed >>> 0;
@@ -21,14 +32,17 @@ function prng(seed: number): () => number {
   };
 }
 
-/** `sep` goes between pieces: "" (the default) glues them into long words, " " gives mostly well-formed queries. */
-export function randomQueries(seed: number, n: number, sep = ""): string[] {
+/**
+ * `sep` goes between pieces: "" (the default) glues them into long words, " " gives mostly well-formed queries.
+ * `pieces` defaults to PIECES; the default output for a seed never changes.
+ */
+export function randomQueries(seed: number, n: number, sep = "", pieces: readonly string[] = PIECES): string[] {
   const rnd = prng(seed);
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
     const len = 1 + Math.floor(rnd() * 10);
     let q = "";
-    for (let j = 0; j < len; j++) q += (j > 0 ? sep : "") + PIECES[Math.floor(rnd() * PIECES.length)]!;
+    for (let j = 0; j < len; j++) q += (j > 0 ? sep : "") + pieces[Math.floor(rnd() * pieces.length)]!;
     out.push(q);
   }
   return out;
