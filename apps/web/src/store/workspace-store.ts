@@ -32,6 +32,7 @@ import type {
   Transaction,
   TxId,
 } from "@filigree/sync";
+import { createTokenCache, type TokenCache } from "@filigree/query";
 import { action, computed, makeObservable, observable, observableRef, runInAction, type ObservableMap, type ObservableSet } from "mobx";
 import { computeStateLooks, type StateLook } from "@/lib/state-look";
 import type { PendingSnapshot, Persistence, StoreDelta, StoredEntity } from "./persist";
@@ -286,6 +287,14 @@ export class WorkspaceStore {
   /** undefined until the first page arrives; then the next older page's cursor, null at the end. */
   private olderNotifications: string | null | undefined = undefined;
   private readonly userId: string;
+  /**
+   * Each issue's FTS5 tokens, for client search (Task 3.3's cache; Task 3.7 owns it here). Filled at idle in small
+   * chunks (`prewarmTokens`, list-view.ts) from `tokensDue`, and on demand for an issue not reached yet. A new
+   * cache on every snapshot of the object (a resnapshot), since its interned vocabulary never shrinks otherwise.
+   */
+  tokens: TokenCache = createTokenCache();
+  /** Issues whose tokens are missing or stale (new, or a changed title or description): the prewarm's queue. */
+  readonly tokensDue = new Set<string>();
 
   constructor(
     private readonly persistence: Persistence,
@@ -950,6 +959,9 @@ export class WorkspaceStore {
     for (const entity of ENTITIES) {
       for (const [id, c] of this.confirmed[entity]) if (c.object === object) this.removeRow(pass, entity, id);
     }
+    // Its rows come back from the snapshot, each due again; the old vocabulary goes with the old cache.
+    this.tokens = createTokenCache();
+    for (const id of this.visible.issue.keys()) this.tokensDue.add(id);
     if (Object.hasOwn(this.cursors, object)) this.cursors = without(this.cursors, object);
     if (Object.hasOwn(this.loaded, object)) this.loaded = without(this.loaded, object);
     pass.lastSyncIds[object] = null;
@@ -1069,9 +1081,13 @@ export class WorkspaceStore {
     if (row === undefined) {
       this.visible.issue.delete(id);
       this.trashIndex.delete(id);
+      this.tokens.forget(id);
+      this.tokensDue.delete(id);
       return;
     }
     const issue = row as unknown as Omit<Issue, "number"> & { number: number | null };
+    const before = this.visible.issue.get(id);
+    if (before === undefined || before.title !== issue.title || before.description !== issue.description) this.tokensDue.add(id);
     if (issue.deletedAt != null) this.trashIndex.add(id);
     else this.trashIndex.delete(id);
     const project = this.visible.project.get(issue.projectId);

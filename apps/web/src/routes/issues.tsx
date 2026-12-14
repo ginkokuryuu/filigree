@@ -3,14 +3,16 @@
 // board (UI layout spec §2–§4), with the page header's filter box, Filter and Display menus and layout
 // switch, the legend strip, and the bulk bar. Rendered from the local store only.
 //
-// One filter model: the Filter menu and the legend strip write the same clauses, kept in the URL
-// (`?filter=`), so a reload or a shared link keeps them; the filter box matches titles and keys as you
-// type. Display settings are saved per page in the local store (`DisplaySettings`).
+// One filter model (Task 3.7): the query bar's text. The Filter menu and the legend strip write clauses into it, the
+// list is the query compiled over the local store on every keystroke, and the URL keeps it (`?q=`), so a reload, a
+// shared link or a saved search (the sidebar's Views) opens the same list. "Include archived" adds server search's
+// archived matches under the list. Display settings are saved per page in the local store (`DisplaySettings`).
+import { parseQuery, type ParseError } from "@filigree/query";
 import { workspaceObjectName } from "@filigree/sync";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { Search, X } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { Board } from "@/components/issues/board";
 import { BulkBar } from "@/components/issues/bulk-bar";
@@ -19,18 +21,21 @@ import { FilterMenu } from "@/components/issues/filter-menu";
 import { activeLabels } from "@/components/issues/pickers";
 import { StatusIcon } from "@/components/issues/status-icon";
 import { ColumnHeader, VirtualIssueList, type VirtualIssueListHandle } from "@/components/issues/virtual-issue-list";
+import { ArchivedResults } from "@/components/issues/archived-results";
+import { SaveViewButton } from "@/components/issues/save-view";
+import { QueryBar, useQueryBar } from "@/components/search-bar";
 import { useShortcutLayer } from "@/components/shortcuts";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
 import {
+  clearFilterClauses,
   displayKey,
-  EMPTY_FILTER,
-  hasFilterValue,
-  parseFilter,
-  toggleFilterValue,
-  type FilterClause,
+  EMPTY_QUERY,
+  filterForms,
+  hasClauseValue,
+  queryAst,
+  toggleClauseValue,
   type IssueDisplay,
-  type IssueFilter,
   type IssueGroup,
 } from "@/lib/display";
 import { entryLook, newIssueTarget, type StateEntry } from "@/lib/issue-groups";
@@ -41,22 +46,21 @@ import { cn } from "@/lib/utils";
 
 export interface IssuesSearch {
   project?: string;
-  /** The filter's clauses (the Filter menu and the legend strip). */
-  filter?: FilterClause[];
+  /** The query (the one filter model), exactly as typed: it may not parse. */
+  q?: string;
 }
 
 export function validateIssuesSearch(search: Record<string, unknown>): IssuesSearch {
   const out: IssuesSearch = {};
   if (typeof search.project === "string" && search.project !== "") out.project = search.project;
-  const filter = parseFilter(search.filter);
-  if (filter.length > 0) out.filter = filter;
+  if (typeof search.q === "string" && search.q !== "") out.q = search.q;
   return out;
 }
 
-/** `/my-issues` takes the filter only. */
+/** `/my-issues` takes the query only. */
 export function validateMyIssuesSearch(search: Record<string, unknown>): IssuesSearch {
-  const { filter } = validateIssuesSearch(search);
-  return filter === undefined ? {} : { filter };
+  const { q } = validateIssuesSearch(search);
+  return q === undefined ? {} : { q };
 }
 
 function SkeletonRows() {
@@ -75,26 +79,27 @@ function SkeletonRows() {
 
 /**
  * The legend's key: each state's symbol, name and count in one hairline-ruled box. A click filters the
- * list to that state (adds it to the state clause) or, when it is already in the clause, takes it out;
+ * list to that state (adds its name to the query's `state:` clause) or, when it is already there, takes it out;
  * either way the list jumps to its group. A state in the filter is pressed. A state with no issues and
  * not in the filter is disabled. Below 640px an entry is its symbol and count only (the name stays its
  * accessible name, "Done, 6"). 44px tall on coarse pointers.
  */
 const LegendKey = observer(function LegendKey({
   entries,
-  filter,
+  query,
   onClick,
 }: {
   entries: StateEntry[];
-  filter?: IssueFilter;
+  query?: string;
   onClick?: (entry: StateEntry) => void;
 }) {
   const { store } = useWorkspace();
+  const ast = query === undefined ? null : queryAst(query);
   return (
     <ul className="flex h-[26px] min-w-0 overflow-x-auto rounded-md border bg-field [scrollbar-width:none] pointer-coarse:h-11">
       {entries.map((entry) => {
         const count = entry.issues.length;
-        const on = filter !== undefined && hasFilterValue(filter, "state", entry.id);
+        const on = hasClauseValue(ast, "state", filterForms.state(entry.name));
         return (
           <li key={entry.id} className="flex shrink-0 border-l first:border-l-0">
             <button
@@ -120,46 +125,39 @@ const LegendKey = observer(function LegendKey({
 });
 
 /** The strip of states under the page header. */
-function LegendStrip({ entries, filter, onClick }: { entries: StateEntry[]; filter: IssueFilter; onClick: (entry: StateEntry) => void }) {
+function LegendStrip({ entries, query, onClick }: { entries: StateEntry[]; query: string; onClick: (entry: StateEntry) => void }) {
   return (
     <nav aria-label="States" className="flex h-strip shrink-0 items-center gap-3 border-b px-4 pointer-coarse:h-auto pointer-coarse:py-1.5">
       <span aria-hidden className="caps hidden md:inline">
         Legend
       </span>
-      <LegendKey entries={entries} filter={filter} onClick={onClick} />
+      <LegendKey entries={entries} query={query} onClick={onClick} />
     </nav>
   );
 }
 
-/** The filter box: titles and keys, as you type. Escape clears it. */
-function FilterBox({ value, onChange, className, autoFocus }: { value: string; onChange: (v: string) => void; className?: string; autoFocus?: boolean }) {
+/** The parser's error under the query bar: what is wrong, and where. */
+function QueryError({ id, error, query }: { id: string; error: ParseError; query: string }) {
+  const at = error.offset >= query.length ? "at the end" : `at character ${error.offset + 1}`;
   return (
-    <div className={cn("relative flex items-center", className)}>
-      <Search aria-hidden className="pointer-events-none absolute left-2 size-3.5 text-ink-2" />
-      <input
-        type="search"
-        aria-label="Filter issues"
-        placeholder="Filter issues…"
-        value={value}
-        autoFocus={autoFocus}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && value !== "") {
-            e.preventDefault();
-            onChange("");
-          }
-        }}
-        className="h-8 w-full min-w-0 rounded-md border border-input bg-field pr-2 pl-7 text-base outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:h-11 md:text-sm [&::-webkit-search-cancel-button]:hidden"
-      />
-    </div>
+    <p id={id} role="status" className="flex min-h-8 shrink-0 items-center gap-1.5 border-b px-4 py-1 text-sm">
+      <span className="text-destructive">{error.message}</span>
+      <span className="text-ink-2">({at})</span>
+    </p>
   );
 }
 
-/** The search params without the filter, plus `clauses` when there are any. */
-function withClauses<S extends IssuesSearch>(prev: S, clauses: FilterClause[]): S {
+/**
+ * How long the URL may lag the query bar: typing changes the page's own state at once (the list follows in the same
+ * frame), the URL once typing pauses, so a keystroke never waits on a router navigation.
+ */
+const URL_DELAY_MS = 300;
+
+/** The search params with `q` set to `query` (left out when empty). */
+function withQuery<S extends IssuesSearch>(prev: S, query: string): S {
   const rest = { ...prev };
-  delete rest.filter;
-  return clauses.length === 0 ? rest : { ...rest, filter: clauses };
+  delete rest.q;
+  return query === "" ? rest : { ...rest, q: query };
 }
 
 export function IssuesPage() {
@@ -169,8 +167,8 @@ export function IssuesPage() {
     <IssueListPage
       mine={false}
       projectKey={search.project}
-      clauses={search.filter ?? []}
-      onClauses={(clauses) => void navigate({ search: (prev) => withClauses(prev, clauses), replace: true })}
+      urlQuery={search.q ?? EMPTY_QUERY}
+      onUrlQuery={(q) => void navigate({ search: (prev) => withQuery(prev, q), replace: true })}
     />
   );
 }
@@ -182,42 +180,88 @@ export function MyIssuesPage() {
     <IssueListPage
       mine
       projectKey={undefined}
-      clauses={search.filter ?? []}
-      onClauses={(clauses) => void navigate({ search: (prev) => withClauses(prev, clauses), replace: true })}
+      urlQuery={search.q ?? EMPTY_QUERY}
+      onUrlQuery={(q) => void navigate({ search: (prev) => withQuery(prev, q), replace: true })}
     />
   );
+}
+
+/**
+ * The page's query: the URL's, or what the user has typed since (ahead of the URL until `URL_DELAY_MS` passes).
+ * Any navigation this page did not make (a link, a saved search, Back, a sidebar link to this same page) sets it
+ * to the query the navigation lands on, before the destination renders; so does another `page` (one project's
+ * list to the next), in the same render. The page never shows another page's query.
+ */
+function usePageQuery(page: string, urlQuery: string, onUrlQuery: (q: string) => void): [string, (q: string) => void] {
+  const router = useRouter();
+  const [state, setState] = useState({ page, text: urlQuery });
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** The query this page last sent to the URL, until its navigation starts. */
+  const written = useRef<string | null>(null);
+  let text = state.text;
+  if (page !== state.page) {
+    text = urlQuery;
+    setState({ page, text });
+  }
+  useEffect(
+    () =>
+      router.subscribe("onBeforeNavigate", ({ toLocation }) => {
+        const q = (toLocation.search as IssuesSearch).q ?? EMPTY_QUERY;
+        if (written.current !== null && q === written.current) {
+          written.current = null;
+          return;
+        }
+        clearTimeout(timer.current);
+        written.current = null;
+        setState((prev) => (prev.text === q ? prev : { ...prev, text: q }));
+      }),
+    [router],
+  );
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const write = useRef(onUrlQuery);
+  write.current = onUrlQuery;
+  const set = (q: string) => {
+    setState((prev) => ({ ...prev, text: q }));
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      written.current = q;
+      write.current(q);
+    }, URL_DELAY_MS);
+  };
+  return [text, set];
 }
 
 const IssueListPage = observer(function IssueListPage({
   mine,
   projectKey,
-  clauses,
-  onClauses,
+  urlQuery,
+  onUrlQuery,
 }: {
   mine: boolean;
   projectKey: string | undefined;
-  /** The filter's clauses, from the URL. */
-  clauses: FilterClause[];
-  /** Writes new clauses to the URL (a replace, not a new history entry). */
-  onClauses: (clauses: FilterClause[]) => void;
+  /** The query in the URL (`?q=`). */
+  urlQuery: string;
+  /** Writes the query to the URL (a replace, not a new history entry). */
+  onUrlQuery: (q: string) => void;
 }) {
   const { workspace, user, store, display: displays } = useWorkspace();
   const createIssue = useCreateIssue();
+  const bar = useQueryBar();
   const listHandle = useRef<VirtualIssueListHandle>(null);
   const [selection] = useState(() => new Selection());
-  const [text, setText] = useState("");
+  const [query, setQuery] = usePageQuery(mine ? "mine" : (projectKey ?? ""), urlQuery, onUrlQuery);
   const [searchOpen, setSearchOpen] = useState(false);
-  /** A legend click's jump, done once the list shows the filter it was made with. */
-  const [jump, setJump] = useState<{ groupId: string; clauses: string } | null>(null);
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const errorId = useId();
+  /** A legend click's jump, done once the list shows the query it was made with. */
+  const [jump, setJump] = useState<{ groupId: string; query: string } | null>(null);
   useEffect(() => registerSelection(selection), [selection]);
-  // `/` focuses the filter box (the keymap's list layer, shortcuts.ts); below 1024px it opens it first.
+  // `/` focuses the query bar (the keymap's list layer, shortcuts.ts); below 1024px it opens it first.
   const header = useRef<HTMLDivElement>(null);
   useShortcutLayer({
     search: () => {
-      const box = header.current?.querySelector<HTMLInputElement>('input[type="search"]');
-      if (box) {
-        box.focus();
-        box.select();
+      if (header.current?.contains(bar.view.dom) === true) {
+        bar.focus();
         return true;
       }
       if (header.current?.querySelector('button[aria-label="Filter issues"]') == null) return false;
@@ -233,31 +277,30 @@ const IssueListPage = observer(function IssueListPage({
   const display = displays.get(page);
   const setDisplay = (next: IssueDisplay) => displays.set(page, next);
 
-  const filter: IssueFilter = clauses.length === 0 && text === "" ? EMPTY_FILTER : { text, clauses };
-  const clausesKey = JSON.stringify(clauses);
-  const setClauses = onClauses;
-  const setFilter = (next: IssueFilter) => {
-    if (next.text !== text) setText(next.text);
-    if (JSON.stringify(next.clauses) !== clausesKey) setClauses(next.clauses);
-  };
+  // While the query does not parse (mid-way through `state:`), the list keeps the last one that did, and the bar
+  // shows the error: the list never jumps to every issue and back as you type.
+  const parsed = parseQuery(query);
+  const lastValid = useRef(parsed.ok ? query : EMPTY_QUERY);
+  if (parsed.ok) lastValid.current = query;
+  const filtered = parsed.ok ? query : lastValid.current;
 
   // The page's issues (one project's, every visible one's, or the user's own), the legend and the groups:
   // derived once per inputs and store change (list-view.ts), so a return to this page recomputes nothing.
-  const { states, hasIssues: anyIssues, entries, shown, groups } = listView(store, { mine, userId: user.id, projectId: project?.id, display, filter });
+  const { states, hasIssues: anyIssues, entries, shown, groups } = listView(store, { mine, userId: user.id, projectId: project?.id, display, query: filtered });
   const board = display.layout === "board";
 
   const onLegend = (entry: StateEntry) => {
-    const next = toggleFilterValue(filter, "state", entry.id);
-    setClauses(next.clauses);
+    const next = toggleClauseValue(query, "state", filterForms.state(entry.name));
+    setQuery(next);
     // The list jumps to the state's group only when it groups by state (another grouping has no such band).
-    if (!board && display.groupBy === "state") setJump({ groupId: entry.id, clauses: JSON.stringify(next.clauses) });
+    if (!board && display.groupBy === "state") setJump({ groupId: entry.id, query: next });
   };
-  // The jump waits for the list to show the new filter (the URL update re-renders the page).
+  // The jump waits for the list to show the new query.
   useEffect(() => {
-    if (jump === null || jump.clauses !== clausesKey) return;
+    if (jump === null || jump.query !== query) return;
     listHandle.current?.jumpTo(jump.groupId);
     setJump(null);
-  }, [jump, clausesKey]);
+  }, [jump, query]);
 
   /** "+" on a state group: this project's state, or on All issues the first active project's (by key). */
   const newIn = (group: IssueGroup) => {
@@ -278,16 +321,22 @@ const IssueListPage = observer(function IssueListPage({
   const listLabel = mine ? "My issues" : project ? `Issues in ${project.name}` : "All issues";
   const filterMenu = (
     <FilterMenu
-      filter={filter}
-      onChange={setFilter}
+      query={query}
+      onChange={setQuery}
       states={entries}
       members={[...store.members.values()].sort((a, b) => a.name.localeCompare(b.name))}
       labels={activeLabels(store)}
+      includeArchived={includeArchived}
+      onIncludeArchived={setIncludeArchived}
     />
+  );
+  const queryBar = (className: string, autoFocus = false) => (
+    <QueryBar value={query} onChange={setQuery} invalid={!parsed.ok} describedBy={errorId} className={className} autoFocus={autoFocus} />
   );
   const toolbar = hasIssues ? (
     <>
-      <FilterBox value={text} onChange={setText} className="w-52" />
+      {queryBar("w-72")}
+      <SaveViewButton query={query} />
       {filterMenu}
       <DisplayMenu display={display} onChange={setDisplay} />
       <LayoutSwitch display={display} onChange={setDisplay} />
@@ -296,13 +345,14 @@ const IssueListPage = observer(function IssueListPage({
   const narrowToolbar = hasIssues ? (
     searchOpen ? (
       <>
-        <FilterBox value={text} onChange={setText} className="flex-1" autoFocus />
+        {queryBar("flex-1", true)}
+        <SaveViewButton query={query} />
         <Button
           variant="ghost"
           size="icon-sm"
           aria-label="Close the filter box"
           onClick={() => {
-            setText("");
+            setQuery(EMPTY_QUERY);
             setSearchOpen(false);
           }}
         >
@@ -334,9 +384,11 @@ const IssueListPage = observer(function IssueListPage({
         narrowToolbar={narrowToolbar}
       />
       </div>
-      {hasIssues && <LegendStrip entries={entries} filter={filter} onClick={onLegend} />}
+      {hasIssues && !parsed.ok && query !== "" && <QueryError id={errorId} error={parsed.error} query={query} />}
+      {hasIssues && <LegendStrip entries={entries} query={query} onClick={onLegend} />}
       {hasIssues && !board && <ColumnHeader properties={display.properties} />}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* `data-query`: the query this list is filtered by (the search spec reads it to find the frame that drew it). */}
+      <div className="relative flex min-h-0 flex-1 flex-col" data-query={filtered}>
         {unknownProject ? (
           firstLoad ? (
             <SkeletonRows />
@@ -347,7 +399,7 @@ const IssueListPage = observer(function IssueListPage({
           shown.length === 0 && !board ? (
             <div className="flex flex-col items-start gap-4 px-4 py-10 text-sm text-ink-2">
               <span>No issues match these filters</span>
-              <Button variant="outline" size="sm" onClick={() => setFilter(EMPTY_FILTER)}>
+              <Button variant="outline" size="sm" onClick={() => setQuery(clearFilterClauses(query) === query ? EMPTY_QUERY : clearFilterClauses(query))}>
                 Clear filters
               </Button>
             </div>
@@ -370,6 +422,9 @@ const IssueListPage = observer(function IssueListPage({
         )}
         <BulkBar selection={selection} />
       </div>
+      {hasIssues && includeArchived && (
+        <ArchivedResults query={query} scope={mine ? { assignee: "me" } : project === undefined ? null : { project: project.key }} shownIds={shown} />
+      )}
     </>
   );
 });

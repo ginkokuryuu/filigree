@@ -1,5 +1,5 @@
 // How a list or board page shows its issues (UI layout spec §2–§4): the Display menu's settings, the one
-// filter model (the Filter menu, the legend strip and, from Phase 3, the query bar write the same clauses),
+// filter model (the query string: the query bar, the Filter menu and the legend strip all write it, Task 3.7),
 // the grouping and the order, and the board's manual order. Pure functions over store rows, unit-tested
 // without rendering. Grouping returns issue ids: each row reads its own issue from the store, so a MobX
 // row observes only that issue and one edit re-renders one row, not the list. The board's manual order
@@ -34,7 +34,8 @@
 import { compareManual, type Label, type Member, type Priority, type WorkflowState, type WorkflowStateCategory } from "@filigree/domain";
 import { observable, runInAction, type ObservableMap } from "mobx";
 import type { IssueView } from "@/store/workspace-store";
-import { byOrder, GROUP_ORDER, legendOf, UNKNOWN_STATE, WORKFLOW } from "./issue-groups";
+import { mkAnd, mkRoot, parseQuery, serialize, type QueryNode, type Value } from "@filigree/query";
+import { byOrder, GROUP_ORDER, legendOf, WORKFLOW } from "./issue-groups";
 
 // --- display settings ---
 
@@ -109,64 +110,118 @@ export function displayKey(slug: string, page: "issues" | "my-issues", projectKe
   return projectKey === undefined ? path : `${path}?project=${projectKey}`;
 }
 
-// --- the filter model ---
+// --- the filter model: one query string (Task 3.7) ---
+//
+// The query bar's text is the page's one filter (layout §2). The Filter menu and the legend strip edit its top-level
+// clauses as AST and write the query back through `serialize`; the list's derivation (list-view.ts) compiles it with
+// `compileToPredicate`. A clause the menus edit is a top-level, positive `field:` clause with a value list (`state:
+// Todo, "In Progress"`); anything else the user typed (negations, `or`, dates, free text) is left as it is.
 
 export type FilterField = "state" | "assignee" | "priority" | "label";
 export const FILTER_FIELDS: readonly FilterField[] = ["state", "assignee", "priority", "label"];
 
+type FieldNode = Extract<QueryNode, { kind: "field" }>;
+
+/** The empty query: every issue. */
+export const EMPTY_QUERY = "";
+
+/** The query's AST, or null while it does not parse (the bar shows the error; the menus do not edit it). */
+export function queryAst(query: string): QueryNode | null {
+  const parsed = parseQuery(query);
+  return parsed.ok ? parsed.ast : null;
+}
+
+/** The top level's terms: an `and`'s children, or the query itself (the empty query has none). */
+function topLevel(ast: QueryNode): QueryNode[] {
+  return ast.kind === "and" ? ast.children : [ast];
+}
+
+const isClause = (node: QueryNode, field: FilterField): node is FieldNode => node.kind === "field" && node.field === field && node.op === ":";
+
+/** How two values are compared: names case-insensitively (NFC), as the resolver matches them. */
+function valueKey(v: Value): string {
+  if (v.kind === "text") return `t:${v.value.trim().normalize("NFC").toLowerCase()}`;
+  return v.kind === "date" ? `d:${JSON.stringify(v.value)}` : v.kind;
+}
+
+/** The values of the query's top-level `field:` clauses, in order. */
+export function clauseValues(ast: QueryNode | null, field: FilterField): Value[] {
+  if (ast === null) return [];
+  return topLevel(ast).flatMap((n) => (isClause(n, field) ? n.values : []));
+}
+
+/** Whether a top-level `field:` clause holds any of `forms` (the ways of writing one value: `me` or a full name). */
+export function hasClauseValue(ast: QueryNode | null, field: FilterField, forms: readonly Value[]): boolean {
+  const keys = new Set(forms.map(valueKey));
+  return clauseValues(ast, field).some((v) => keys.has(valueKey(v)));
+}
+
 /**
- * One structured clause: the issue matches any of `values` (they are alternatives). Values are a state
- * legend entry's id (`<category>:<name>`, so one value covers that state in every project), a member's
- * id or `none`, a priority `0`–`4`, a label's id or `none`.
+ * The query with `forms[0]` added to its top-level `field:` clause (a new clause at the end when it has none), or,
+ * when the clause already holds any of `forms`, with those taken out; a clause left with no value goes. Returns the
+ * query unchanged while it does not parse.
  */
-export interface FilterClause {
-  field: FilterField;
-  values: string[];
-}
-
-/** Every clause must match (they combine), and the title or key must contain `text`. */
-export interface IssueFilter {
-  text: string;
-  clauses: FilterClause[];
-}
-
-export const EMPTY_FILTER: IssueFilter = { text: "", clauses: [] };
-/** The `assignee` and `label` value for "none". */
-export const NONE = "none";
-
-export function hasFilterValue(filter: IssueFilter, field: FilterField, value: string): boolean {
-  return filter.clauses.some((c) => c.field === field && c.values.includes(value));
-}
-
-/** The values of `field`'s clause, or none. */
-export function filterValues(filter: IssueFilter, field: FilterField): readonly string[] {
-  return filter.clauses.find((c) => c.field === field)?.values ?? [];
-}
-
-/** Adds `value` to `field`'s clause, or takes it out; a clause left with no value goes. */
-export function toggleFilterValue(filter: IssueFilter, field: FilterField, value: string): IssueFilter {
-  const current = filterValues(filter, field);
-  const values = current.includes(value) ? current.filter((v) => v !== value) : [...current, value];
-  const others = filter.clauses.filter((c) => c.field !== field);
-  const clauses = values.length === 0 ? others : [...others, { field, values }];
-  // Clauses keep the field order, so equal filters compare equal (and serialise the same in the URL).
-  clauses.sort((a, b) => FILTER_FIELDS.indexOf(a.field) - FILTER_FIELDS.indexOf(b.field));
-  return clauses.length === 0 && filter.text === "" ? EMPTY_FILTER : { text: filter.text, clauses };
-}
-
-/** Clauses read back from the URL: unknown fields, empty clauses and non-strings are dropped. */
-export function parseFilter(value: unknown): FilterClause[] {
-  if (!Array.isArray(value)) return [];
-  const clauses: FilterClause[] = [];
-  for (const item of value) {
-    if (typeof item !== "object" || item === null) continue;
-    const { field, values } = item as { field?: unknown; values?: unknown };
-    if (!FILTER_FIELDS.includes(field as FilterField) || !Array.isArray(values)) continue;
-    const strings = values.filter((v): v is string => typeof v === "string");
-    if (strings.length > 0 && !clauses.some((c) => c.field === field)) clauses.push({ field: field as FilterField, values: strings });
+export function toggleClauseValue(query: string, field: FilterField, forms: readonly Value[]): string {
+  const ast = queryAst(query);
+  if (ast === null || forms.length === 0) return query;
+  const keys = new Set(forms.map(valueKey));
+  const children = [...topLevel(ast)];
+  const at = children.findIndex((n) => isClause(n, field));
+  if (hasClauseValue(ast, field, forms)) {
+    const out: QueryNode[] = [];
+    for (const n of children) {
+      if (!isClause(n, field)) {
+        out.push(n);
+        continue;
+      }
+      const values = n.values.filter((v) => !keys.has(valueKey(v)));
+      if (values.length > 0) out.push({ ...n, values });
+    }
+    return serialize(mkRoot(out.length === 0 ? null : mkAnd(out)));
   }
-  return clauses;
+  if (at < 0) children.push({ kind: "field", field, op: ":", values: [forms[0]!] });
+  else children[at] = { ...(children[at] as FieldNode), values: [...(children[at] as FieldNode).values, forms[0]!] };
+  return serialize(mkAnd(children));
 }
+
+/** The query without its top-level clauses of `fields`. */
+export function withoutClauses(ast: QueryNode, fields: readonly FilterField[]): QueryNode {
+  const rest = topLevel(ast).filter((n) => !fields.some((f) => isClause(n, f)));
+  return mkRoot(rest.length === 0 ? null : mkAnd(rest));
+}
+
+/** "Clear filters": the query without the clauses the Filter menu writes (free text and anything else stay). */
+export function clearFilterClauses(query: string): string {
+  const ast = queryAst(query);
+  return ast === null ? query : serialize(withoutClauses(ast, FILTER_FIELDS));
+}
+
+/** How many values the Filter menu's clauses hold (the Filter button's count). */
+export function filterCount(ast: QueryNode | null): number {
+  return FILTER_FIELDS.reduce((n, f) => n + clauseValues(ast, f).length, 0);
+}
+
+/** The name keys of the top-level `state:` clause: the board keeps only these columns. */
+export function stateClauseNames(ast: QueryNode | null): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const v of clauseValues(ast, "state")) if (v.kind === "text") names.add(v.value.trim().toLowerCase());
+  return names;
+}
+
+const text = (value: string): Value => ({ kind: "text", value });
+/** The query words for each priority (the resolver's names). */
+export const PRIORITY_WORDS: Record<Priority, string> = { 0: "none", 1: "urgent", 2: "high", 3: "medium", 4: "low" };
+
+/** How the menus write each value: the first form is written, any form counts as the value being in the clause. */
+export const filterForms = {
+  state: (name: string): Value[] => [text(name)],
+  /** A member by full name (`assignee: "Ana Lima"`, Task 3.2); the signed-in user also as `me`. */
+  assignee: (name: string, self: boolean): Value[] => (self ? [{ kind: "me" }, text(name)] : [text(name)]),
+  noAssignee: (): Value[] => [{ kind: "empty" }],
+  priority: (p: Priority): Value[] => (p === 0 ? [text("none"), { kind: "empty" }] : [text(PRIORITY_WORDS[p])]),
+  label: (name: string): Value[] => [text(name)],
+  noLabel: (): Value[] => [{ kind: "empty" }],
+};
 
 // --- grouping and order ---
 
@@ -178,8 +233,8 @@ export interface DisplayContext {
   labels: ReadonlyMap<string, Label>;
   /** Per issue, its label ids (the store's `labelIds` index). */
   labelIds: ReadonlyMap<string, ReadonlySet<string>>;
-  /** The page's filter: a state clause limits the board's columns to its states. */
-  filter?: IssueFilter;
+  /** The query's top-level `state:` names (`stateClauseNames`): the board shows only these columns. */
+  onlyStates?: ReadonlySet<string>;
 }
 
 export interface IssueGroup {
@@ -198,11 +253,15 @@ export interface IssueGroup {
 export const PRIORITY_LABELS: Record<Priority, string> = { 0: "No priority", 1: "Urgent", 2: "High", 3: "Medium", 4: "Low" };
 /** Priority groups and pickers: the most urgent first, no priority last. */
 export const PRIORITY_ORDER: readonly Priority[] = [1, 2, 3, 4, 0];
+const NO_STATES: ReadonlySet<string> = new Set();
+/** The group id part for no assignee and no label. */
+const NONE = "none";
 
 /** Newer first: by number (creation order in a project), a pending create (no number yet) first. */
 const byNumberDesc = (a: IssueView, b: IssueView) => (b.number ?? Infinity) - (a.number ?? Infinity) || a.id.localeCompare(b.id);
 
-function comparator(orderBy: IssueDisplay["orderBy"]): (a: IssueView, b: IssueView) => number {
+/** The order a display shows issues in (`effectiveOrder`), as a comparator. */
+export function comparator(orderBy: IssueDisplay["orderBy"]): (a: IssueView, b: IssueView) => number {
   switch (orderBy) {
     case "priority":
       // Most urgent first, no priority last; ties: the most recently updated, then the newest.
@@ -214,38 +273,6 @@ function comparator(orderBy: IssueDisplay["orderBy"]): (a: IssueView, b: IssueVi
     case "manual":
       return compareManual;
   }
-}
-
-/** The legend entry id of each state (`<category>:<name>`). */
-function entryIds(states: readonly WorkflowState[]): Map<string, string> {
-  return new Map(states.map((s) => [s.id, `${s.category}:${s.name}`]));
-}
-
-/** The issues that match the filter, in the order given. */
-export function filterIssues(issues: readonly IssueView[], filter: IssueFilter, ctx: DisplayContext): IssueView[] {
-  const text = filter.text.trim().toLowerCase();
-  if (text === "" && filter.clauses.length === 0) return [...issues];
-  const entryOf = entryIds(ctx.states);
-  const matches = (issue: IssueView, clause: FilterClause): boolean => {
-    switch (clause.field) {
-      case "state":
-        return clause.values.includes(entryOf.get(issue.stateId) ?? UNKNOWN_STATE);
-      case "assignee":
-        return clause.values.includes(issue.assigneeId ?? NONE);
-      case "priority":
-        return clause.values.includes(String(issue.priority));
-      case "label": {
-        const labels = ctx.labelIds.get(issue.id);
-        if (labels === undefined || labels.size === 0) return clause.values.includes(NONE);
-        return clause.values.some((v) => labels.has(v));
-      }
-    }
-  };
-  return issues.filter(
-    (issue) =>
-      filter.clauses.every((c) => matches(issue, c)) &&
-      (text === "" || `${issue.key ?? ""} ${issue.title}`.toLowerCase().includes(text)),
-  );
 }
 
 /**
@@ -262,9 +289,9 @@ export function groupIssues(issues: readonly IssueView[], d: IssueDisplay, ctx: 
   switch (groupBy) {
     case "state": {
       const entries = legendOf(ctx.states, sorted).sort(byOrder(board ? WORKFLOW : GROUP_ORDER));
-      const only = ctx.filter === undefined ? [] : filterValues(ctx.filter, "state");
+      const only = ctx.onlyStates ?? NO_STATES;
       groups = entries
-        .filter((e) => (board ? only.length === 0 || only.includes(e.id) : e.issues.length > 0))
+        .filter((e) => (board ? only.size === 0 || only.has(e.name.toLowerCase()) : e.issues.length > 0))
         .map((e) => ({ groupId: e.id, label: e.name, issueIds: e.issues.map((i) => i.id), category: e.category, stateId: e.states[0]?.id }));
       return groups;
     }

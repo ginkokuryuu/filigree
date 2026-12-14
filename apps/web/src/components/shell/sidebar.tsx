@@ -2,10 +2,28 @@
 // key, name) with "+" for admins and owners, and the footer with the user and the sync status. Inbox
 // shows the unread count (Task 2.4); My issues opens the list of the issues assigned to the user (Task
 // 2.5). Search opens the command palette and the footer's keyboard button the shortcut list (Task 2.7);
-// Views arrive with saved searches (Task 3.7). Trash (Task 3.8) is a quiet row at the foot of the nav.
+// Views (layout §1, Task 3.7) lists saved searches, the user's private ones first, then the shared ones; each opens
+// All issues with its query, as saved. Trash (Task 3.8) is a quiet row at the foot of the nav.
 import { Link, useNavigate } from "@tanstack/react-router";
 import { can } from "@filigree/domain";
-import { Check, ChevronsUpDown, CircleUserRound, Inbox, Keyboard, LayoutList, LogOut, Plus, Search, Settings, SquarePen, Trash2 } from "lucide-react";
+import type { SavedSearch } from "@filigree/domain";
+import {
+  Bookmark,
+  Check,
+  ChevronsUpDown,
+  CircleUserRound,
+  Ellipsis,
+  Inbox,
+  Keyboard,
+  LayoutList,
+  LogOut,
+  Plus,
+  Search,
+  Settings,
+  SquarePen,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useId, type ReactNode } from "react";
 import { useCommandPalette } from "@/components/command-palette";
@@ -37,6 +55,68 @@ function Kbd({ children }: { children: ReactNode }) {
   return <kbd className="ml-auto font-sans text-xs text-ink-2 tabular-nums group-hover/row:text-ink">{children}</kbd>;
 }
 
+/** The saved searches as Views lists them: the user's private ones first, then the shared ones, each by name. */
+export function savedViews(searches: Iterable<SavedSearch>, userId: string): SavedSearch[] {
+  const rank = (v: SavedSearch) => (v.ownerId === userId && !v.shared ? 0 : 1);
+  return [...searches].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+/**
+ * One view: a link to All issues with its query, as saved. A shared view carries the people mark; the user's own
+ * views have a menu (share or make private, delete), shown on hover and focus.
+ */
+const ViewRow = observer(function ViewRow({
+  view,
+  own,
+  rowClass,
+  onNavigate,
+}: {
+  view: SavedSearch;
+  own: boolean;
+  rowClass: string;
+  onNavigate?: (() => void) | undefined;
+}) {
+  const { workspace, client, store } = useWorkspace();
+  const owner = own ? null : store.members.get(view.ownerId)?.name;
+  return (
+    <div className="group/view relative flex items-center">
+      <Link
+        to="/w/$slug/issues"
+        params={{ slug: workspace.slug }}
+        search={view.query === "" ? {} : { q: view.query }}
+        activeOptions={{ exact: true, includeSearch: true }}
+        className={cn(rowClass, own && "pr-8")}
+        activeProps={{ className: ACTIVE, "aria-current": "page" }}
+        title={owner == null ? view.query : `${view.query} (shared by ${owner})`}
+        onClick={onNavigate}
+      >
+        {view.shared ? <Users aria-label="Shared" className="size-4 shrink-0 text-ink-2" /> : <Bookmark aria-hidden className="size-4 shrink-0 text-ink-2" />}
+        <span className="min-w-0 truncate">{view.name}</span>
+      </Link>
+      {own && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            aria-label={`${view.name}: view options`}
+            className="absolute right-0.5 flex size-7 items-center justify-center rounded-md text-ink-2 opacity-0 outline-none transition-opacity group-hover/view:opacity-100 hover:bg-sidebar-accent hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-sidebar-ring data-[state=open]:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"
+          >
+            <Ellipsis aria-hidden className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-56">
+            <DropdownMenuItem onSelect={() => client.mutate([{ kind: "savedSearch.update", savedSearchId: view.id, patch: { shared: !view.shared } }])}>
+              <Users aria-hidden />
+              {view.shared ? "Make private" : "Share with the workspace"}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => client.mutate([{ kind: "savedSearch.delete", savedSearchId: view.id }])}>
+              <Trash2 aria-hidden />
+              Delete view
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+});
+
 export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { workspace, store, user } = useWorkspace();
   const createIssue = useCreateIssue();
@@ -51,6 +131,8 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
   const self = typeof state === "object" && state !== null && state.user.id === user.id ? state.user : user;
   const projects = activeProjects(store);
   const projectsHeading = useId();
+  const viewsHeading = useId();
+  const views = savedViews(store.savedSearches.values(), user.id);
   const unread = store.unreadCount;
   // Rendered in the drawer (phones and narrow windows): every row is a 44px target.
   const row = cn(ROW, onNavigate !== undefined ? "h-touch" : "h-nav pointer-coarse:h-touch");
@@ -220,6 +302,19 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
             </Link>
           ))}
         </section>
+
+        {views.length > 0 && (
+          <section aria-labelledby={viewsHeading} className="flex flex-col">
+            <div className="flex h-7 items-center pl-2 pointer-coarse:h-11">
+              <h2 id={viewsHeading} className="caps">
+                Views
+              </h2>
+            </div>
+            {views.map((v) => (
+              <ViewRow key={v.id} view={v} own={v.ownerId === user.id} rowClass={row} onNavigate={onNavigate} />
+            ))}
+          </section>
+        )}
 
         {/* Low emphasis, at the foot: a utility page, not a place people work in. */}
         <div className="mt-auto flex flex-col">

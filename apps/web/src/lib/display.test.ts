@@ -24,25 +24,28 @@
 //   SOFTWARE.
 //
 // Only the cases are ported (rewritten for Filigree's data and rules); no bolt-issues code is.
-import type { Label, Member, Priority, WorkflowState } from "@filigree/domain";
+import { labelNameKey, type Label, type Member, type Priority, type WorkflowState } from "@filigree/domain";
+import { compileToPredicate, createTokenCache, memberNameIndex, parseQuery, resolveQuery } from "@filigree/query";
 import { describe, expect, it } from "vitest";
 import type { IssueView } from "@/store/workspace-store";
 import {
   DEFAULT_DISPLAY,
-  EMPTY_FILTER,
+  EMPTY_QUERY,
+  clearFilterClauses,
   displayKey,
   effectiveOrder,
-  filterIssues,
+  filterCount,
+  filterForms,
   groupIssues,
-  hasFilterValue,
+  hasClauseValue,
   isDefaultDisplay,
   ordersFor,
   parseDisplay,
-  parseFilter,
-  toggleFilterValue,
+  queryAst,
+  stateClauseNames,
+  toggleClauseValue,
   type DisplayContext,
   type IssueDisplay,
-  type IssueFilter,
 } from "./display";
 
 const states: WorkflowState[] = [
@@ -101,12 +104,25 @@ const ctx = (over: Partial<DisplayContext> = {}): DisplayContext => ({
 
 const display = (over: Partial<IssueDisplay> = {}): IssueDisplay => ({ ...DEFAULT_DISPLAY, ...over });
 const groups = (over: Partial<IssueDisplay> = {}, list = issues, c = ctx()) => groupIssues(list, display(over), c);
-const ids = (over: Partial<IssueDisplay> = {}, filter: IssueFilter = EMPTY_FILTER, c = ctx()) =>
-  groupIssues(filterIssues(issues, filter, c), display(over), c).flatMap((g) => g.issueIds);
-const clause = (field: "state" | "assignee" | "priority" | "label", ...values: string[]): IssueFilter => ({
-  text: "",
-  clauses: [{ field, values }],
-});
+/** The issues `query` keeps, as the list's derivation compiles it (list-view.ts): resolved against `c`'s maps. */
+function filterByQuery(list: readonly IssueView[], query: string, c: DisplayContext): IssueView[] {
+  const parsed = parseQuery(query);
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  const statesByName = new Map<string, string[]>();
+  for (const s of c.states) statesByName.set(s.name.toLowerCase(), [...(statesByName.get(s.name.toLowerCase()) ?? []), s.id]);
+  const resolved = resolveQuery(parsed.ast, {
+    me: "jane",
+    now: 1000,
+    projectsByKey: new Map([["WEB", "web"]]),
+    membersByName: memberNameIndex([...c.members.values()].map((m) => ({ id: m.userId, name: m.name }))),
+    statesByName,
+    labelsByName: new Map([...c.labels.values()].map((l) => [labelNameKey(l.name), l.id])),
+  });
+  const test = compileToPredicate(resolved, { tokensOf: createTokenCache().tokensOf });
+  return list.filter((i) => test(i, c.labelIds.get(i.id)));
+}
+const ids = (over: Partial<IssueDisplay> = {}, query = EMPTY_QUERY, c = ctx()) =>
+  groupIssues(filterByQuery(issues, query, c), display(over), c).flatMap((g) => g.issueIds);
 
 describe("groupIssues (bolt-issues team views)", () => {
   it("priority ties favor newer keys and unprioritized work comes last", () => {
@@ -121,29 +137,21 @@ describe("groupIssues (bolt-issues team views)", () => {
     expect(groups({ layout: "board" }).map((g) => g.groupId)).toEqual(["unstarted:Todo", "started:Active", "started:Review", "completed:Done"]);
     // The board always groups by state, whatever the list's grouping.
     expect(groups({ layout: "board", groupBy: "assignee" }).map((g) => g.label)).toEqual(["Todo", "Active", "Review", "Done"]);
-    const reviewFilter = clause("state", "started:Review");
-    const reviewOnly = groupIssues(filterIssues(issues, reviewFilter, ctx()), display({ layout: "board" }), ctx({ filter: reviewFilter }));
+    const review = "state: Review";
+    const reviewOnly = groupIssues(filterByQuery(issues, review, ctx()), display({ layout: "board" }), ctx({ onlyStates: stateClauseNames(queryAst(review)) }));
     expect(reviewOnly.map((g) => [g.groupId, g.issueIds])).toEqual([["started:Review", []]]);
     // The list leaves empty groups out.
     expect(groups().map((g) => g.label)).toEqual(["Active", "Todo"]);
   });
 
   it("quick filters combine with title, key, state, label, priority and assignee", () => {
-    expect(ids({}, { text: "  LAYout ", clauses: [] })).toEqual(["2"]);
-    expect(
-      ids({}, {
-        text: "web-1",
-        clauses: [
-          { field: "label", values: ["bug"] },
-          { field: "priority", values: ["0"] },
-          { field: "state", values: ["unstarted:Todo"] },
-        ],
-      }),
-    ).toEqual(["1"]);
-    expect(ids({}, { text: "", clauses: [{ field: "assignee", values: ["jane"] }, { field: "priority", values: ["1"] }] })).toEqual([]);
-    expect(ids({}, clause("assignee", "jane"))).toEqual(["4", "1"]);
+    expect(ids({}, "  LAYout ")).toEqual(["2"]);
+    // A key in free text finds its issue (Task 3.2), as the filter box's "title or key contains" did.
+    expect(ids({}, "web-1 label: Bug priority: none state: Todo")).toEqual(["1"]);
+    expect(ids({}, "assignee: Jane priority: urgent")).toEqual([]);
+    expect(ids({}, "assignee: jane")).toEqual(["4", "1"]);
     // Values of one clause are alternatives.
-    expect(ids({ groupBy: "none" }, clause("priority", "1", "2"))).toEqual(["3", "2", "4"]);
+    expect(ids({ groupBy: "none" }, "priority: urgent, high")).toEqual(["3", "2", "4"]);
     expect(ids({ groupBy: "none", orderBy: "created" })).toEqual(["4", "3", "2", "1"]);
   });
 
@@ -218,26 +226,37 @@ describe("groupIssues", () => {
   });
 });
 
-describe("the filter model", () => {
-  it("toggling a value adds it to its clause, and removes the clause with its last value", () => {
-    const one = toggleFilterValue(EMPTY_FILTER, "state", "started:Active");
-    expect(one.clauses).toEqual([{ field: "state", values: ["started:Active"] }]);
-    expect(hasFilterValue(one, "state", "started:Active")).toBe(true);
-    const two = toggleFilterValue(one, "state", "unstarted:Todo");
-    expect(two.clauses).toEqual([{ field: "state", values: ["started:Active", "unstarted:Todo"] }]);
-    expect(toggleFilterValue(toggleFilterValue(two, "state", "started:Active"), "state", "unstarted:Todo")).toEqual(EMPTY_FILTER);
+describe("the filter model (one query string)", () => {
+  it("the Filter menu writes query text: a value goes into its field's clause, and the clause goes with its last value", () => {
+    const one = toggleClauseValue(EMPTY_QUERY, "state", filterForms.state("In Progress"));
+    expect(one).toBe('state:"In Progress"');
+    expect(hasClauseValue(queryAst(one), "state", filterForms.state("in progress"))).toBe(true);
+    const two = toggleClauseValue(one, "state", filterForms.state("Todo"));
+    expect(two).toBe('state:"In Progress", Todo');
+    expect(toggleClauseValue(toggleClauseValue(two, "state", filterForms.state("in progress")), "state", filterForms.state("TODO"))).toBe(EMPTY_QUERY);
+    // Other fields get their own clause; what the user typed stays, in canonical form.
+    const typed = toggleClauseValue("login   -label:wontfix", "assignee", filterForms.assignee("Ana Lima", false));
+    expect(typed).toBe('login -label:wontfix assignee:"Ana Lima"');
+    expect(toggleClauseValue(typed, "label", filterForms.noLabel())).toBe('login -label:wontfix assignee:"Ana Lima" label:empty');
+    expect(filterCount(queryAst(typed))).toBe(1);
+    // The signed-in user is written as `me` and found under either form.
+    const mine = toggleClauseValue(EMPTY_QUERY, "assignee", filterForms.assignee("Jane", true));
+    expect(mine).toBe("assignee:me");
+    expect(toggleClauseValue("assignee: Jane", "assignee", filterForms.assignee("Jane", true))).toBe(EMPTY_QUERY);
+    // Priority 0 is `none`, and `priority: empty` counts as it.
+    expect(toggleClauseValue(EMPTY_QUERY, "priority", filterForms.priority(0 as Priority))).toBe("priority:none");
+    expect(hasClauseValue(queryAst("priority: empty"), "priority", filterForms.priority(0 as Priority))).toBe(true);
+  });
+
+  it("leaves a query that does not parse as it is, and clears only the menu's clauses", () => {
+    expect(toggleClauseValue("state: (", "state", filterForms.state("Todo"))).toBe("state: (");
+    expect(clearFilterClauses('crash state: Todo assignee: me -label: bug label: ui')).toBe("crash -label:bug");
+    expect(clearFilterClauses("state: (")).toBe("state: (");
   });
 
   it("filters by no assignee and no label", () => {
-    expect(ids({ groupBy: "none" }, clause("assignee", "none"))).toEqual(["3"]);
-    expect(ids({ groupBy: "none" }, clause("label", "none"))).toEqual(["3", "2", "4"]);
-  });
-
-  it("parses clauses from a URL and drops what it does not know", () => {
-    expect(parseFilter([{ field: "state", values: ["started:Active"] }, { field: "colour", values: ["x"] }, { field: "label", values: [] }, 5])).toEqual([
-      { field: "state", values: ["started:Active"] },
-    ]);
-    expect(parseFilter("state")).toEqual([]);
+    expect(ids({ groupBy: "none" }, "assignee: empty")).toEqual(["3"]);
+    expect(ids({ groupBy: "none" }, "label: empty")).toEqual(["3", "2", "4"]);
   });
 });
 

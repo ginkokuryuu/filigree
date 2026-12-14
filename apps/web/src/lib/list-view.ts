@@ -8,18 +8,29 @@
 //
 // The derivation runs untracked: a page observes one counter (`version`), bumped on every change to the maps
 // it reads, instead of each of the 10,000 issues, which made mounting and unmounting a list page slow too.
+import { labelNameKey, type WorkflowState } from "@filigree/domain";
+import {
+  compileToPredicate,
+  memberNameIndex,
+  parseQuery,
+  resolveQuery,
+  type IssuePredicate,
+  type QueryNode,
+  type ResolveContext,
+} from "@filigree/query";
 import { observable, observe, reaction, runInAction, untracked, type IObservableValue, type ObservableMap } from "mobx";
 import {
-  filterIssues,
+  comparator,
+  effectiveOrder,
   groupIssues,
+  stateClauseNames,
+  withoutClauses,
   type DisplayContext,
   type IssueDisplay,
-  type IssueFilter,
   type IssueGroup,
 } from "@/lib/display";
 import { byOrder, legendOf, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
 import type { IssueView, WorkspaceStore } from "@/store/workspace-store";
-import type { WorkflowState } from "@filigree/domain";
 
 export interface ListInputs {
   /** My issues: the user's own; otherwise one project's (`projectId`) or every visible one's. */
@@ -27,7 +38,11 @@ export interface ListInputs {
   userId: string;
   projectId: string | undefined;
   display: IssueDisplay;
-  filter: IssueFilter;
+  /**
+   * The page's query (Task 3.7: the one filter model), as the query bar holds it. One that does not parse filters
+   * nothing; the page passes the last query that parsed while the user is mid-way through typing one.
+   */
+  query: string;
 }
 
 export interface ListView {
@@ -35,9 +50,9 @@ export interface ListView {
   states: WorkflowState[];
   /** Whether the page has any issue before the filter. */
   hasIssues: boolean;
-  /** The legend: each state's issues under every clause but the state one, in workflow order. */
+  /** The legend: each state's issues under the query without its top-level `state:` clauses, in workflow order. */
   entries: StateEntry[];
-  /** The issues the filter keeps. */
+  /** The issues the query keeps. */
   shown: IssueView[];
   groups: IssueGroup[];
 }
@@ -48,6 +63,12 @@ const KEPT = 8;
 interface Cache {
   version: IObservableValue<number>;
   views: Map<string, { version: number; view: ListView }>;
+  /** Each page's issues before the query, per store version: a keystroke re-filters these, not the 10,000. */
+  bases: Map<string, { version: number; base: IssueView[] }>;
+  /** Each issue's label ids as a plain map, per store version: the predicate reads it per issue, and a MobX map's `get` costs several times a plain one's over 10,000 issues. */
+  labelIds: { version: number; map: ReadonlyMap<string, ReadonlySet<string>> } | null;
+  /** What names resolve against (members, states, labels, project keys), per store version. */
+  resolveContext: { version: number; ctx: Omit<ResolveContext, "now" | "me"> } | null;
   /** Issue id by key, kept in step with the issues map change by change (the issue page's lookup). */
   byKey: Map<string, string>;
   /** How many pages `prepareListViews` keeps ready: kept on top of `KEPT`. */
@@ -74,7 +95,7 @@ function cacheOf(store: WorkspaceStore): Cache {
       if (before?.key != null && byKey.get(before.key) === before.id) byKey.delete(before.key);
       if (after?.key != null) byKey.set(after.key, after.id);
     });
-    cache = { version, views: new Map(), byKey, prepared: 0 };
+    cache = { version, views: new Map(), bases: new Map(), labelIds: null, resolveContext: null, byKey, prepared: 0 };
     caches.set(store, cache);
   }
   return cache;
@@ -83,12 +104,50 @@ function cacheOf(store: WorkspaceStore): Cache {
 /** Issues scanned between two yields of `deriveSteps`: well under a millisecond each. */
 const SCAN_CHUNK = 1000;
 
+/** What names in a query resolve against: the store's members, states, labels and project keys (one pass over each). */
+function resolveContextOf(store: WorkspaceStore, cache: Cache, version: number): Omit<ResolveContext, "now" | "me"> {
+  if (cache.resolveContext?.version === version) return cache.resolveContext.ctx;
+  const statesByName = new Map<string, string[]>();
+  for (const s of store.workflowStates.values()) {
+    const name = s.name.toLowerCase();
+    statesByName.set(name, [...(statesByName.get(name) ?? []), s.id]);
+  }
+  const ctx = {
+    projectsByKey: new Map([...store.projects.values()].map((p) => [p.key, p.id])),
+    membersByName: memberNameIndex([...store.members.values()].map((m) => ({ id: m.userId, name: m.name }))),
+    statesByName,
+    labelsByName: new Map([...store.labels.values()].map((l) => [labelNameKey(l.name), l.id])),
+  };
+  cache.resolveContext = { version, ctx };
+  return ctx;
+}
+
+const MATCH_ALL: QueryNode = { kind: "and", children: [] };
+
 /**
- * A view's derivation as steps: it yields after each chunk of the issue scan and after each later phase (filters
- * and legend, then the sort and groups), so idle-time preparation can stop at any yield and go on in the next idle
- * period. `listView` runs it through at once.
+ * The query's two predicates: `rest` (every top-level term but the `state:` clauses: what the legend counts under)
+ * and `states` (those clauses), null when there are none. `rest && states` is the whole query, since both are
+ * parts of its top-level AND.
  */
-function* deriveSteps(store: WorkspaceStore, { mine, userId, projectId, display, filter }: ListInputs): Generator<void, ListView> {
+function predicatesOf(store: WorkspaceStore, userId: string, query: string, version: number): { rest: IssuePredicate | null; states: IssuePredicate | null; ast: QueryNode } {
+  const parsed = parseQuery(query);
+  const ast = parsed.ok ? parsed.ast : MATCH_ALL;
+  const stateClauses = (ast.kind === "and" ? ast.children : [ast]).filter((n) => n.kind === "field" && n.field === "state" && n.op === ":");
+  const rest = stateClauses.length === 0 ? ast : withoutClauses(ast, ["state"]);
+  const stateOnly: QueryNode | null =
+    stateClauses.length === 0 ? null : stateClauses.length === 1 ? stateClauses[0]! : { kind: "and", children: stateClauses };
+  const ctx: ResolveContext = { ...resolveContextOf(store, cacheOf(store), version), me: userId, now: Date.now() };
+  // Archived and deleted issues never reach here (the base leaves them out), so the predicate's own checks pass.
+  const compile = (node: QueryNode) => compileToPredicate(resolveQuery(node, ctx), { tokensOf: store.tokens.tokensOf });
+  const empty = (node: QueryNode) => node.kind === "and" && node.children.length === 0;
+  return { rest: empty(rest) ? null : compile(rest), states: stateOnly === null || empty(stateOnly) ? null : compile(stateOnly), ast };
+}
+
+/** The page's issues before the query: one project's, every visible one's, or the user's own. Kept per store version. */
+function* baseSteps(store: WorkspaceStore, cache: Cache, version: number, mine: boolean, userId: string, projectId: string | undefined): Generator<void, IssueView[]> {
+  const key = JSON.stringify([mine ? userId : null, projectId ?? null]);
+  const hit = cache.bases.get(key);
+  if (hit !== undefined && hit.version === version) return hit.base;
   const base: IssueView[] = [];
   // A page across projects (All issues, My issues) leaves out the archived projects' issues; a project's own page keeps them.
   const archived = projectId === undefined ? archivedProjects(store) : NO_PROJECTS;
@@ -100,13 +159,44 @@ function* deriveSteps(store: WorkspaceStore, { mine, userId, projectId, display,
     }
     if (++scanned % SCAN_CHUNK === 0) yield;
   }
+  // A few pages' bases at most (the sidebar's pages): older versions go.
+  for (const [k, b] of cache.bases) if (b.version !== version) cache.bases.delete(k);
+  cache.bases.set(key, { version, base });
+  return base;
+}
+
+/**
+ * A view's derivation as steps: it yields after each chunk of the issue scan and after each later phase (the query
+ * and the legend, then the sort and groups), so idle-time preparation can stop at any yield and go on in the next
+ * idle period. `listView` runs it through at once.
+ */
+/**
+ * `base` in display order, kept per base array (so per store version) and order: a keystroke filters it and the
+ * groups' own sort then meets issues already in order (a pass, not a sort of up to 10,000), Task 3.7.
+ */
+const sortedBases = new WeakMap<readonly IssueView[], Map<IssueDisplay["orderBy"], IssueView[]>>();
+function sortedBase(base: readonly IssueView[], order: IssueDisplay["orderBy"]): IssueView[] {
+  let byOrder = sortedBases.get(base);
+  if (byOrder === undefined) sortedBases.set(base, (byOrder = new Map()));
+  let sorted = byOrder.get(order);
+  if (sorted === undefined) byOrder.set(order, (sorted = [...base].sort(comparator(order))));
+  return sorted;
+}
+
+function* deriveSteps(store: WorkspaceStore, { mine, userId, projectId, display, query }: ListInputs): Generator<void, ListView> {
+  const cache = cacheOf(store);
+  const version = untracked(() => cache.version.get());
+  const base = sortedBase(yield* baseSteps(store, cache, version, mine, userId, projectId), effectiveOrder(display));
   const states = [...store.workflowStates.values()].filter((s) => projectId === undefined || s.projectId === projectId);
-  const ctx: DisplayContext = { states, members: store.members, labels: store.labels, labelIds: store.labelIds, filter };
-  // The legend counts every state under the other clauses, so a state filtered out still shows its count.
-  const withoutStates: IssueFilter = { text: filter.text, clauses: filter.clauses.filter((c) => c.field !== "state") };
-  const entries = legendOf(states, filterIssues(base, withoutStates, ctx)).sort(byOrder(WORKFLOW));
-  const shown = filterIssues(base, filter, ctx);
+  const { rest, states: stateTest, ast } = predicatesOf(store, userId, query, version);
+  if (cache.labelIds?.version !== version) cache.labelIds = { version, map: new Map(store.labelIds) };
+  const labelIds = cache.labelIds.map;
+  // The legend counts every state under the rest of the query, so a state filtered out still shows its count.
+  const counted = rest === null ? base : base.filter((issue) => rest(issue, labelIds.get(issue.id)));
+  const entries = legendOf(states, counted).sort(byOrder(WORKFLOW));
+  const shown = stateTest === null ? counted : counted.filter((issue) => stateTest(issue, labelIds.get(issue.id)));
   yield;
+  const ctx: DisplayContext = { states, members: store.members, labels: store.labels, labelIds, onlyStates: stateClauseNames(ast) };
   return { states, hasIssues: base.length > 0, entries, shown, groups: groupIssues(shown, display, ctx) };
 }
 
@@ -139,7 +229,7 @@ function derive(store: WorkspaceStore, inputs: ListInputs): ListView {
 }
 
 const viewKey = (inputs: ListInputs) =>
-  JSON.stringify([inputs.mine ? inputs.userId : null, inputs.projectId ?? null, inputs.display, inputs.filter]);
+  JSON.stringify([inputs.mine ? inputs.userId : null, inputs.projectId ?? null, inputs.display, inputs.query]);
 
 /** Keeps `view` as the current one for `key` (most recently used), dropping the least recently used beyond the cap. */
 function keep(cache: Cache, key: string, version: number, view: ListView): void {
@@ -233,7 +323,9 @@ export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[
           if (cache.views.get(viewKey(inputs))?.version === version) continue;
           current = { inputs, steps: untracked(() => deriveSteps(store, inputs)) };
         }
+        const t0 = performance.now();
         const step = untracked(() => current!.steps.next());
+        measureIdleStep("prewarm-step", t0);
         if (step.done !== true) continue;
         const { inputs } = current;
         current = null;
@@ -267,6 +359,63 @@ export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[
     stopIdle();
     cache.prepared = 0;
   };
+}
+
+/** Issues tokenized between two deadline checks: about 2 ms on a desktop (70 µs an issue on the perf seed). */
+const TOKEN_CHUNK = 25;
+
+/**
+ * Keeps the search tokens of every issue ready (Task 3.7), so typing in the query bar never tokenizes 10,000 issues
+ * at once (about 700 ms, Task 3.3). Like `prepareListViews`: it starts once the store has been quiet for `SETTLE_MS`
+ * and works only in idle periods, `TOKEN_CHUNK` issues at a time, stopping while less than `IDLE_MARGIN_MS` is left
+ * or a navigation is in flight. It drains the store's `tokensDue` (new issues, a changed title or description, every
+ * issue after a resnapshot); an issue it has not reached yet is tokenized when a search first needs it. Returns the
+ * function that stops it.
+ */
+export function prewarmTokens(store: WorkspaceStore, busy: () => boolean = () => false): () => void {
+  const cache = cacheOf(store);
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  let cancelIdle: (() => void) | null = null;
+  const work = (deadline: { timeRemaining(): number }) => {
+    cancelIdle = null;
+    const due = store.tokensDue;
+    while (due.size > 0 && !busy() && deadline.timeRemaining() > IDLE_MARGIN_MS) {
+      const t0 = performance.now();
+      let n = 0;
+      for (const id of due) {
+        due.delete(id);
+        const issue = untracked(() => store.issues.get(id));
+        if (issue !== undefined) store.tokens.tokensOf(issue);
+        if (++n === TOKEN_CHUNK) break;
+      }
+      measureIdleStep("token-chunk", t0);
+    }
+    if (due.size > 0) cancelIdle = whenIdle(work);
+  };
+  const stop = reaction(
+    () => cache.version.get(),
+    () => {
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        if (cancelIdle === null && store.tokensDue.size > 0) cancelIdle = whenIdle(work);
+      }, SETTLE_MS);
+    },
+    { fireImmediately: true },
+  );
+  return () => {
+    stop();
+    clearTimeout(settle);
+    cancelIdle?.();
+    cancelIdle = null;
+  };
+}
+
+/**
+ * One idle step's time as a `performance` measure, only when a test asked for it (`__filigreeIdleTiming`, set by the
+ * perf spec before the app loads): the phone measurement of these steps (Task 3.7) reads them. Nothing otherwise.
+ */
+function measureIdleStep(name: "prewarm-step" | "token-chunk", start: number): void {
+  if ((globalThis as { __filigreeIdleTiming?: boolean }).__filigreeIdleTiming === true) performance.measure(name, { start, end: performance.now() });
 }
 
 // --- the list's flat items (VirtualIssueList) ---

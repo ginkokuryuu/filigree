@@ -59,8 +59,10 @@ test("a legend click filters to that state, and a second click removes the filte
     await expect(headerCount(a.page)).toHaveText(issuesText(doneCount));
     await expect(a.page.locator("[data-group-id]")).toHaveCount(1);
     await expect(a.page.locator("[data-group-id]")).toContainText("Done");
-    // The same clause the Filter menu writes: it shows there, and in the URL.
-    expect(new URL(a.page.url()).searchParams.get("filter")).toContain("completed:Done");
+    // The same clause the Filter menu writes (Task 3.7: into the query bar's text): it shows there, in the bar and in
+    // the URL.
+    await expect(a.page.getByRole("searchbox", { name: "Filter issues" })).toHaveText("state:Done");
+    await expect.poll(() => new URL(a.page.url()).searchParams.get("q")).toBe("state:Done");
     await a.page.getByRole("button", { name: "Filter, 1 active" }).click();
     await a.page.getByRole("menuitem", { name: /Status/ }).hover();
     await expect(a.page.getByRole("menuitemcheckbox", { name: "Done" })).toHaveAttribute("aria-checked", "true");

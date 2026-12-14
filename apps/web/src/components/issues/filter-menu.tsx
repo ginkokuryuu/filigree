@@ -1,7 +1,10 @@
-// The Filter menu (UI layout spec §2): structured clauses on status, assignee, priority and label, the
-// same clauses the legend strip writes (one filter model; Phase 3 writes them as query text). Values of a
-// clause are alternatives; clauses combine.
-import type { Label, Member } from "@filigree/domain";
+// The Filter menu (UI layout spec §2): structured clauses on status, assignee, priority and label, written into the
+// query bar's text (Task 3.7: one filter model) as top-level clauses, `state: Todo, "In Progress"`, through
+// `toggleClauseValue`. Values of a clause are alternatives; clauses combine. While the query does not parse, the
+// menu cannot place a clause, so its values are disabled until the bar's error is fixed. "Include archived" adds
+// server search's archived matches below the list (Task 3.6).
+import type { Label, Member, Priority } from "@filigree/domain";
+import type { Value } from "@filigree/query";
 import { ListFilter } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import type { ReactNode } from "react";
@@ -18,7 +21,18 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { EMPTY_FILTER, filterValues, hasFilterValue, NONE, PRIORITY_LABELS, PRIORITY_ORDER, toggleFilterValue, type FilterField, type IssueFilter } from "@/lib/display";
+import {
+  clauseValues,
+  clearFilterClauses,
+  filterCount,
+  filterForms,
+  hasClauseValue,
+  PRIORITY_LABELS,
+  PRIORITY_ORDER,
+  queryAst,
+  toggleClauseValue,
+  type FilterField,
+} from "@/lib/display";
 import { entryLook, type StateEntry } from "@/lib/issue-groups";
 import { swatchColor } from "@/lib/legend";
 import { useWorkspace } from "@/lib/workspace-runtime";
@@ -28,33 +42,40 @@ import { StatusIcon } from "./status-icon";
 const FIELD_NAMES: Record<FilterField, string> = { state: "Status", assignee: "Assignee", priority: "Priority", label: "Label" };
 
 export const FilterMenu = observer(function FilterMenu({
-  filter,
+  query,
   onChange,
   states,
   members,
   labels,
+  includeArchived,
+  onIncludeArchived,
 }: {
-  filter: IssueFilter;
-  onChange: (next: IssueFilter) => void;
+  /** The query bar's text. */
+  query: string;
+  onChange: (next: string) => void;
   /** The page's state entries, in workflow order. */
   states: readonly StateEntry[];
   members: readonly Member[];
   labels: readonly Label[];
+  includeArchived: boolean;
+  onIncludeArchived: (on: boolean) => void;
 }) {
-  const { store } = useWorkspace();
-  const active = filter.clauses.reduce((n, c) => n + c.values.length, 0);
-  const item = (field: FilterField, value: string, content: ReactNode) => (
+  const { store, user } = useWorkspace();
+  const ast = queryAst(query);
+  const active = filterCount(ast);
+  const item = (field: FilterField, key: string, forms: Value[], content: ReactNode) => (
     <DropdownMenuCheckboxItem
-      key={value}
-      checked={hasFilterValue(filter, field, value)}
-      onCheckedChange={() => onChange(toggleFilterValue(filter, field, value))}
+      key={key}
+      disabled={ast === null}
+      checked={hasClauseValue(ast, field, forms)}
+      onCheckedChange={() => onChange(toggleClauseValue(query, field, forms))}
       onSelect={(e) => e.preventDefault()}
     >
       {content}
     </DropdownMenuCheckboxItem>
   );
   const sub = (field: FilterField, children: ReactNode) => {
-    const n = filterValues(filter, field).length;
+    const n = clauseValues(ast, field).length;
     return (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
@@ -81,6 +102,7 @@ export const FilterMenu = observer(function FilterMenu({
             item(
               "state",
               s.id,
+              filterForms.state(s.name),
               <>
                 <StatusIcon category={s.category} {...entryLook(store, s)} />
                 <span className="truncate">{s.name}</span>
@@ -91,7 +113,8 @@ export const FilterMenu = observer(function FilterMenu({
         {sub("assignee", [
           item(
             "assignee",
-            NONE,
+            "none",
+            filterForms.noAssignee(),
             <>
               <MemberAvatar name={null} className="size-5" />
               No assignee
@@ -101,6 +124,7 @@ export const FilterMenu = observer(function FilterMenu({
             item(
               "assignee",
               m.userId,
+              filterForms.assignee(m.name, m.userId === user.id),
               <>
                 <MemberAvatar name={m.name} image={m.image} className="size-5" />
                 <span className="truncate">{m.name}</span>
@@ -114,6 +138,7 @@ export const FilterMenu = observer(function FilterMenu({
             item(
               "priority",
               String(p),
+              filterForms.priority(p as Priority),
               <>
                 <PriorityIcon priority={p} />
                 {PRIORITY_LABELS[p]}
@@ -122,11 +147,12 @@ export const FilterMenu = observer(function FilterMenu({
           ),
         )}
         {sub("label", [
-          item("label", NONE, <span className="text-ink-2">No label</span>),
+          item("label", "none", filterForms.noLabel(), <span className="text-ink-2">No label</span>),
           ...labels.map((l) =>
             item(
               "label",
               l.id,
+              filterForms.label(l.name),
               <>
                 <span aria-hidden className="mx-1 size-2 shrink-0 rounded-[1px]" style={{ background: swatchColor(l.color) }} />
                 <span className="truncate">{l.name}</span>
@@ -134,12 +160,11 @@ export const FilterMenu = observer(function FilterMenu({
             ),
           ),
         ])}
-        {active > 0 && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => onChange({ ...EMPTY_FILTER, text: filter.text })}>Clear filters</DropdownMenuItem>
-          </>
-        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuCheckboxItem checked={includeArchived} onCheckedChange={(on) => onIncludeArchived(on)} onSelect={(e) => e.preventDefault()}>
+          Include archived
+        </DropdownMenuCheckboxItem>
+        {active > 0 && <DropdownMenuItem onSelect={() => onChange(clearFilterClauses(query))}>Clear filters</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   );

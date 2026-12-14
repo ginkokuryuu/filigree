@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./lezer": "./src/lezer/parser.ts",
     "./test/parity-cases": "./test/parity-cases.ts",
     "./test/random-query": "./test/random-query.ts"
   },

@@ -35,8 +35,12 @@ export default defineConfig({
           groups: [
             { name: "react", test: packages("react", "react-dom", "scheduler") },
             { name: "router", test: packages("@tanstack") },
-            { name: "ui", test: packages("radix-ui", "@radix-ui", "@floating-ui", "sonner", "lucide-react", "cn", "class-variance-authority") },
+            { name: "ui", test: packages("radix-ui", "@radix-ui", "@floating-ui", "sonner", "lucide-react", "cn", "class-variance-authority", "@dnd-kit") },
             { name: "data", test: packages("zod", "mobx", "mobx-react-lite", "idb") },
+            // The query bar's editor (Task 3.7): CodeMirror 6 and Lezer, about 100 KB gzip on their own.
+            { name: "editor", test: packages("@codemirror", "@lezer", "style-mod", "w3c-keyname", "crelt", "@marijn") },
+            // The query language (parser, resolver, client compiler and its tokenizer tables, the Lezer grammar).
+            { name: "query", test: /[\\/]packages[\\/]query[\\/]src[\\/]/ },
           ],
         },
       },

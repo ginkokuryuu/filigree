@@ -26,11 +26,11 @@ test("each shortcut does its action", async ({ team }) => {
   await expect(page.locator("[data-issue-id]")).toHaveCount(3);
   const [first, second] = (await rowIds(page)) as [string, string, string];
 
-  // /: the filter box.
+  // /: the query bar (Task 3.7).
   await focusPage(page);
   await page.keyboard.press("/");
   await expect(page.getByRole("searchbox", { name: "Filter issues" })).toBeFocused();
-  await expect(page.getByRole("searchbox", { name: "Filter issues" })).toHaveValue("");
+  await expect(page.getByRole("searchbox", { name: "Filter issues" })).toHaveText("");
 
   // J and K move the focus along the rows; the focused row's link takes the DOM focus.
   await focusPage(page);
@@ -139,11 +139,13 @@ test("typing c inside the title field types a c", async ({ team }) => {
   await page.keyboard.press("Control+Enter");
   await expect(dialog).toBeHidden();
 
-  // The filter box and the issue page's title field keep their characters too.
+  // The query bar and the issue page's title field keep their characters too.
   await page.keyboard.press("/");
   await page.keyboard.type("c");
-  await expect(page.getByRole("searchbox", { name: "Filter issues" })).toHaveValue("c");
+  await expect(page.getByRole("searchbox", { name: "Filter issues" })).toHaveText("c");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  // The query bar matches whole words (Task 3.7): "c" matches no row here, so Escape clears it before the next step.
+  await page.keyboard.press("Escape");
   await issueRow(page, "cc jkx sp?").click();
   await issueTitle(page).getByRole("button").click();
   const field = page.getByRole("textbox", { name: "Title" });

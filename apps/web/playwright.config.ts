@@ -40,8 +40,9 @@ export default defineConfig({
     {
       name: "perf",
       use: { ...devices["Desktop Chrome"], channel: "chromium" },
-      // perf-trash.spec.ts: the Trash timed as a list page with 300 deleted issues (Task 3.8).
-      testMatch: ["perf.spec.ts", "perf-trash.spec.ts"],
+      // perf-trash.spec.ts: the Trash timed as a list page with 300 deleted issues (Task 3.8). search.spec.ts: its
+      // Gate 3 frame test and phone prewarm measurement only (its other tests skip themselves here, Task 3.7).
+      testMatch: ["perf.spec.ts", "perf-trash.spec.ts", "search.spec.ts"],
       dependencies: ["chromium"],
       workers: 1,
       retries: 0,

@@ -15,8 +15,9 @@ import { canEditIssues, openPickerOn } from "@/components/issues/pickers";
 import { focusedIssue, setShortcutUser, useKeymap } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogOverlay, DialogPortal, DialogTitle } from "@/components/ui/dialog";
-import { displayKey, EMPTY_FILTER } from "@/lib/display";
-import { prepareListViews } from "@/lib/list-view";
+import { QueryBarProvider } from "@/components/search-bar";
+import { displayKey, EMPTY_QUERY } from "@/lib/display";
+import { prepareListViews, prewarmTokens } from "@/lib/list-view";
 import { navigationPending } from "@/perf/nav-timing";
 import { me, meConfirmed } from "@/lib/session";
 import { useMediaQuery, WIDE } from "@/lib/use-media-query";
@@ -70,7 +71,7 @@ function useShellKeymap() {
 
 /**
  * The sidebar's list pages (All issues, My issues, each project), as each opens with its saved display settings and
- * no filter: their views are prepared at idle time, never during a navigation, so a first visit is as quick as a
+ * no query: their views are prepared at idle time, never during a navigation, so a first visit is as quick as a
  * return (Task 2.8).
  */
 function usePreparedListViews() {
@@ -78,18 +79,20 @@ function usePreparedListViews() {
   useEffect(
     () =>
       prepareListViews(store, () => [
-        { mine: false, userId: user.id, projectId: undefined, display: display.get(displayKey(workspace.slug, "issues")), filter: EMPTY_FILTER },
-        { mine: true, userId: user.id, projectId: undefined, display: display.get(displayKey(workspace.slug, "my-issues")), filter: EMPTY_FILTER },
+        { mine: false, userId: user.id, projectId: undefined, display: display.get(displayKey(workspace.slug, "issues")), query: EMPTY_QUERY },
+        { mine: true, userId: user.id, projectId: undefined, display: display.get(displayKey(workspace.slug, "my-issues")), query: EMPTY_QUERY },
         ...activeProjects(store).map((p) => ({
           mine: false,
           userId: user.id,
           projectId: p.id,
           display: display.get(displayKey(workspace.slug, "issues", p.key)),
-          filter: EMPTY_FILTER,
+          query: EMPTY_QUERY,
         })),
       ], navigationPending),
     [store, user.id, display, workspace.slug],
   );
+  // The search tokens too (Task 3.7), so the first keystroke in the query bar never tokenizes every issue.
+  useEffect(() => prewarmTokens(store, navigationPending), [store]);
 }
 
 function Shell({ workspaceName, children }: { workspaceName: string; children: ReactNode }) {
@@ -233,9 +236,12 @@ export const WorkspaceLayout = observer(function WorkspaceLayout() {
       <CreateIssueProvider>
         <ProjectDialogProvider>
           <CommandPaletteProvider>
-            <Shell workspaceName={runtime.workspace.name}>
-              <Outlet />
-            </Shell>
+            {/* The one query editor (Task 3.7), made here once and kept across list navigations. */}
+            <QueryBarProvider store={runtime.store}>
+              <Shell workspaceName={runtime.workspace.name}>
+                <Outlet />
+              </Shell>
+            </QueryBarProvider>
           </CommandPaletteProvider>
         </ProjectDialogProvider>
       </CreateIssueProvider>

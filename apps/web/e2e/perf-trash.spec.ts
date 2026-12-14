@@ -6,6 +6,7 @@
 //
 // Runs in the `perf` project (playwright.config.ts: one worker, no retries, after every other spec). It sorts
 // before perf.spec.ts, so that spec's run also has the deleted issues in its store (hidden from every view).
+import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "@filigree/sync";
 import { writeFileSync } from "node:fs";
 import type { Request } from "@playwright/test";
 import { devCall, expect, headerCount, issuesText, openPerf, PERF_TIMEOUT_MS, perfSeed, personAs, SEED_AVATAR_HOST, test } from "./fixtures";
@@ -15,7 +16,7 @@ const WARM_UP = 3;
 const MEASURED = 60;
 const LIST_P95_MS = 33;
 /** The protocol version snapshot requests carry (`PROTOCOL_VERSION`, @filigree/sync). */
-const PROTOCOL = { "x-filigree-protocol": "7" };
+const PROTOCOL = { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) };
 
 /** A fixed id per seeded issue, so a repeated run upserts the same rows. */
 const deletedId = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;

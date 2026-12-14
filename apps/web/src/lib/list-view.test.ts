@@ -5,10 +5,10 @@ import { autorun } from "mobx";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openPersistence, type Persistence } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
-import { DEFAULT_DISPLAY, EMPTY_FILTER } from "./display";
+import { DEFAULT_DISPLAY, EMPTY_QUERY } from "./display";
 import { searchIssues } from "@/components/command-palette";
 import { inboxItems } from "@/routes/inbox";
-import { findIssue, listView, prepareListViews, searchableIssues, type ListInputs } from "./list-view";
+import { findIssue, listView, prepareListViews, prewarmTokens, searchableIssues, type ListInputs } from "./list-view";
 
 const ME = "u1";
 const todo: WorkflowState = { id: "s1", projectId: "p1", name: "Todo", category: "unstarted", position: 0 };
@@ -62,7 +62,7 @@ const inputs = (over: Partial<ListInputs> = {}): ListInputs => ({
   userId: ME,
   projectId: "p1",
   display: DEFAULT_DISPLAY,
-  filter: EMPTY_FILTER,
+  query: EMPTY_QUERY,
   ...over,
 });
 
@@ -75,15 +75,15 @@ describe("listView", () => {
     expect(view.entries.map((e) => [e.name, e.issues.length])).toEqual([["Todo", 2]]);
     expect(view.groups.flatMap((g) => g.issueIds)).toHaveLength(2);
     expect(listView(store, inputs({ mine: true })).shown.map((i) => i.id)).toEqual(["b"]);
-    expect(listView(store, inputs({ filter: { text: "issue 1", clauses: [] } })).shown.map((i) => i.id)).toEqual(["a"]);
+    expect(listView(store, inputs({ query: '"issue 1"' })).shown.map((i) => i.id)).toEqual(["a"]);
   });
 
   it("hands the same view back until the inputs or the store change", async () => {
     const store = await storeWith([issue("a", 1)]);
     const first = listView(store, inputs());
     // Equal inputs in new objects: the same view, the same arrays (the list reuses what it built from them).
-    expect(listView(store, inputs({ display: { ...DEFAULT_DISPLAY }, filter: { text: "", clauses: [] } }))).toBe(first);
-    expect(listView(store, inputs({ filter: { text: "x", clauses: [] } }))).not.toBe(first);
+    expect(listView(store, inputs({ display: { ...DEFAULT_DISPLAY }, query: "" }))).toBe(first);
+    expect(listView(store, inputs({ query: "x" }))).not.toBe(first);
     // Back to the first inputs: still cached.
     expect(listView(store, inputs())).toBe(first);
 
@@ -95,7 +95,7 @@ describe("listView", () => {
 
   it("a label added to an issue and a cleared object each give a new view", async () => {
     const store = await storeWith([issue("a", 1)], [{ id: "l1", name: "Bug", color: "red", archivedAt: null }]);
-    const byLabel = inputs({ filter: { text: "", clauses: [{ field: "label", values: ["l1"] }] } });
+    const byLabel = inputs({ query: "label: bug" });
     expect(listView(store, byLabel).shown).toHaveLength(0);
     store.applyLocal({ id: "tx1", projectId: "p1", ops: [{ kind: "issue.addLabel", issueId: "a", labelId: "l1" }] });
     expect(listView(store, byLabel).shown.map((i) => i.id)).toEqual(["a"]);
@@ -122,11 +122,63 @@ describe("listView", () => {
   it("a page observes the store's change counter, not each issue, and re-renders on a change", async () => {
     const store = await storeWith([issue("a", 1), issue("b", 2)]);
     const seen: number[] = [];
-    const filter = { text: "issue", clauses: [] };
-    const stop = autorun(() => seen.push(listView(store, inputs({ filter })).shown.length));
+    const stop = autorun(() => seen.push(listView(store, inputs({ query: "issue" })).shown.length));
     store.applyLocal({ id: "tx1", projectId: "p1", ops: [{ kind: "issue.update", issueId: "a", patch: { title: "Renamed" } }] });
     stop();
     expect(seen).toEqual([2, 1]);
+  });
+});
+
+describe("Task 3.7: the query is the one filter model", () => {
+  it("typing WEB-12 finds WEB-12", async () => {
+    const store = await storeWith([issue("a", 12, { title: "Ship the fix" }), issue("b", 120, { title: "Other" }), issue("c", 3, { title: "Follow-up to WEB-12" })]);
+    // The key finds its issue; the title that mentions it matches as text too.
+    expect(listView(store, inputs({ query: "WEB-12" })).shown.map((i) => i.id).sort()).toEqual(["a", "c"]);
+    expect(listView(store, inputs({ query: "web-12" })).shown.map((i) => i.id).sort()).toEqual(["a", "c"]);
+    // A key prefix: every number that starts with its digits.
+    expect(listView(store, inputs({ query: "web-12*" })).shown.map((i) => i.id).sort()).toEqual(["a", "b", "c"]);
+  });
+
+  it("the legend counts under every clause but the state one, and a state clause narrows the list and the board", async () => {
+    const done: WorkflowState = { id: "s2", projectId: "p1", name: "Done", category: "completed", position: 1 };
+    const store = await storeWith([issue("a", 1, { title: "login" }), issue("b", 2, { title: "login", stateId: "s2" }), issue("c", 3)]);
+    store.loadBackfillPage("w1", { object: null, syncId: null, nextCursor: null, entities: [{ entity: "workflow_state", rows: [{ ...done }] }] });
+    const view = listView(store, inputs({ query: "login state: Done" }));
+    expect(view.shown.map((i) => i.id)).toEqual(["b"]);
+    expect(view.entries.map((e) => [e.name, e.issues.length])).toEqual([["Todo", 1], ["Done", 1]]);
+    const board = listView(store, inputs({ query: "state: done", display: { ...DEFAULT_DISPLAY, layout: "board" } }));
+    expect(board.groups.map((g) => g.label)).toEqual(["Done"]);
+  });
+
+  it("search tokens are prewarmed at idle, forgotten with their issue, made again for a changed title, and rebuilt on a resnapshot", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const store = await storeWith([issue("a", 1, { title: "Login bug" }), issue("b", 2, { title: "Cache" })]);
+      expect([...store.tokensDue].sort()).toEqual(["a", "b"]);
+      const tokenize = vi.spyOn(store.tokens, "tokensOf");
+      const stop = prewarmTokens(store);
+      vi.advanceTimersByTime(400);
+      expect(store.tokensDue.size).toBe(0);
+      expect(tokenize).toHaveBeenCalledTimes(2);
+      // A keystroke then tokenizes nothing new: the cache answers.
+      expect(listView(store, inputs({ query: "login" })).shown.map((i) => i.id)).toEqual(["a"]);
+      // A changed title is due again; a deleted row is forgotten.
+      store.applyLocal({ id: "tx1", projectId: "p1", ops: [{ kind: "issue.update", issueId: "b", patch: { title: "Login cache" } }] });
+      expect([...store.tokensDue]).toEqual(["b"]);
+      vi.advanceTimersByTime(400);
+      expect(store.tokensDue.size).toBe(0);
+      expect(listView(store, inputs({ query: "login" })).shown.map((i) => i.id).sort()).toEqual(["a", "b"]);
+      // A resnapshot: a new cache (its vocabulary starts over), every issue due again.
+      const before = store.tokens;
+      store.clearObject("w1");
+      expect(store.tokens).not.toBe(before);
+      expect(store.tokensDue.size).toBe(0);
+      store.loadSnapshotPage({ object: "w1", syncId: 3, nextCursor: null, entities: [{ entity: "issue", rows: [{ ...issue("a", 1, { title: "Login bug" }) }] }] });
+      expect([...store.tokensDue]).toEqual(["a"]);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -210,8 +262,8 @@ describe("Task 3.8: deleted and archived issues", () => {
         expect(view.groups.flatMap((g) => g.issueIds)).toEqual(["a"]);
       }
     }
-    // The filter box.
-    expect(ids(listView(store, inputs({ filter: { text: "login", clauses: [] } })).shown)).toEqual(["a"]);
+    // The query bar.
+    expect(ids(listView(store, inputs({ query: "login" })).shown)).toEqual(["a"]);
     // The palette's Issues group, by title and by key.
     expect(ids(searchIssues(searchableIssues(store), "login"))).toEqual(["a"]);
     expect(searchIssues(searchableIssues(store), "WEB-2")).toEqual([]);
