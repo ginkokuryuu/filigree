@@ -52,10 +52,10 @@ jobs:
       # board and display specs, and Task 2.8's, run on it; `large` (40,000 issues) is never loaded here.
       # The perf spec (click to new page, Task 2.8: an issue or the Inbox painted in the first frame after the
       # click with no refresh missed, a list or the palette's issue within 33 ms p95) runs last and alone,
-      # PERF_REPEAT times: 10 to record its spread on this machine before it gates merges, then 1.
+      # PERF_REPEAT times: 1 (the 10-run spread was recorded on CI for 221a352, run 49185188386).
       - run: pnpm e2e
         env:
-          PERF_REPEAT: 10
+          PERF_REPEAT: 1
       - name: Click-to-page timings
         if: ${{ !cancelled() }}
         run: |

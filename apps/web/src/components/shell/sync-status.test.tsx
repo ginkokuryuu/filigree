@@ -85,6 +85,9 @@ describe("sync status", () => {
     await settle();
 
     expect(status().textContent).toContain(UNSAVED);
+    // The network status stays beside it.
+    expect(status().textContent).toBe(`Live${UNSAVED}`);
+    expect(status().dataset.status).toBe("live");
     expect(status().dataset.unsaved).toBe("true");
     expect(sent).toEqual([
       { message: `local store write failed (outbox, tx ${tx.id}): QuotaExceededError`, route: "/w/$slug/issues", release: "rel-1" },

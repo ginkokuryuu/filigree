@@ -20,11 +20,11 @@ import { downloadHeaders, parseRange } from "../attachments/headers";
 import { SNIFF_BYTES, sniff } from "../attachments/sniff";
 import { attachmentKey, attachmentLimits, attachmentsEnabled, type AttachmentLimits } from "../config/attachments";
 import type { Env } from "../env";
+import { txLog } from "../log";
 import type { AvatarLock, QuotaVerdict } from "../quota/object";
 import { quotaStub } from "../quota/stub";
 import { downloadTarget, projectHostStub, uploadTarget } from "../workspace/cross-project";
 import type { ApplyResult } from "../workspace/apply";
-import { txLog } from "../workspace/hub";
 import { REJECT_STATUS } from "./members";
 import { requireWorkspaceMembership } from "./sync";
 

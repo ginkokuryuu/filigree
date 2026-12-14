@@ -38,6 +38,9 @@ export default defineConfig({
           name: "web",
           root: "apps/web",
           environment: "jsdom",
+          // Node 25+ has its own `localStorage`, which warns when read without --localstorage-file; jsdom gives the
+          // tests theirs. Switching Node's off removes the warning, not a storage the tests use.
+          execArgv: ["--no-experimental-webstorage"],
           include: ["src/**/*.test.{ts,tsx}"],
           passWithNoTests: true,
         },

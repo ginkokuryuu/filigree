@@ -56,10 +56,17 @@ export function routePattern(matches: readonly { routeId: string }[]): string {
 
 const encoder = new TextEncoder();
 
-/** A stack's frame lines (V8's `    at …`, Firefox's and Safari's `fn@url:line:col`), without the message lines. */
+/**
+ * A frame line in its full shape, so no line of a multi-line message passes: V8's `    at fn (url:line:col)` or
+ * `    at url:line:col`, Firefox's and Safari's `fn@url:line:col`, each with a script URL (`scheme://…`) and
+ * nothing after the location.
+ */
+const FRAME = [/^\s+at (?:.* \()?[a-z][\w+.-]*:\/\/\S+:\d+:\d+\)?$/, /^[^\s@]*@[a-z][\w+.-]*:\/\/\S+:\d+:\d+$/];
+
+/** A stack's frame lines, without the message lines. */
 function stackFrames(stack: string | undefined): string | undefined {
   if (stack === undefined) return undefined;
-  const frames = stack.split("\n").filter((line) => /^\s*at\s/.test(line) || /@.*:\d+:\d+$/.test(line));
+  const frames = stack.split("\n").filter((line) => FRAME.some((re) => re.test(line)));
   return frames.length === 0 ? undefined : frames.join("\n").slice(0, STACK_MAX_CHARS);
 }
 

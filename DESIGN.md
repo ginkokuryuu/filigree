@@ -183,6 +183,12 @@ components:
     typography: "{typography.body}"
     rounded: "{rounded.box}"
     height: "{spacing.nav}"
+  sync-status:
+    textColor: "{colors.ink-2}"
+    typography: "{typography.label}"
+  sync-status-unsaved:
+    textColor: "{colors.ink}"
+    typography: "{typography.label}"
   label-chip:
     backgroundColor: "{colors.field}"
     textColor: "{colors.ink}"
@@ -429,7 +435,7 @@ Semibold, compact, no lift.
 - **Key chip** (page header): 11px 700 +0.08em ink-2 in a hairline box.
 
 ### Navigation (the legend panel)
-Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16px ink-2 line icons; a caps "Projects" heading; project rows as legend entries: 10px swatch, 36px key column, name. The active row takes the sidebar tint and semibold text, and its key turns ink. Kbd hints in ink-2 tabular numerals. On hover, the key and the kbd hint turn ink (ink-2 on the hover tint would fall under 4.5:1). A 52px footer with the avatar and the sync status (a 7px dot: wood Live, ochre waiting, ink-3 pulsing while syncing; "Offline" in semibold ink), and at its end a 32px ink-2 keyboard button (44px on touch) that opens the shortcut list. The first nav row is Search (Ctrl K), which opens the command palette.
+Legend ground. A 44px workspace switcher with a 22px ink mark; 32px rows with 16px ink-2 line icons; a caps "Projects" heading; project rows as legend entries: 10px swatch, 36px key column, name. The active row takes the sidebar tint and semibold text, and its key turns ink. Kbd hints in ink-2 tabular numerals. On hover, the key and the kbd hint turn ink (ink-2 on the hover tint would fall under 4.5:1). A footer at least 52px tall (it grows only for the unsaved notice) with the avatar and the sync status (a 7px dot: wood Live, ochre waiting, ink-3 pulsing while syncing; "Offline" in semibold ink). While a local write has failed and is not made good, a second line sits under the network status, which stays: lucide's octagon-x at 12px in urgent (the error toast's symbol), centred under the dot, then "Changes could not be saved on this device" in semibold ink, starting where the status label starts and wrapping, never truncated. At the footer's end, a 32px ink-2 keyboard button (44px on touch) that opens the shortcut list. The first nav row is Search (Ctrl K), which opens the command palette.
 
 ### List rows and interaction states
 - **Row:** 40px (44px on touch), hairline below, whole row is a link.

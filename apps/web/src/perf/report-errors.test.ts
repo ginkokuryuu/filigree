@@ -83,6 +83,20 @@ describe("client error reporting", () => {
     expect(new TextEncoder().encode(bodies[0]).byteLength).toBeLessThanOrEqual(REPORT_BODY_MAX_BYTES);
   });
 
+  it("sends no line of a multi-line message as a frame", () => {
+    const { target, sent } = install();
+    const lines = ["Saving failed", "at the office: Ana's notes", "meet@cafe:10:30", "  at home"];
+    const error = new Error(lines.join("\n"));
+    const frames = [
+      "    at save (https://filigree.test/assets/index.js:3:7)",
+      "    at https://filigree.test/assets/index.js:9:1",
+      "flush@https://filigree.test/assets/index.js:4:2",
+    ];
+    error.stack = [`Error: ${lines[0]}`, ...lines.slice(1), ...frames].join("\n");
+    target.dispatchEvent(errorEvent(error));
+    expect(sent[0]!.stack).toBe(frames.join("\n"));
+  });
+
   it("drops browser noise: ResizeObserver loops, opaque cross-origin errors and other origins' scripts", () => {
     const { target, sent } = install();
     target.dispatchEvent(errorEvent(null, { message: "ResizeObserver loop completed with undelivered notifications." }));

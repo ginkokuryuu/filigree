@@ -23,6 +23,7 @@ import {
 } from "@filigree/sync";
 import { attachmentKey } from "../config/attachments";
 import type { Env } from "../env";
+import { txLog } from "../log";
 import { quotaStub } from "../quota/stub";
 import { markRoute, type Start, type TraceEnv } from "../tail/trace";
 import { applyTransaction, type ApplyResult, type MirrorRow, type RemovedAttachment } from "./apply";
@@ -57,13 +58,6 @@ export type ActorHeader = { userId: string; sessionExpiresAt: number; sessionId?
 
 /** The socket tag of a session's sockets. */
 const sessionTag = (sessionId: string): string => `session:${sessionId}`;
-
-/**
- * The first argument of every log line about sync transaction `txId` (Task 2.9): `filigree: <what> (tx <id>)`.
- * The id is in the message text itself, so scripts/trace-tx.ts finds the line in Workers Logs by it, whatever
- * the other arguments are. The Worker's routes that submit a transaction write their lines the same way.
- */
-export const txLog = (what: string, txId: string): string => `filigree: ${what} (tx ${txId})`;
 
 /** The close codes (the full list is next to `CLOSE_UPDATE_REQUIRED`, 4426, in @filigree/sync's constants.ts). */
 export const CLOSE_INVALID_FRAME = 1007;

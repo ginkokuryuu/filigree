@@ -18,6 +18,8 @@ import {
   type Transaction,
 } from "@filigree/sync";
 import { describe, expect, it, vi } from "vitest";
+import { app } from "../src/app";
+import type { Env } from "../src/env";
 import { workspaceStub } from "../src/workspace/cross-project";
 import { Hub } from "../src/workspace/hub";
 import { WorkspaceObject } from "../src/workspace/object";
@@ -66,6 +68,26 @@ async function connect(ws: Ws, cookie: string): Promise<{ sock: TestSocket; visi
 }
 
 const removeMember = (ws: Ws, cookie: string, userId: string) => api("DELETE", `/api/w/${ws.workspaceId}/members/${userId}`, cookie);
+
+/**
+ * The removal route against a WORKSPACE binding whose stubs answer `submit` with `submit` (given the real
+ * stub): an RPC failure is made on the Worker's side of the call, so the object logs no uncaught error.
+ */
+function removeMemberWith(ws: Ws, cookie: string, userId: string, submit: (stub: Stub, actor: Actor, t: Transaction) => Promise<unknown>) {
+  const real = env.WORKSPACE;
+  const binding = {
+    getByName: (name: string) => {
+      const stub = real.getByName(name);
+      return {
+        checkRemoval: (actor: string, target: string) => stub.checkRemoval(actor, target),
+        memberRole: (id: string) => stub.memberRole(id),
+        submit: (actor: Actor, t: Transaction) => submit(stub, actor, t),
+      };
+    },
+  };
+  const request = new Request(`${ORIGIN}/api/w/${ws.workspaceId}/members/${userId}`, { method: "DELETE", headers: { cookie, origin: ORIGIN } });
+  return app.fetch(request, { ...env, WORKSPACE: binding } as unknown as Env);
+}
 const setRole = (userId: string, role: Role): Op => ({ kind: "member.setRole", userId, role });
 const projectCreate = (key: string, extra: Partial<Extract<Op, { kind: "project.create" }>> = {}) =>
   ({ kind: "project.create", projectId: crypto.randomUUID(), key, name: `Project ${key}`, visibility: "workspace", ...extra }) as Extract<
@@ -234,18 +256,16 @@ describe("member removal", () => {
     const ws = await setup();
     const b = uid("b");
     await addMember(ws.workspaceId, b, "member");
-    const original = WorkspaceObject.prototype.submit;
-    // The transaction commits, then the RPC fails on its way back.
-    const spy = vi.spyOn(WorkspaceObject.prototype, "submit").mockImplementation(async function (this: WorkspaceObject, ...args) {
-      await original.apply(this, args);
-      throw new Error("connection lost");
-    });
+    // The transaction commits, then the RPC fails on its way back (the stub throws, not the object, so the
+    // object reports no uncaught error).
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const res = await removeMember(ws, ws.ownerCookie, b);
+      const res = await removeMemberWith(ws, ws.ownerCookie, b, async (stub, actor, t) => {
+        await stub.submit(actor, t);
+        throw new Error("connection lost");
+      });
       expect(res.status).toBe(200);
     } finally {
-      spy.mockRestore();
       logged.mockRestore();
     }
     expect(await sql(ws, "SELECT role FROM members WHERE user_id = ?", b)).toEqual([]);
@@ -256,14 +276,16 @@ describe("member removal", () => {
     const ws = await setup();
     const b = uid("b");
     await addMember(ws.workspaceId, b, "member");
-    const spy = vi.spyOn(WorkspaceObject.prototype, "submit").mockImplementation(async () => {
-      throw new Error("connection lost");
-    });
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      expect((await removeMember(ws, ws.ownerCookie, b)).status).toBe(500);
+      expect(
+        (
+          await removeMemberWith(ws, ws.ownerCookie, b, async () => {
+            throw new Error("connection lost");
+          })
+        ).status,
+      ).toBe(500);
     } finally {
-      spy.mockRestore();
       logged.mockRestore();
     }
     expect(await sql(ws, "SELECT role FROM members WHERE user_id = ?", b)).toEqual([{ role: "member" }]);

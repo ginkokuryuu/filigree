@@ -4,15 +4,17 @@
 //
 // Prints, oldest first:
 // 1. Workers Logs: every log line that names the transaction (the route marks of `ws tx` and `rpc submit`, and
-//    every line the Worker and the workspace object write about it, `filigree: <what> (tx <id>)`: hub.ts
-//    `txLog`), then every line and invocation record of the invocations those lines came from (same
-//    `requestId`), with their CPU and wall time.
+//    every line the Worker and the workspace object write about it, `filigree: <what> (tx <id>)`:
+//    apps/worker/src/log.ts `txLog`), then every line and invocation record of the invocations those lines
+//    came from (same `requestId`), with their CPU and wall time.
 // 2. Analytics Engine: the client-error points (apps/worker/src/routes/client-errors.ts) whose message names it,
 //    such as a local outbox write that failed (`local store write failed (outbox, tx <id>): …`).
 //
 // Both are read through the SQL API (`POST /accounts/{id}/analytics/sql`, a text/plain body): the dataset
 // `logs.workersLogs`, and `events.analyticsEngine.<dataset>`. The window defaults to the last 7 days, Workers
-// Logs' retention on the Free plan. Reading Workers Logs needs a token with **Workers Observability Read**
+// Logs' retention on the Free plan ("Seven days of retention", https://developers.cloudflare.com/observability/pricing/;
+// the Workers Logs limits table gives 7 days for every plan; checked 2026-12-14). Reading Workers Logs needs a
+// token with **Workers Observability Read**
 // (Account > Workers Observability > Read); without it this prints which permission is missing and still
 // prints the Analytics Engine part, which needs Account Analytics Read. `--dataset` is the Worker's `METRICS`
 // dataset: `filigree_metrics` (the default wrangler.jsonc), `filigree_staging_metrics` on staging.

@@ -7,8 +7,8 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { requireSession, type SessionVariables } from "../auth/session";
 import { revokeInvitesBy } from "../db/invites";
 import type { Env } from "../env";
+import { txLog } from "../log";
 import { workspaceStub } from "../workspace/cross-project";
-import { txLog } from "../workspace/hub";
 import { requireWorkspaceMembership } from "./sync";
 
 type MemberRoute = { Bindings: Env; Variables: SessionVariables };
