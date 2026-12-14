@@ -34,8 +34,9 @@ test("the Trash, with 300 deleted issues beside 10,000 live ones: p95 ≤ 33 ms 
     const projectId = String(rowsOf("project")[0]!.id);
     const stateId = String(rowsOf("workflow_state").find((s) => s.projectId === projectId)!.id);
     const now = Date.now();
-    for (let start = 0; start < DELETED; start += 100) {
-      const rows = Array.from({ length: Math.min(100, DELETED - start) }, (_, j) => {
+    // 25 issues per request: the server's issue cap (`SEED_ISSUE_ROWS_MAX`, Task 3.4).
+    for (let start = 0; start < DELETED; start += 25) {
+      const rows = Array.from({ length: Math.min(25, DELETED - start) }, (_, j) => {
         const i = start + j;
         return {
           id: deletedId(i),

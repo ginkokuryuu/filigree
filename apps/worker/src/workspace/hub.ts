@@ -534,9 +534,17 @@ export class Hub {
 
   /** Arms the alarm for `at` unless one is already set earlier. */
   private async scheduleExpiry(at: number): Promise<void> {
-    const armed = await this.ctx.storage.getAlarm();
-    if (armed === null || at < armed) await this.ctx.storage.setAlarm(at);
+    await armAtOrBefore(this.ctx.storage, at);
   }
+}
+
+/**
+ * Sets the object's one alarm for `at` unless one is already set earlier: it never moves an alarm later, so
+ * it is safe beside the alarm multiplexer (`WorkspaceObject.alarm`), whatever job armed the current one.
+ */
+export async function armAtOrBefore(storage: DurableObjectStorage, at: number): Promise<void> {
+  const armed = await storage.getAlarm();
+  if (armed === null || at < armed) await storage.setAlarm(at);
 }
 
 /** The actor header the Worker set, or null when it is missing or malformed. */

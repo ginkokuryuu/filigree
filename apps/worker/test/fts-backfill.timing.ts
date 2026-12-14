@@ -109,4 +109,24 @@ describe("FTS5 backfill batch CPU", { retry: 2 }, () => {
     }
     expectUnderLine(times, `batches of 2,000-character descriptions`);
   });
+
+  it("a full batch at depth (about 4,500 issues already indexed) stays under 7 ms CPU", async () => {
+    // The last batches of a loadtest backfill: the index already holds DEPTH documents, written batch by batch as
+    // the alarm writes them, so its segment tree and automerge work are what late batches meet.
+    const DEPTH = 4_500;
+    const stub = await pending(loadtest.slice(0, DEPTH + (RUNS + 1) * FTS_BACKFILL_BATCH_ROWS));
+    const indexed = await runInDurableObject(stub, (_i, state) => {
+      let n = 0;
+      while (n < DEPTH) n += ftsBackfillBatch(state.storage, { maxMs: Number.POSITIVE_INFINITY }).indexed;
+      return n;
+    });
+    expect(indexed).toBe(DEPTH);
+    const times: number[] = [];
+    for (let run = 0; run < RUNS + 1; run++) {
+      const b = await timedBatch(stub);
+      expect(b.indexed).toBe(FTS_BACKFILL_BATCH_ROWS);
+      if (run > 0) times.push(b.ms);
+    }
+    expectUnderLine(times, `loadtest batches of ${FTS_BACKFILL_BATCH_ROWS} at depth ${DEPTH}`);
+  });
 });

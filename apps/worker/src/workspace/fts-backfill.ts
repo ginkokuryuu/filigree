@@ -21,7 +21,8 @@ export const FTS_BACKFILL_ROWS_PER_DAY = 5_000;
  * Most issues per batch (one alarm), so 100 alarms index a day's cap. Measured in the workers pool
  * (`apps/worker/test/fts-backfill.timing.ts`, the `loadtest` seed's text, about 15.7 KB per 50 issues): median
  * 1 ms, 8th of 9 at 2-4 ms, against the 7 ms design line. 100 issues measured 4-5 ms (8th of 9), which leaves
- * too little margin for a slower Cloudflare CPU.
+ * too little margin for a slower Cloudflare CPU. At depth (4,500 documents already indexed, so automerge works on a
+ * deeper segment tree) the 8th of 9 is 3-4 ms.
  */
 export const FTS_BACKFILL_BATCH_ROWS = 50;
 

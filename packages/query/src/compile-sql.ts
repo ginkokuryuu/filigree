@@ -53,7 +53,13 @@ function or(parts: Frag[]): Frag {
   return { sql: `(${kept.map((p) => p.sql).join(" OR ")})`, params: kept.flatMap((p) => p.params) };
 }
 
-/** `col` is one of `values` (`neg`: is none of them). For NOT NULL columns; an empty list is false. */
+/**
+ * `col` is one of `values` (`neg`: is none of them); an empty list is false. The negative form has no NULL guard,
+ * so it is only for columns the application never leaves NULL: `project_id` and `priority` are NOT NULL in the
+ * schema, while `state_id` and `creator_id` are nullable columns that apply always fills (the domain's
+ * `Issue.stateId` and `creatorId` are non-null strings). A NULL there would make `state_id <> ?` false where the
+ * client says true. The nullable `assignee_id` has its own guarded forms.
+ */
 function inList(col: string, values: readonly unknown[], neg: boolean): Frag {
   if (values.length === 0) return neg ? TRUE : FALSE;
   if (values.length === 1) return { sql: `${col} ${neg ? "<>" : "="} ?`, params: [values[0]] };

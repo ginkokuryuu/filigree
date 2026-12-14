@@ -8,7 +8,7 @@ import { IsolateStart, markRoute } from "../route-mark";
 import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ftsBackfillNext, ftsBackfillStep } from "./fts-backfill";
-import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
+import { ACTOR_HEADER, armAtOrBefore, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
 import { listNotifications } from "./notify";
 import { WORKSPACE_MIGRATIONS } from "./schema";
@@ -54,12 +54,6 @@ async function runJob(name: string, job: () => number | null | Promise<number | 
     console.error(`alarm job "${name}" failed`, e);
     return Date.now() + JOB_RETRY_MS;
   }
-}
-
-/** Sets the alarm for `at` unless one is already set earlier (never moves an alarm later). */
-async function armAtOrBefore(storage: DurableObjectStorage, at: number): Promise<void> {
-  const armed = await storage.getAlarm();
-  if (armed === null || at < armed) await storage.setAlarm(at);
 }
 
 export class WorkspaceObject extends DurableObject<Env> {

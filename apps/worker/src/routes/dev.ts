@@ -9,7 +9,7 @@ import { z } from "zod";
 import { createDevSession } from "../auth/session";
 import type { Env } from "../env";
 import { workspaceStub } from "../workspace/cross-project";
-import { SEED_ROWS_MAX, SEED_TABLES, role, seedRowSchemas } from "../workspace/dev-seed";
+import { SEED_ROWS_MAX, SEED_TABLES, role, seedRowSchemas, seedRowsMax } from "../workspace/dev-seed";
 import { createWorkspace, firstProject, workspaceSlug } from "./workspaces";
 
 export const devRoutes = new Hono<{ Bindings: Env }>();
@@ -119,7 +119,7 @@ devRoutes.post("/seed/rows", async (c) => {
   const body = seedRowsBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: "invalid", message: body.error.issues[0]?.message ?? "invalid" }, 400);
   const { workspaceId, table } = body.data;
-  const rows = z.array(seedRowSchemas[table]).safeParse(body.data.rows);
+  const rows = z.array(seedRowSchemas[table]).max(seedRowsMax(table)).safeParse(body.data.rows);
   if (!rows.success) return c.json({ error: "invalid", message: rows.error.issues[0]?.message ?? "invalid" }, 400);
   if (!(await workspaceExists(c.env, workspaceId))) return c.json({ error: "not_found" }, 404);
   await workspaceStub(c.env, workspaceId).devSeedRows(table, rows.data);

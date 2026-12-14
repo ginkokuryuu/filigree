@@ -11,8 +11,12 @@
 import { parseArgs } from "node:util";
 import { generateWorkspace, PRESETS, type SeedData, type SeedOptions } from "./generate.ts";
 
-/** At most 100 rows per request (decision 0002: 100 issues ≈ 5 ms object CPU, 600 rows written). */
-const BATCH = 100;
+/**
+ * Rows per request: `SEED_ISSUE_ROWS_MAX` (25) issues, `SEED_ROWS_MAX` (100) of anything else, the server's caps
+ * (apps/worker/src/workspace/dev-seed.ts). Since Task 3.4 an issue writes 7 rows (6 plus its FTS5 document):
+ * 25 issues measured 4-6 ms of object CPU (8th of 9: 5-6 ms) and write 175 rows; 100 issues took 21-28 ms.
+ */
+const batchOf = (table: string): number => (table === "issues" ? 25 : 100);
 
 /** The dev seed's tables, in load order (`seedRowSchemas` in the worker's dev-seed.ts). */
 const TABLES = ["members", "projects", "workflow_states", "issues", "labels", "issue_labels", "comments", "activity"] as const;
@@ -117,8 +121,9 @@ const rowsOf: Record<Table, () => Record<string, unknown>[]> = {
 };
 for (const table of tables) {
   const rows = rowsOf[table]();
-  for (let i = 0; i < rows.length; i += BATCH) {
-    await post("seed/rows", { workspaceId: ws.workspaceId, table, rows: rows.slice(i, i + BATCH) });
+  const batch = batchOf(table);
+  for (let i = 0; i < rows.length; i += batch) {
+    await post("seed/rows", { workspaceId: ws.workspaceId, table, rows: rows.slice(i, i + batch) });
   }
   console.error(`${table}: ${rows.length}`);
 }

@@ -78,10 +78,22 @@ export const SEED_TABLES = Object.keys(seedRowSchemas) as [SeedTable, ...SeedTab
 export type SeedRow<T extends SeedTable> = z.infer<(typeof seedRowSchemas)[T]>;
 
 /**
- * Most rows per `POST /api/dev/seed/rows` (100 issues: at most 5 ms object CPU, 600 rows written;
- * decision 0002). 100 comments write 200 rows (the row and its index), 100 activity rows 100.
+ * Most rows per `POST /api/dev/seed/rows` for every table but `issues` (decision 0002). 100 comments write 200
+ * rows (the row and its index), 100 activity rows 100.
  */
 export const SEED_ROWS_MAX = 100;
+
+/**
+ * Most `issues` rows per `POST /api/dev/seed/rows`. Since Task 3.4 each new issue also fires the FTS5 insert
+ * trigger: 7 rows written per issue (the row, its `id` autoindex, `UNIQUE (project_id, number)`, 3 indexes, and
+ * its FTS5 document). Measured as `devSeedRows` in the workers pool (`apps/worker/test/dev-seed.timing.ts`):
+ * 100 issues took 14-28 ms (8th of 9: 21-28 ms), 50 issues 7-15 ms, 25 issues 4-6 ms (8th of 9: 5-6 ms);
+ * without the trigger, 100 issues took 4-6 ms. So 25: 175 rows written per batch, within the 7 ms design line.
+ */
+export const SEED_ISSUE_ROWS_MAX = 25;
+
+/** The row cap of one seed batch for `table`. */
+export const seedRowsMax = (table: SeedTable): number => (table === "issues" ? SEED_ISSUE_ROWS_MAX : SEED_ROWS_MAX);
 
 /** One fixed upsert by primary key per table. Never built from a table name or row keys. */
 const UPSERTS: { [T in SeedTable]: { sql: string; columns: readonly (keyof SeedRow<T>)[] } } = {

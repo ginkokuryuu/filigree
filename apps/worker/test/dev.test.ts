@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { app } from "../src/app";
 import type { Env } from "../src/env";
 import { workspaceStub } from "../src/workspace/cross-project";
+import { SEED_ISSUE_ROWS_MAX, SEED_ROWS_MAX } from "../src/workspace/dev-seed";
 import { DEV_SYNC_LOG_MAX } from "../src/workspace/object";
 import { ORIGIN, addMember, addProject, createWorkspace, okSubmit, openSocket, signIn } from "./helpers";
 
@@ -299,8 +300,10 @@ describe("dev endpoints", () => {
 
     const unknown = await upload("sync_log", [{ sync_id: 1 }]);
     expect(unknown.status).toBe(400);
-    const tooMany = await upload("issues", Array.from({ length: 101 }, () => issues[0]));
+    const tooMany = await upload("issues", Array.from({ length: SEED_ISSUE_ROWS_MAX + 1 }, () => issues[0]));
     expect(tooMany.status).toBe(400);
+    const tooManyLabels = await upload("labels", Array.from({ length: SEED_ROWS_MAX + 1 }, () => ({ id: "l", name: "L", color: "red", archived_at: null })));
+    expect(tooManyLabels.status).toBe(400);
     const badRow = await upload("issues", [{ ...issues[0], number: "one" }]);
     expect(badRow.status).toBe(400);
     // Row keys end up in snapshot cursors, so their length is capped (final review A, I1).
