@@ -26,6 +26,12 @@ export type SqlOptions = {
   projectIds: readonly string[];
   /** False adds `i.archived_at IS NULL`. Deleted issues are always left out. */
   includeArchived: boolean;
+  /**
+   * Only archived issues (Task 3.7, the web app's "Include archived" band, which shows only what the local list cannot):
+   * `i.archived_at IS NOT NULL`, or an issue of one of `archivedProjectIds` (an archived project's issues leave the
+   * cross-project lists too). Needs `includeArchived`.
+   */
+  archivedOnly?: { archivedProjectIds: readonly string[] };
 };
 
 export type SearchSqlOptions = SqlOptions & {
@@ -281,6 +287,7 @@ function whereOf(q: ResolvedQuery, opts: SqlOptions): Where {
     inListAlways("i.project_id", opts.projectIds),
     { sql: "i.deleted_at IS NULL", params: [] },
     ...(opts.includeArchived ? [] : [{ sql: "i.archived_at IS NULL", params: [] }]),
+    ...(opts.archivedOnly === undefined ? [] : [archivedOnlyClause(opts.archivedOnly.archivedProjectIds)]),
     ...own,
   ];
   const ranked = ctx.join.length > 0;
@@ -291,6 +298,13 @@ function whereOf(q: ResolvedQuery, opts: SqlOptions): Where {
   // 13-16 negated terms sat beside the ranked one: it read every issue and ran the MATCH per issue, 78-99 ms on
   // 5,000 issues against 7-9 ms pinned (Task 3.6).
   return { from: ranked ? "FROM issues_fts f\nCROSS JOIN issues i ON i.rowid = f.rowid" : "FROM issues i", clauses, ranked };
+}
+
+/** An archived issue, or any issue of an archived project. A plain column test and a project list: no subquery. */
+function archivedOnlyClause(archivedProjectIds: readonly string[]): Frag {
+  if (archivedProjectIds.length === 0) return { sql: "i.archived_at IS NOT NULL", params: [] };
+  const list = inListAlways("i.project_id", archivedProjectIds);
+  return { sql: `(i.archived_at IS NOT NULL OR ${list.sql})`, params: list.params };
 }
 
 /** `col IN (?, …)` even for one value (the visible projects). */

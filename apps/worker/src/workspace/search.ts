@@ -52,7 +52,8 @@ export type SearchRefusal =
   | { error: "too_costly"; message: string; offset: number }
   | { error: "index_building"; progress: number };
 
-export type HostSearchOptions = { projectIds: readonly string[] | null; cursor: HostCursor | null };
+/** `archived: "only"`: archived issues and archived projects' issues only (Task 3.7); absent: every issue as before. */
+export type HostSearchOptions = { projectIds: readonly string[] | null; cursor: HostCursor | null; archived?: "only" };
 export type HostFacetOptions = { projectIds: readonly string[] | null; field: FacetField };
 /** Facets also refuse a field they cannot count. */
 export type FacetRefusal = SearchRefusal | { error: "bad_field" };
@@ -174,6 +175,7 @@ export function isHostCursor(v: unknown): v is HostCursor {
 export function searchHost(sql: SqlStorage, actor: Actor, role: Role, ast: QueryNode, opts: HostSearchOptions): HostSearchPage | SearchRefusal {
   const cursor = opts.cursor;
   checkProjectIds(opts.projectIds);
+  if (opts.archived !== undefined && opts.archived !== "only") throw new TypeError('archived must be "only" or absent');
   const tooCostly = costlyRefusal(ast);
   if (tooCostly !== null) return tooCostly;
   if (cursor !== null && !isHostCursor(cursor)) return { error: "bad_cursor" };
@@ -183,9 +185,14 @@ export function searchHost(sql: SqlStorage, actor: Actor, role: Role, ast: Query
   if (projectIds.length === 0) return { mode, issues: [], ranks: null, full: false };
   const refusal = ftsRefusal(sql, resolved);
   if (refusal !== null) return refusal;
+  const archivedProjectIds =
+    opts.archived === "only"
+      ? sql.exec<{ id: string }>("SELECT id FROM projects WHERE archived_at IS NOT NULL").toArray().map((p) => p.id).filter((id) => projectIds.includes(id))
+      : [];
   const { sql: query, params } = compileToSql(resolved, {
     projectIds,
     includeArchived: INCLUDE_ARCHIVED,
+    ...(opts.archived === "only" ? { archivedOnly: { archivedProjectIds } } : {}),
     limit: SEARCH_PAGE_SIZE,
     withRank: true,
     ...(cursor?.kind === "keyset" ? { after: { updatedAt: cursor.updatedAt, id: cursor.id } } : {}),

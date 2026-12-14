@@ -1,7 +1,9 @@
 // Server search (Task 3.6): the web app's "Include archived" path (lists, boards and the search bar otherwise
 // filter the local store). MCP `search_issues` (Task 3.10) calls `searchAcrossProjects` directly.
-//   GET /api/w/:workspaceId/search?q=&cursor= → { issues, nextCursor, capped }: 50 per page, archived issues
-//     included, deleted never, only projects the user can see.
+//   GET /api/w/:workspaceId/search?q=&cursor=&archived= → { issues, nextCursor, capped }: 50 per page, archived
+//     issues included, deleted never, only projects the user can see. `archived=only` (Task 3.7): archived issues and
+//     archived projects' issues only, the web app's "Include archived" band; any other value is 400 `bad_archived`.
+//     The cursor fits the query and this parameter: send the same `archived` with every page.
 //   GET /api/w/:workspaceId/facets?q=&field= → { counts: [{ id, count }] }: field state, assignee, priority or label.
 // The Worker parses `q` (a parse error is 400 `{ error: { message, offset } }`) and sends the AST: visibility and
 // name resolution live in the object. A malformed or foreign cursor is 400 `bad_cursor`; free text while the
@@ -54,11 +56,14 @@ function parsedQuery(c: Context<SearchRoute>): { ok: true; ast: QueryNode } | { 
 const actorOf = (c: Context<SearchRoute>): Actor => ({ userId: c.get("user").id, via: null });
 
 searchRoutes.get("/:workspaceId/search", requireProtocol, requireSession, requireExpectedUser, requireWorkspaceMembership, async (c) => {
+  const archived = c.req.query("archived");
+  if (archived !== undefined && archived !== "only") return c.json({ error: "bad_archived" }, 400);
   const parsed = parsedQuery(c);
   if (!parsed.ok) return parsed.res;
   const page = await searchAcrossProjects(c.env, c.req.param("workspaceId"), actorOf(c), parsed.ast, {
     projectIds: null,
     cursor: c.req.query("cursor") || null, // an empty `cursor=` is the first page
+    ...(archived === "only" ? { archived } : {}),
   });
   return "error" in page ? failure(c, page) : c.json(page);
 });

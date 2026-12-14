@@ -57,6 +57,7 @@ import type { Op } from "./protocol";
  * - `savedSearch.update` 4 when it unshares (the members who lose the search get a `delete`: `sync_log` 2); 3
  *   otherwise, sharing included (logged as one `insert` of the row).
  * - `savedSearch.delete` 3: the row 1, `sync_log` 1, `applied_tx` 1.
+ * An owner's or admin's unshare or delete of another member's shared view (fix round 1, M2) writes the same rows.
  */
 export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "issue.create": 10,

@@ -204,6 +204,37 @@ describe("saved searches", () => {
     expect(left).toEqual([priv]);
   });
 
+  it("an owner or admin may unshare or delete someone else's shared view, never rename it or touch a private one (M2)", async () => {
+    const ws = await setup();
+    const admin = uid("admin");
+    await addMember(ws.workspaceId, admin, "admin");
+    const pub = crypto.randomUUID();
+    const priv = crypto.randomUUID();
+    // The member's views: one shared, one private.
+    await okSubmit(ws.stub, as(ws.other), tx(create(pub, true), create(priv, false)));
+    expect(await submit(ws.stub, as(admin), tx(update(pub, { name: "Mine now" })))).toMatchObject({ ok: false, code: "forbidden" });
+    expect(await submit(ws.stub, as(admin), tx(update(pub, { shared: false, name: "x" })))).toMatchObject({ ok: false, code: "forbidden" });
+    expect(await submit(ws.stub, as(admin), tx({ kind: "savedSearch.delete", savedSearchId: priv }))).toMatchObject({ ok: false, code: "not_found" });
+
+    // Unshared by the admin: the owner keeps it (an update to them), everyone else gets a delete.
+    const unshared = await okSubmit(ws.stub, as(admin), tx(update(pub, { shared: false })));
+    expect(unshared.rowsWritten).toBe(ROWS_WRITTEN_BUDGET["savedSearch.update"]);
+    expect(unshared.changes.map((c) => [c.action, c.audience])).toEqual([
+      ["update", { only: ws.other }],
+      ["delete", { except: ws.other }],
+    ]);
+    expect((await snapshotRows(ws.workspaceId, ws.otherCookie, "saved_search")).map((r) => r.id).sort()).toEqual([priv, pub].sort());
+    expect(await snapshotRows(ws.workspaceId, ws.ownerCookie, "saved_search")).toEqual([]);
+
+    // Shared again by its owner, then deleted by the workspace owner: gone for everyone.
+    await okSubmit(ws.stub, as(ws.other), tx(update(pub, { shared: true })));
+    const deleted = await okSubmit(ws.stub, as(ws.owner), tx({ kind: "savedSearch.delete", savedSearchId: pub }));
+    expect(deleted.rowsWritten).toBe(ROWS_WRITTEN_BUDGET["savedSearch.delete"]);
+    expect(deleted.changes).toEqual([expect.objectContaining({ action: "delete" })]);
+    expect(deleted.changes[0]!.audience).toBeUndefined();
+    expect((await snapshotRows(ws.workspaceId, ws.otherCookie, "saved_search")).map((r) => r.id)).toEqual([priv]);
+  });
+
   it("a viewer saves searches too; the query is capped at QUERY_MAX_LENGTH and kept as typed", async () => {
     const ws = await setup();
     const viewer = uid("viewer");

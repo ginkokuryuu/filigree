@@ -183,6 +183,41 @@ describe("search API", () => {
     expect(capping.capped).toBe(true);
   });
 
+  it("archived=only finds the archived matches behind more than 50 live ones, page by page (Task 3.7)", async () => {
+    const ws = await setup();
+    // 60 live matches, all newer than the archived ones, so a plain search's first page holds no archived issue.
+    await insertIssues(ws, Array.from({ length: 60 }, (_, i) => ({ title: `Widget live ${i}`, updatedAt: 10_000 + i })));
+    const archived = await insertIssues(ws, Array.from({ length: 55 }, (_, i) => ({ title: `Widget old ${i}`, updatedAt: 100 + i, archived: true })));
+    // An archived project's live issue counts as archived too.
+    const shelf = await addProject(ws.workspaceId, "SHELF", "workspace");
+    const [shelved] = await insertIssues(ws, [{ title: "Widget shelved", projectId: shelf, updatedAt: 50 }]);
+    await runInDurableObject(ws.stub, (_i, state) => void state.storage.sql.exec("UPDATE projects SET archived_at = 1 WHERE id = ?", shelf));
+    const plain = await searchPage(ws, "state: Todo");
+    expect(plain.issues.some((i) => i.archivedAt !== null)).toBe(false);
+
+    const pagesOf = async (q: string) => {
+      const pages: SearchIssue[][] = [];
+      let cursor: string | undefined;
+      for (;;) {
+        const res = await get(ws, "search", { q, archived: "only", ...(cursor === undefined ? {} : { cursor }) });
+        expect(res.status, await res.clone().text()).toBe(200);
+        const page = (await res.json()) as SearchPage;
+        pages.push(page.issues);
+        if (page.nextCursor === null) return pages;
+        cursor = page.nextCursor;
+      }
+    };
+    // Free text (offset paging) and a structured query (keyset paging): the same 56, in two pages.
+    for (const q of ["widget", "state: Todo"]) {
+      const pages = await pagesOf(q);
+      expect(pages.map((p) => p.length), q).toEqual([50, 6]);
+      expect(new Set(ids(pages.flat())), q).toEqual(new Set([...archived, shelved!]));
+    }
+    // Any other value is refused; leaving it out is the search as before.
+    expect((await get(ws, "search", { q: "widget", archived: "yes" })).status).toBe(400);
+    expect(await (await get(ws, "search", { q: "widget", archived: "" })).json()).toEqual({ error: "bad_archived" });
+  });
+
   it("only visible projects are searched", async () => {
     const ws = await setup();
     const stranger = uid("member");

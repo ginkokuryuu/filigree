@@ -568,7 +568,9 @@ function applyWorkspaceOps(
         break;
       }
       case "savedSearch.update": {
-        const search = ownSavedSearch(db, at, op.savedSearchId, actor.userId);
+        // Someone else's shared search: an owner or admin may only unshare it (M2: a removed member's views).
+        const unshareOnly = Object.keys(op.patch).every((k) => k === "shared") && op.patch.shared === false;
+        const search = ownSavedSearch(db, at, op.savedSearchId, actor.userId, unshareOnly ? role : null);
         const patch: Partial<SavedSearch> = {};
         if (op.patch.name !== undefined) patch.name = op.patch.name;
         if (op.patch.query !== undefined) patch.query = op.patch.query;
@@ -576,7 +578,7 @@ function applyWorkspaceOps(
         if (Object.keys(patch).length === 0) throw new Reject("invalid", `${at}: patch sets no field`);
         updateRow(db, "saved_search", patch, op.savedSearchId);
         const shared = patch.shared ?? search.shared;
-        const owner: Audience = { only: actor.userId };
+        const owner: Audience = { only: search.ownerId };
         const logged = (action: "update" | "delete", audience: Audience | undefined) =>
           appendChange(
             db,
@@ -590,21 +592,21 @@ function applyWorkspaceOps(
           changes.push(logInsert(db, tx.id, actor, "saved_search", { ...search, ...patch }, now));
         } else if (!shared && search.shared) {
           // The owner keeps it; everyone else drops it.
-          changes.push(logged("update", owner), logged("delete", { except: actor.userId }));
+          changes.push(logged("update", owner), logged("delete", { except: search.ownerId }));
         } else {
           changes.push(logged("update", shared ? undefined : owner));
         }
         break;
       }
       case "savedSearch.delete": {
-        const search = ownSavedSearch(db, at, op.savedSearchId, actor.userId);
+        const search = ownSavedSearch(db, at, op.savedSearchId, actor.userId, role);
         db.all("DELETE FROM saved_searches WHERE id = ?", op.savedSearchId);
         changes.push(
           appendChange(
             db,
             { txId: tx.id, actor, entity: "saved_search", entityId: op.savedSearchId, projectId: null, action: "delete", data: {} },
             now,
-            search.shared ? undefined : { only: actor.userId },
+            search.shared ? undefined : { only: search.ownerId },
           ),
         );
         break;
@@ -1036,16 +1038,21 @@ function checkMember(db: CountingSql, at: string, userId: string, what = "user")
 }
 
 /**
- * The caller's own saved search, as stored. Someone else's private search reads as not found (that it exists is
- * private too); someone else's shared one is forbidden.
+ * The saved search the caller may change, as stored: their own, or someone else's shared one when `manager` is the
+ * caller's role and it is an owner's or admin's (they may unshare or delete any shared view, so a removed member's
+ * views never stay in everyone's sidebar; ruling M2, Task 3.7). Someone else's private search reads as not found
+ * (that it exists is private too); someone else's shared one is otherwise forbidden.
  */
-function ownSavedSearch(db: CountingSql, at: string, id: string, userId: string): SavedSearch {
+function ownSavedSearch(db: CountingSql, at: string, id: string, userId: string, manager: Role | null = null): SavedSearch {
   const row = db.first<{ id: string; owner_id: string; name: string; query: string; shared: number; created_at: number }>(
     "SELECT id, owner_id, name, query, shared, created_at FROM saved_searches WHERE id = ?",
     id,
   );
   if (!row || (row.owner_id !== userId && row.shared !== 1)) throw new Reject("not_found", `${at}: saved search ${id} not found`);
-  if (row.owner_id !== userId) throw new Reject("forbidden", `${at}: only its owner changes a saved search`);
+  const manages = manager !== null && can(manager, "member.manage");
+  if (row.owner_id !== userId && !manages) {
+    throw new Reject("forbidden", `${at}: only its owner changes a saved search; an owner or admin may unshare or delete a shared one`);
+  }
   return { id: row.id, ownerId: row.owner_id, name: row.name, query: row.query, shared: row.shared === 1, createdAt: row.created_at };
 }
 

@@ -221,7 +221,7 @@ export async function searchAcrossProjects(
   workspaceId: string,
   actor: Actor,
   ast: QueryNode,
-  opts: { projectIds: string[] | null; cursor: string | null },
+  opts: { projectIds: string[] | null; cursor: string | null; archived?: "only" },
 ): Promise<SearchPage | SearchFailure> {
   const start = opts.cursor === null ? null : decodeSearchCursor(opts.cursor);
   if (opts.cursor !== null && start === null) return { error: "bad_cursor" };
@@ -230,7 +230,11 @@ export async function searchAcrossProjects(
     seen.add(object);
     if (start !== null && !Object.hasOwn(start, object)) return null; // read to its end
     const from = start?.[object] ?? null;
-    const page = (await stub.search(actor, ast, { projectIds: opts.projectIds, cursor: from })) as HostSearchPage | SearchRefusal;
+    const page = (await stub.search(actor, ast, {
+      projectIds: opts.projectIds,
+      cursor: from,
+      ...(opts.archived === undefined ? {} : { archived: opts.archived }),
+    })) as HostSearchPage | SearchRefusal;
     return { object, from, page };
   });
   if (start !== null && Object.keys(start).some((object) => !seen.has(object))) return { error: "bad_cursor" };

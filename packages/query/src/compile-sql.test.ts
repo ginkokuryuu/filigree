@@ -46,6 +46,16 @@ function prng(seed: number): () => number {
 }
 
 describe("compileToSql", () => {
+  it("archivedOnly keeps archived issues and archived projects' issues, as one plain clause (Task 3.7)", () => {
+    const only = sqlOf("state: Open", { includeArchived: true, archivedOnly: { archivedProjectIds: ["p-api"] } });
+    expect(only.sql).toContain("(i.archived_at IS NOT NULL OR i.project_id IN (?))");
+    expect(only.sql).not.toContain("i.archived_at IS NULL");
+    expect(only.params).toContain("p-api");
+    expect(sqlOf("state: Open", { includeArchived: true, archivedOnly: { archivedProjectIds: [] } }).sql).toContain("i.archived_at IS NOT NULL");
+    // The default is unchanged.
+    expect(sqlOf("state: Open", { includeArchived: true }).sql).not.toContain("archived_at");
+  });
+
   it("the spec's example compiles to the spec's SQL shape", () => {
     const q = 'project: WEB assignee: me state: Open, "In Progress" label: -wontfix updated: >now-7d login bug';
     const { sql, params } = sqlOf(q);
