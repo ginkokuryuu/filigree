@@ -47,6 +47,37 @@ ws       = { whitespace } ;
 - **Commas.** Commas are separators wherever whitespace is: at the start or end of the query, inside parentheses, and
   between terms. Only inside a field's value list do they join values.
 
+## Resolution
+
+`resolveQuery` (`packages/query/src/resolve.ts`) turns the AST into a `ResolvedQuery` of IDs and epoch-ms ranges. The
+client predicate and the SQL compiler only compare those, so they cannot disagree about names, time zones or ranges.
+
+- **Names.** Matching is case-insensitive. `project:` matches a project key. `state:` matches every state of that name
+  in every project. Label names are NFC-normalised (`labelNameKey`). `assignee:`/`reporter:` match a member's display
+  name (NFC, case-insensitive) or its first word when exactly one member has it; an ambiguous or unknown name matches
+  nothing. `me` is the signed-in user. An unknown name yields an empty ID list, which matches nothing (under `-` it
+  matches everything, as negation should).
+- **Priority.** `none` 0, `urgent` 1, `high` 2, `medium` 3, `low` 4, as in the domain scale; an unknown name matches nothing.
+- **`empty`.** `assignee: empty` is an issue with no assignee; `label: empty` an issue with no labels; `priority: empty`
+  is priority `none` (0). Every issue has a project, a state and a reporter, so `project:`, `state:` and `reporter:` with
+  `empty` match nothing. On `created`/`updated` the parser rejects `empty`; if one ever reaches the resolver it matches
+  nothing. `empty` in a list adds to it: `assignee: me, empty`.
+- **Issue keys in free text.** A term `KEY-n` (KEY a project key, case-insensitive) also matches the issue with that key;
+  `KEY-n*` matches issues in that project whose number's digits start with `n`. Both still match as text.
+- **Dates are UTC.** Plain ISO dates are UTC days (revisit if users ask for local time). Every date value becomes a
+  half-open range `[from, to)` in epoch ms; a field matches when its timestamp is in any range. No range at all
+  matches nothing.
+  - `updated: 2026-01-01` is that whole day. A comma list is the union of its days. A relative item in a list or after
+    `:` (`created: now`) is the UTC day containing that instant.
+  - `>2026-01-01` is from the start of 2026-01-02; `<2026-01-01` is before 2026-01-01 00:00.
+  - `a..b` with dates is from the start of day a through the end of day b (b inclusive). A relative endpoint is exact:
+    `now-14d..now` includes `now` itself. A reversed range matches nothing.
+  - `>now-7d` is strictly after now-7d; `<now-7d` is strictly before it.
+  - Units: `h` hours, `d` days (24 h), `w` weeks (7 d), `m` calendar months in UTC with the day clamped
+    (Mar 31 - 1m is Feb 28, or 29 in a leap year; the time of day is kept).
+  - Open ends are `EPOCH_MIN`/`EPOCH_MAX` (the Date limits), so every bound is a finite number.
+  - Defensive: an invalid ISO date (the parser already rejects them) matches nothing and never throws.
+
 ## Errors
 
 The parser stops at the first error and reports `{ message, offset }`, with `0 <= offset <= input.length`. The message
