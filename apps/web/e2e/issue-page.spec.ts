@@ -240,23 +240,49 @@ test("a file over 10 MB is refused before sending", async ({ team }) => {
   expect(sent).toBe(0);
 });
 
-test("removing an attachment hides it in both browsers", async ({ team }) => {
+test("removing an attachment hides it at once, then removes it in both browsers when Undo has passed", async ({ team }) => {
   const { a, b } = team;
   await openNewIssue(team, "Attach, then remove", [a, b]);
   await a.page.locator('input[type="file"]').setInputFiles({ name: "notes.png", mimeType: "image/png", buffer: PNG });
   await expect(attachments(b.page).getByRole("img", { name: "notes.png" })).toBeVisible({ timeout: 10_000 });
   await expect(attachments(a.page).getByRole("listitem")).toHaveCount(1);
   await attachments(a.page).getByRole("button", { name: "Remove notes.png" }).click();
-  // Gone from both, rows and all: the uploader's finished upload does not come back as "Uploading".
+  // Hidden here at once, with Undo; nothing is sent yet, so B still has it.
+  await expect(attachments(a.page).getByRole("listitem")).toHaveCount(0);
+  await expect(a.page.getByText("Attachment removed")).toBeVisible();
+  await expect(a.page.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect(attachments(b.page).getByRole("img", { name: "notes.png" })).toBeVisible();
+  // Gone from both once the window ends, rows and all: the uploader's finished upload does not come back as
+  // "Uploading".
   for (const page of [a.page, b.page]) {
-    await expect(attachments(page).getByRole("listitem")).toHaveCount(0);
+    await expect(attachments(page).getByRole("listitem")).toHaveCount(0, { timeout: 15_000 });
     await expect(attachments(page).getByRole("status")).toHaveCount(0);
   }
+  await expect(a.page.getByText("Attachment removed")).toHaveCount(0);
   await expect(a.page.getByText("notes.png")).toHaveCount(0);
   // It stays gone after a reload.
   await b.page.reload();
   await expect(issueTitle(b.page)).toHaveText("Attach, then remove");
   await expect(attachments(b.page).getByRole("img")).toHaveCount(0);
+});
+
+test("Undo after removing an attachment keeps the file in both browsers", async ({ team }) => {
+  const { a, b } = team;
+  await openNewIssue(team, "Attach, remove, undo", [a, b]);
+  await a.page.locator('input[type="file"]').setInputFiles({ name: "keep.png", mimeType: "image/png", buffer: PNG });
+  await expect(attachments(b.page).getByRole("img", { name: "keep.png" })).toBeVisible({ timeout: 10_000 });
+  await expect(attachments(a.page).getByRole("listitem")).toHaveCount(1);
+  await attachments(a.page).getByRole("button", { name: "Remove keep.png" }).click();
+  await expect(attachments(a.page).getByRole("listitem")).toHaveCount(0);
+  await a.page.getByRole("button", { name: "Undo" }).click();
+  await expect(attachments(a.page).getByRole("img", { name: "keep.png" })).toBeVisible();
+  // Past the undo window nothing was sent: both still have it, B after a reload too (the server's copy).
+  await a.page.waitForTimeout(6_500);
+  await expect(attachments(a.page).getByRole("img", { name: "keep.png" })).toBeVisible();
+  await expect(attachments(b.page).getByRole("img", { name: "keep.png" })).toBeVisible();
+  await b.page.reload();
+  await expect(issueTitle(b.page)).toHaveText("Attach, remove, undo");
+  await expect(attachments(b.page).getByRole("img", { name: "keep.png" })).toBeVisible({ timeout: 10_000 });
 });
 
 test("a comment draft stays with its issue when the Inbox pane switches", async ({ team }) => {

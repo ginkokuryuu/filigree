@@ -3,11 +3,14 @@
 // through the Worker (`uploadAttachment`); `fetch` reports no progress, so each upload shows an
 // indeterminate state in its own row, never a navigation spinner, and a refusal becomes a toast. Images
 // show inline from `/api/w/:id/files/:attachmentId` (immutable, so the browser caches them), video plays in
-// a `<video>`, and anything else is a download link. Remove sends `attachment.remove`; removed rows are
-// hidden by the store. Without file storage on the deployment (`features.attachments` false) the section and
-// the drop and paste handlers are absent.
+// a `<video>`, and anything else is a download link. Remove follows the layout spec's undo pattern (§6): ✕ hides
+// the file at once and shows "Attachment removed · Undo"; `attachment.remove` is sent about 5 s later, or at
+// once when the issue page goes away or the browser leaves the page (`pendingRemovals`). Undo shows the file
+// again with no server call. Once sent, removed rows are hidden by the store. Without file storage on the
+// deployment (`features.attachments` false) the section and the drop and paste handlers are absent.
 import { ATTACHMENT_TYPES, canRemoveAttachment, type Attachment } from "@filigree/domain";
 import { FileText, Paperclip, X } from "lucide-react";
+import { observable, runInAction } from "mobx";
 import { observer } from "mobx-react-lite";
 import { createContext, useContext, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -74,6 +77,67 @@ function useUploads(workspaceId: string, issueId: string, canAdd: boolean): Uplo
     }
   };
   return { list, add, settle, canAdd };
+}
+
+/** How long "Attachment removed · Undo" waits before the removal is sent (layout spec §6). */
+export const REMOVE_UNDO_MS = 5_000;
+
+interface PendingRemoval {
+  issueId: string;
+  /** Sends `attachment.remove`. */
+  send: () => void;
+  timer: ReturnType<typeof setTimeout>;
+  toastId: string | number;
+}
+
+/**
+ * Removals waiting out their undo window, by attachment id: hidden from the list at once, sent when the window
+ * ends (`commitRemoval`) or dropped by Undo (`undoRemoval`). The server deletes the file's bytes after the
+ * commit and no restore exists, so nothing is sent until the window ends.
+ */
+const pendingRemovals = observable.map<string, PendingRemoval>({}, { deep: false });
+
+/** Sends a pending removal now. A failure to send shows the file again with an error toast. */
+function commitRemoval(attachmentId: string): void {
+  const p = pendingRemovals.get(attachmentId);
+  if (p === undefined) return;
+  clearTimeout(p.timer);
+  toast.dismiss(p.toastId);
+  try {
+    // Before the entry goes, so the store hides the row in the same reaction and it never flickers back.
+    p.send();
+  } catch (e) {
+    toast.error(`The file couldn't be removed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  runInAction(() => pendingRemovals.delete(attachmentId));
+}
+
+/** Undo: the file shows again; nothing was sent. */
+function undoRemoval(attachmentId: string): void {
+  const p = pendingRemovals.get(attachmentId);
+  if (p === undefined) return;
+  clearTimeout(p.timer);
+  runInAction(() => pendingRemovals.delete(attachmentId));
+}
+
+/** Hides the attachment, offers Undo, and sends the removal when the window ends. */
+function scheduleRemoval(attachmentId: string, issueId: string, send: () => void): void {
+  if (pendingRemovals.has(attachmentId)) return;
+  const toastId = toast("Attachment removed", {
+    duration: REMOVE_UNDO_MS,
+    action: { label: "Undo", onClick: () => undoRemoval(attachmentId) },
+  });
+  const timer = setTimeout(() => commitRemoval(attachmentId), REMOVE_UNDO_MS);
+  runInAction(() => pendingRemovals.set(attachmentId, { issueId, send, timer, toastId }));
+}
+
+// Leaving the page (a reload, closing the tab, following a link out) sends what is pending: the frame goes out
+// on an open socket. When it cannot (no socket, and the outbox write does not finish before the page goes),
+// the removal is lost, which is the safe way round: the file stays.
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    for (const id of [...pendingRemovals.keys()]) commitRemoval(id);
+  });
 }
 
 /** `2.4 MB`, `830 KB`, `12 bytes`. */
@@ -188,9 +252,19 @@ export const IssueAttachments = observer(function IssueAttachments({ issue }: { 
     if (settled.length > 0) uploads?.settle(settled);
     // `settledKey` names `settled`.
   }, [settledKey]);
+  // Leaving the issue (another page, another issue) sends its pending removals at once.
+  useEffect(
+    () => () => {
+      for (const [id, p] of [...pendingRemovals]) if (p.issueId === issue.id) commitRemoval(id);
+    },
+    [issue.id],
+  );
   if (!attachmentsOn() || uploads === null) return null;
 
-  const rows = store.attachmentsOf(issue.id).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  const rows = store
+    .attachmentsOf(issue.id)
+    .filter((a) => !pendingRemovals.has(a.id))
+    .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   const inFlight = uploads.list.filter((u) => !settled.includes(u.key));
   if (!uploads.canAdd && rows.length === 0) return null;
 
@@ -248,13 +322,7 @@ const AttachmentItem = observer(function AttachmentItem({ attachment: a }: { att
   const image = a.contentType.startsWith("image/");
   const video = a.contentType.startsWith("video/");
 
-  const remove = () => {
-    try {
-      client.mutate([{ kind: "attachment.remove", attachmentId: a.id }]);
-    } catch (e) {
-      toast.error(`The file couldn't be removed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  };
+  const remove = () => scheduleRemoval(a.id, a.issueId, () => client.mutate([{ kind: "attachment.remove", attachmentId: a.id }]));
 
   const meta = (
     <div className="flex min-h-10 items-center gap-3 px-3 text-sm">
