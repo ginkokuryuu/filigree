@@ -322,7 +322,7 @@ const StatusMenu = observer(function StatusMenu({ issues, children, label, class
   };
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger ref={trigger} data-picker="status" aria-label={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
+      <DropdownMenuTrigger ref={trigger} data-picker="status" aria-label={label} title={label} disabled={disabled} className={cn(PICKER_TRIGGER, className)}>
         {children}
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-52" align={align} onClick={(e) => e.stopPropagation()}>
