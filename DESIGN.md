@@ -323,9 +323,11 @@ Five categories, always a 16px line symbol and a colour (`StatusIcon`):
 |---|---|---|---|
 | backlog | dashed circle | ink-3 | night-ink-3 |
 | unstarted | open circle | ink-2 | night-status-unstarted |
-| started | circle, right half filled | ochre | night-ochre |
+| started | circle, wedge filled from 12 o'clock clockwise by the state's place in the flow | ochre | night-ochre |
 | completed | circle with a check | wood | night-wood |
 | canceled | circle with a cross | status-canceled | night-status-canceled |
+
+In-progress states are an ochre circle whose fill grows with the state's place in the flow: one in-progress state is half filled, three are a quarter, a half and three quarters (In Progress, Review, Feedback). They differ by fill only; contour stays reserved for high priority.
 
 Work order for groups is started, unstarted, backlog, completed, canceled.
 

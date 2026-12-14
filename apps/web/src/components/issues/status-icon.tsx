@@ -57,13 +57,11 @@ function Shape({ category, fill }: { category: WorkflowStateCategory; fill: numb
 export function StatusIcon({
   category,
   fill = 0.5,
-  tone = "default",
   className,
 }: {
   category: WorkflowStateCategory | undefined;
   /** A started state's wedge, as a fraction of a turn (see `StateLook`). */
   fill?: number;
-  tone?: StateLook["tone"];
   className?: string;
 }) {
   const c = category ?? "backlog";
@@ -76,7 +74,7 @@ export function StatusIcon({
       stroke="currentColor"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={cn("size-4 shrink-0", tone === "feedback" && c === "started" ? "text-contour" : COLOUR[c], className)}
+      className={cn("size-4 shrink-0", COLOUR[c], className)}
     >
       <Shape category={c} fill={fill} />
     </svg>

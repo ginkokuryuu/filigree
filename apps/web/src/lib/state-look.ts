@@ -1,18 +1,13 @@
 import type { WorkflowState, WorkflowStateCategory } from "@filigree/domain";
 
-/** How a workflow state's symbol is drawn: its category, the fill of a started circle, and its tone. */
+/** How a workflow state's symbol is drawn: its category, and the fill of a started circle. */
 export interface StateLook {
   category: WorkflowStateCategory;
   /** The fraction of a turn a started state's wedge fills; ignored by the other categories. */
   fill: number;
-  tone: "default" | "feedback";
 }
 
 const nameKey = (name: string): string => name.trim().toLowerCase();
-
-/** A state named Feedback (any case) that is in progress is drawn in contour. */
-export const isFeedback = (name: string, category: WorkflowStateCategory): boolean =>
-  category === "started" && nameKey(name) === "feedback";
 
 /**
  * The look of every state. A started state fills `(i + 1) / (n + 1)` of the circle: `i` is its index
@@ -42,11 +37,11 @@ export function computeStateLooks(source: Iterable<WorkflowState>): Map<string, 
   const looks = new Map<string, StateLook>();
   for (const s of states) {
     if (s.category !== "started") {
-      looks.set(s.id, { category: s.category, fill: 0.5, tone: "default" });
+      looks.set(s.id, { category: s.category, fill: 0.5 });
       continue;
     }
     const fill = fills.get(`${s.projectId}\u0000${nameKey(s.name)}`) ?? 0.5;
-    looks.set(s.id, { category: "started", fill, tone: isFeedback(s.name, s.category) ? "feedback" : "default" });
+    looks.set(s.id, { category: "started", fill });
   }
   return looks;
 }

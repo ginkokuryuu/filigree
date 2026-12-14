@@ -43,15 +43,14 @@ describe("the in-progress symbols", () => {
       { id: "a", projectId: "p", name: "Todo", category: "unstarted", position: 0 },
       { id: "b", projectId: "p", name: "Doing", category: "started", position: 1 },
     ]);
-    expect(store.stateLook("b")).toEqual({ category: "started", fill: 0.5, tone: "default" });
+    expect(store.stateLook("b")).toEqual({ category: "started", fill: 0.5 });
   });
 
   it("three started states fill a quarter, a half and three quarters", async () => {
     const store = await storeWith(defaultsOf("p"));
     expect(store.stateLook("p-In Progress")?.fill).toBe(0.25);
     expect(store.stateLook("p-Review")?.fill).toBe(0.5);
-    expect(store.stateLook("p-Feedback")).toEqual({ category: "started", fill: 0.75, tone: "feedback" });
-    expect(store.stateLook("p-Review")?.tone).toBe("default");
+    expect(store.stateLook("p-Feedback")).toEqual({ category: "started", fill: 0.75 });
     expect(store.stateLook("p-Done")?.category).toBe("completed");
   });
 
@@ -84,8 +83,7 @@ describe("the in-progress symbols", () => {
     expect(wedge(renderToStaticMarkup(<StatusIcon category="backlog" fill={0.25} />))).toBeUndefined();
   });
 
-  it("tone feedback draws in contour", () => {
-    expect(renderToStaticMarkup(<StatusIcon category="started" tone="feedback" />)).toContain("text-contour");
-    expect(renderToStaticMarkup(<StatusIcon category="started" />)).toContain("text-status-started");
+  it("every started state is ochre", () => {
+    expect(renderToStaticMarkup(<StatusIcon category="started" fill={0.75} />)).toContain("text-status-started");
   });
 });

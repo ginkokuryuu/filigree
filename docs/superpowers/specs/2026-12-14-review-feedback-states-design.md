@@ -14,14 +14,12 @@ The team's flow has two steps after In Progress: a change goes to **Review**, an
 - **The three in-progress states are told apart at a glance:**
   - In Progress is a circle filled to a quarter;
   - Review is filled to half;
-  - Feedback is filled to three quarters and drawn in the contour orange, because Feedback asks someone to act.
+  - Feedback is filled to three quarters.
 
   The name always shows beside the symbol.
 
 ## Correction to the approved design
-- **What was proposed:** Feedback in ochre.
-- **Why it can't work:** every in-progress state is already drawn in ochre (`--status-started`), so ochre would not set Feedback apart.
-- **Controller call:** Feedback uses `--contour`, which exists in light (#b5652a) and night (#d08a4e). Told to the user in the plan handoff.
+- **Ruling:** Feedback stays ochre like the other in-progress states. DESIGN.md's One Meaning Rule reserves contour for high priority, so the three states differ by fill (a quarter, a half, three quarters).
 
 ## Non-goals
 - A screen for editing a project's states.

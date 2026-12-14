@@ -18,7 +18,7 @@
 - **Exact names and categories:** `Review` / `started` and `Feedback` / `started`.
 - **Default order:** Backlog, Todo, In Progress, Review, Feedback, Done, Canceled, with positions 0–6.
 - **Fill of a started state:** `(i + 1) / (n + 1)` of the circle, where `i` is its index among its project's started states by position and `n` is their count. One started state gives ½, which is today's look. Three give ¼, ½ and ¾.
-- **Feedback's tone:** a `started` state named `Feedback` (case-insensitive) is drawn in `--contour`. Every other started state keeps `--status-started` (ochre). The name always shows beside the symbol.
+- **Tone:** every started state, Feedback included, is drawn in `--status-started` (ochre); the states differ by fill only. The name always shows beside the symbol.
 - **Performance:** the list and board perf gates (`apps/web/e2e/perf.spec.ts`) stay green, so no per-row work beyond a map lookup.
 - **Commits:** one per task, staged by explicit path, each ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. No raw control or format characters in source.
 
@@ -74,24 +74,22 @@
 - Modify: `apps/web/src/components/issues/status-icon.tsx`
 - Modify: `apps/web/src/store/workspace-store.ts` (one computed lookup)
 - Modify: every `StatusIcon` call site that has a state, to pass the state's look (`board.tsx`, `board-card.tsx`, `issue-row.tsx`, `virtual-issue-list.tsx`, `pickers.tsx`, `properties-panel.tsx`, `filter-menu.tsx`, `bulk-bar.tsx`, `create-issue-dialog.tsx`, `issue-activity.tsx`, `command-palette.tsx`, `routes/issues.tsx`)
-- Modify: `apps/web/src/index.css`, only if a `--status-feedback` alias is wanted (`var(--contour)`, both themes)
 - Test: `apps/web/src/components/issues/status-icon.test.tsx` (create), `apps/web/src/lib/issue-groups.test.ts`
 
 **Interfaces:**
 - Consumes: Task 1's seven default states.
 - Produces:
-  - `export interface StateLook { category: WorkflowStateCategory; fill: number; tone: "default" | "feedback" }`.
-  - `StatusIcon({ category, fill?, tone?, className })`: `fill` defaults to ½ and `tone` to `"default"`. A `started` symbol draws the circle outline plus a pie wedge of `fill` of a turn, starting at 12 o'clock and running clockwise. Other categories ignore `fill`. `tone: "feedback"` uses `text-contour`.
+  - `export interface StateLook { category: WorkflowStateCategory; fill: number }`.
+  - `StatusIcon({ category, fill?, className })`: `fill` defaults to ½. A `started` symbol draws the circle outline plus a pie wedge of `fill` of a turn, starting at 12 o'clock and running clockwise. Other categories ignore `fill`.
   - `store.stateLook(stateId: string): StateLook | undefined`: a MobX `computed` map over `workflowStates` (rebuilt only when states change), giving each state's look by the Global Constraints rules.
   - Call sites that hold a `stateId` pass `{...store.stateLook(id)}`. Those that hold only a category (a merged group header) keep the defaults, except merged groups named Review or Feedback, which use the look of their first state.
 
 - [ ] **Step 1: Write failing tests in `status-icon.test.tsx`** (render to static markup):
   - `one started state is half filled`: a single started state's look has `fill` 0.5.
-  - `three started states fill a quarter, a half and three quarters`: `stateLook` over a project with the seven defaults gives In Progress 0.25, Review 0.5, Feedback 0.75, and Feedback's `tone` is `"feedback"`.
+  - `three started states fill a quarter, a half and three quarters`: `stateLook` over a project with the seven defaults gives In Progress 0.25, Review 0.5, Feedback 0.75.
   - `the wedge follows fill`: the `started` path for `fill` 0.25 differs from the one for 0.75, and neither is drawn for `backlog`.
-  - `tone feedback draws in contour`: the svg's class contains `text-contour`.
 - [ ] **Step 2: Add a test to `issue-groups.test.ts`.** Two projects with the seven defaults group into seven state groups in workflow order: Backlog, Todo, In Progress, Review, Feedback, Done, Canceled.
 - [ ] **Step 3: Run them and see them fail.** From the repo root: `pnpm exec vitest run apps/web/src/components/issues/status-icon.test.tsx apps/web/src/lib/issue-groups.test.ts`.
-- [ ] **Step 4: Implement** `StateLook`, the `StatusIcon` wedge and tone, `store.stateLook`, and the call sites.
+- [ ] **Step 4: Implement** `StateLook`, the `StatusIcon` wedge, `store.stateLook`, and the call sites.
 - [ ] **Step 5: Run the tests and see them pass,** then `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm e2e` (perf gates included). Then run `sh C:/Users/hohoh/.claude/skills/impeccable/scripts/impeccable detect --json apps/web/src` from the repo root and expect `[]`.
-- [ ] **Step 6: Commit** `feat(web): each in-progress state has its own symbol; Feedback in contour`
+- [ ] **Step 6: Commit** `feat(web): each in-progress state has its own symbol; Feedback by fill`
