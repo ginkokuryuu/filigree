@@ -285,6 +285,32 @@ describe("migration 7: Review and Feedback", () => {
     });
   });
 
+  it("migration 7 gives each project only its own missing states, logged with its own project id", async () => {
+    await runInDurableObject(fresh(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      atVersion6(sql, { issues: 0 });
+      sql.exec("INSERT INTO projects (id, key, name, visibility, created_at, archived_at) VALUES ('p2', 'SEC', 'Secret', 'private', 0, NULL)");
+      const second: [string, string][] = [...OLD_STATES.slice(0, 3), ["Feedback", "started"], ...OLD_STATES.slice(3)];
+      second.forEach(([name, category], position) => {
+        sql.exec("INSERT INTO workflow_states (id, project_id, name, category, position) VALUES (?, 'p2', ?, ?, ?)", `t${position}`, name, category, position);
+      });
+      migrate(state.storage, WORKSPACE_MIGRATIONS);
+      const namesOf = (id: string) =>
+        sql.exec<{ name: string }>("SELECT name FROM workflow_states WHERE project_id = ? ORDER BY position", id).toArray().map((r) => r.name);
+      expect(namesOf("p1")).toEqual(["Backlog", "Todo", "In Progress", "Review", "Feedback", "Done", "Canceled"]);
+      expect(namesOf("p2")).toEqual(["Backlog", "Todo", "In Progress", "Feedback", "Review", "Done", "Canceled"]);
+      const rows = sql
+        .exec<{ project_id: string; data: string }>("SELECT project_id, data FROM sync_log WHERE tx_id = 'migrate:7' ORDER BY sync_id")
+        .toArray();
+      expect(rows.map((r) => [r.project_id, JSON.parse(r.data).name]).sort()).toEqual([
+        ["p1", "Feedback"],
+        ["p1", "Review"],
+        ["p2", "Review"],
+      ]);
+      for (const r of rows) expect(JSON.parse(r.data).projectId).toBe(r.project_id);
+    });
+  });
+
   it("migration 7 writes per project, not per issue", async () => {
     const written = async (issues: number) =>
       runInDurableObject(fresh(), async (_instance, state) => {
