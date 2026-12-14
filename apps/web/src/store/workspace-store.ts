@@ -1240,15 +1240,23 @@ export class WorkspaceStore {
         return { ...search };
       }
       case "savedSearch.update": {
-        // Only the owner changes a saved search; the server rejects anyone else.
-        if (row === undefined || row.ownerId !== this.userId) return row;
+        // Only the owner changes a saved search; an owner or admin may also unshare someone else's shared one.
+        const unshare = Object.keys(op.patch).every((k) => k === "shared") && op.patch.shared === false;
+        if (row === undefined || (row.ownerId !== this.userId && !(unshare && row.shared === true && this.managesViews()))) return row;
         const patch: Row = {};
         for (const [field, value] of Object.entries(op.patch)) if (value !== undefined) patch[field] = value;
         return { ...row, ...patch };
       }
       case "savedSearch.delete":
-        return row === undefined || row.ownerId !== this.userId ? row : undefined;
+        if (row === undefined || (row.ownerId !== this.userId && !(row.shared === true && this.managesViews()))) return row;
+        return undefined;
     }
+  }
+
+  /** Whether the signed-in user is an owner or admin, who may unshare or delete anyone's shared saved search (M2). */
+  private managesViews(): boolean {
+    const role = this.visible.member.get(this.userId)?.role;
+    return role === "owner" || role === "admin";
   }
 
   /** The server's default: the project's first `unstarted` state by position. */

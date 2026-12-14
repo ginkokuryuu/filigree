@@ -35,6 +35,7 @@ import { compareManual, type Label, type Member, type Priority, type WorkflowSta
 import { observable, runInAction, type ObservableMap } from "mobx";
 import type { IssueView } from "@/store/workspace-store";
 import { mkAnd, mkRoot, parseQuery, serialize, type QueryNode, type Value } from "@filigree/query";
+import { parser as queryGrammar } from "@filigree/query/lezer";
 import { byOrder, GROUP_ORDER, legendOf, WORKFLOW } from "./issue-groups";
 
 // --- display settings ---
@@ -140,7 +141,7 @@ const isClause = (node: QueryNode, field: FilterField): node is FieldNode => nod
 
 /** How two values are compared: names case-insensitively (NFC), as the resolver matches them. */
 function valueKey(v: Value): string {
-  if (v.kind === "text") return `t:${v.value.trim().normalize("NFC").toLowerCase()}`;
+  if (v.kind === "text") return `t:${nameKey(v.value)}`;
   return v.kind === "date" ? `d:${JSON.stringify(v.value)}` : v.kind;
 }
 
@@ -201,11 +202,42 @@ export function filterCount(ast: QueryNode | null): number {
   return FILTER_FIELDS.reduce((n, f) => n + clauseValues(ast, f).length, 0);
 }
 
+/**
+ * "Close the filter box" on a narrow screen (Task 2.5's close cleared only the typed text): the query without its
+ * top-level free text, every clause kept. A query that does not parse is cleared, as there is no clause to keep.
+ */
+export function withoutFreeText(query: string): string {
+  const ast = queryAst(query);
+  if (ast === null) return EMPTY_QUERY;
+  const rest = topLevel(ast).filter((n) => n.kind !== "text");
+  return serialize(mkRoot(rest.length === 0 ? null : mkAnd(rest)));
+}
+
+/** How names are compared, as the resolver matches them: trimmed, NFC, lower case. */
+export function nameKey(name: string): string {
+  return name.trim().normalize("NFC").toLowerCase();
+}
+
 /** The name keys of the top-level `state:` clause: the board keeps only these columns. */
 export function stateClauseNames(ast: QueryNode | null): ReadonlySet<string> {
   const names = new Set<string>();
-  for (const v of clauseValues(ast, "state")) if (v.kind === "text") names.add(v.value.trim().toLowerCase());
+  for (const v of clauseValues(ast, "state")) if (v.kind === "text") names.add(nameKey(v.value));
   return names;
+}
+
+/**
+ * The query the list filters by while the user types (user ruling 2026-12-15, Task 3.7 fix round 1): the free-text
+ * word that ends at the caret is matched as a prefix, so `cach` already finds `cache`. Only for the live list: the
+ * bar, the URL, a saved search and server search keep the query exactly as typed (no `*` is ever written). Not
+ * applied to a field's value, a quoted phrase, a word that already ends in `*`, or when the caret is elsewhere;
+ * a query the parser would refuse with the `*` (over the length cap) stays as it is.
+ */
+export function liveQuery(query: string, caret: number | null): string {
+  if (caret === null || caret <= 0 || caret > query.length) return query;
+  const node = queryGrammar.parse(query).resolveInner(caret, -1);
+  if (node.name !== "Word" || node.to !== caret || node.parent?.name !== "Text" || query[caret - 1] === "*") return query;
+  const live = `${query.slice(0, caret)}*${query.slice(caret)}`;
+  return parseQuery(live).ok ? live : query;
 }
 
 const text = (value: string): Value => ({ kind: "text", value });
@@ -291,7 +323,7 @@ export function groupIssues(issues: readonly IssueView[], d: IssueDisplay, ctx: 
       const entries = legendOf(ctx.states, sorted).sort(byOrder(board ? WORKFLOW : GROUP_ORDER));
       const only = ctx.onlyStates ?? NO_STATES;
       groups = entries
-        .filter((e) => (board ? only.size === 0 || only.has(e.name.toLowerCase()) : e.issues.length > 0))
+        .filter((e) => (board ? only.size === 0 || only.has(nameKey(e.name)) : e.issues.length > 0))
         .map((e) => ({ groupId: e.id, label: e.name, issueIds: e.issues.map((i) => i.id), category: e.category, stateId: e.states[0]?.id }));
       return groups;
     }

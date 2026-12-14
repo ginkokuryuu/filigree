@@ -47,18 +47,22 @@ export function rememberedRect(): Pick<VirtualizerOptions<HTMLDivElement, Elemen
   };
 }
 
-/** The list's overscan: none in the first frame (only the rows in view), `OVERSCAN` from the frame after it. */
-export function useDeferredOverscan(): number {
-  const [overscan, setOverscan] = useState(0);
+/**
+ * The list's overscan: none in the first frame (only the rows in view), `OVERSCAN` from the frame after it. Again
+ * whenever `content` changes (a keystroke in the query bar changes the groups, Task 3.7 fix round 1): the frame that
+ * shows the new list builds only the rows in view, and the rows around them follow in the task after it.
+ */
+export function useDeferredOverscan(content?: unknown): number {
+  const [ready, setReady] = useState<{ content: unknown } | null>(null);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => (timer = setTimeout(() => setOverscan(OVERSCAN))));
+    const frame = requestAnimationFrame(() => (timer = setTimeout(() => setReady({ content }))));
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, []);
-  return overscan;
+  }, [content]);
+  return ready !== null && ready.content === content ? OVERSCAN : 0;
 }
 
 
@@ -177,7 +181,7 @@ export const VirtualIssueList = observer(function VirtualIssueList({
   const barSpace = bulkBarSpace.get();
   // The first frame draws the rows in view only; the overscan follows right after it (Task 2.8: a page change
   // fits in one frame, and the rows out of view are not part of what the user sees change).
-  const overscan = useDeferredOverscan();
+  const overscan = useDeferredOverscan(groups);
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scroller.current,

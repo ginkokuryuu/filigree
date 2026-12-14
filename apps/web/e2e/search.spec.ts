@@ -69,7 +69,7 @@ test.describe("the query bar", () => {
     await expect(listQuery(page)).toHaveAttribute("data-query", "crash");
     // One input event, so no query between the two parses.
     await page.keyboard.insertText(" state:");
-    await expect(page.getByRole("status").filter({ hasText: "expected a value after state:" })).toBeVisible();
+    await expect(page.locator("[data-query-error]")).toContainText("expected a value after state:");
     await expect(bar(page)).toHaveAttribute("aria-invalid", "true");
     await expect(page.locator(".query-bar .q-field")).toHaveText("state:");
     await expect(page.locator(".query-bar .q-error")).toHaveText("state:");
@@ -84,6 +84,49 @@ test.describe("the query bar", () => {
     await expect(page.getByRole("listbox")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(bar(page)).toHaveText("");
+  });
+
+  test("typing cach finds the cache issue; a saved search stores cach, and Include archived asks the server for cach", async ({ team }) => {
+    const page = team.a.page;
+    await openLive(page, team.issuesUrl);
+    await createIssue(page, "Cache headers missing");
+    await createIssue(page, "Login page");
+    // The word being typed matches as a prefix (user ruling 2026-12-15).
+    await typeQuery(page, "cach");
+    await expect(page.locator("[data-issue-id]")).toHaveCount(1);
+    await expect(issueRow(page, "Cache headers missing")).toBeVisible();
+    // Saved exactly as typed.
+    await page.getByRole("button", { name: "Save as a view" }).click();
+    await expect(page.getByText("Opens in All issues.")).toBeVisible();
+    await page.getByLabel("View name").fill("Cach");
+    await page.getByRole("button", { name: "Save view" }).click();
+    const link = nav(page).getByRole("region", { name: "Views" }).getByRole("link", { name: "Cach" });
+    await expect(link).toHaveAttribute("href", /[?&]q=cach$/);
+    expect(new URL((await link.getAttribute("href"))!, "http://x").searchParams.get("q")).toBe("cach");
+    // Include archived sends the query as typed, archived only.
+    const asked = page.waitForRequest((r) => r.url().includes("/search?"));
+    await page.getByRole("button", { name: "Filter" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Include archived" }).click();
+    await page.keyboard.press("Escape");
+    const url = new URL((await asked).url());
+    expect(url.searchParams.get("q")).toBe("cach");
+    expect(url.searchParams.get("archived")).toBe("only");
+  });
+
+  test("below 1024px, closing the filter box drops the typed text and keeps the legend's clause (I2)", async ({ team }) => {
+    const page = team.a.page;
+    await page.setViewportSize({ width: 800, height: 900 });
+    await openLive(page, team.issuesUrl);
+    await createIssue(page, "Crash on login");
+    await page.getByRole("navigation", { name: "States" }).getByRole("button", { name: /^Todo, \d+$/ }).click();
+    await page.getByRole("button", { name: "Filter issues" }).click();
+    await expect(bar(page)).toHaveText("state:Todo");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" crash");
+    await expect(bar(page)).toHaveText("state:Todo crash");
+    await page.getByRole("button", { name: "Close the filter box" }).click();
+    await expect(page.getByRole("button", { name: "Filter, 1 active" })).toBeVisible();
+    await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("state:Todo");
   });
 
   test("assignee: suggests members", async ({ team }) => {
@@ -181,6 +224,8 @@ interface Keystroke {
   frames: number;
   /** Frame start times from the last frame before the keystroke to the painting frame. */
   frameTimes: number[];
+  /** The first task after the painting frame (its style, layout and paint done), as nav-timing.ts ends a navigation. */
+  paintedAt?: number;
 }
 
 /**
@@ -203,8 +248,16 @@ function recordKeystrokes() {
       if (shown === text) {
         let before = w.__frames.length - 1;
         while (before > 0 && w.__frames[before]! > p.at) before--;
-        w.__keys.push({ at: p.at, text, frames: w.__frames.length - 1 - p.startFrame, frameTimes: w.__frames.slice(before) });
+        const key: Keystroke = { at: p.at, text, frames: w.__frames.length - 1 - p.startFrame, frameTimes: w.__frames.slice(before) };
+        w.__keys.push(key);
         w.__pending = null;
+        // rAF callbacks run before the frame's style, layout and paint; a message runs once they are done.
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.close();
+          key.paintedAt = performance.now();
+        };
+        channel.port2.postMessage(null);
       }
     }
     requestAnimationFrame(loop);
@@ -230,6 +283,9 @@ const TYPED = ["cache", "login", "error"];
 const KEYSTROKES = 60;
 const MISSED_VSYNC = 1.5;
 const PASS_SHARE = 0.95;
+/** The list-page budget (Task 2.8): input to paint, p95. */
+const LIST_P95_MS = 33;
+const p95 = (v: readonly number[]) => [...v].sort((x, y) => x - y)[Math.ceil(0.95 * v.length) - 1]!;
 
 test.describe("Gate 3: filters return in one frame", () => {
   test.describe.configure({ timeout: 3 * PERF_TIMEOUT_MS });
@@ -237,6 +293,8 @@ test.describe("Gate 3: filters return in one frame", () => {
 
   /** The measured run's pass count (keystrokes painted in the first frame with no refresh missed), for the gate below. */
   let passedKeystrokes: number | null = null;
+  /** The same run's input-to-paint p95, in ms. */
+  let paintP95: number | null = null;
 
   test("60 keystrokes on the perf seed: the frame that draws each filtered list (Gate 3's numbers)", async ({ browser, request }, testInfo) => {
     const seed = perfSeed();
@@ -291,13 +349,18 @@ test.describe("Gate 3: filters return in one frame", () => {
       for (const key of keys.slice(0, KEYSTROKES)) {
         const before = await page.evaluate(() => (window as unknown as { __keys: unknown[] }).__keys.length);
         await page.keyboard.press(key);
-        await page.waitForFunction((n) => (window as unknown as { __keys: unknown[] }).__keys.length > n, before);
+        await page.waitForFunction((n) => {
+          const keys = (window as unknown as { __keys: Keystroke[] }).__keys;
+          return keys.length > n && keys[keys.length - 1]!.paintedAt !== undefined;
+        }, before);
         await page.waitForTimeout(150);
       }
       const measured = await page.evaluate(() => (window as unknown as { __keys: Keystroke[] }).__keys);
       expect(measured).toHaveLength(KEYSTROKES);
       const worst = measured.map((k) => Math.max(0, ...k.frameTimes.slice(1).map((t, i) => t - k.frameTimes[i]!)));
       const ms = measured.map((k) => k.frameTimes.at(-1)! - k.at);
+      // Input to after the paint (the list-page budget's measure, Task 2.8).
+      const painted = measured.map((k) => k.paintedAt! - k.at);
       const passed = measured.filter((k, i) => k.frames === 1 && worst[i]! <= MISSED_VSYNC * period).length;
       const histogram: Record<string, number> = {};
       for (const k of measured) histogram[String(k.frames)] = (histogram[String(k.frames)] ?? 0) + 1;
@@ -305,9 +368,11 @@ test.describe("Gate 3: filters return in one frame", () => {
         refreshMs: round(period),
         passed,
         of: measured.length,
+        firstFrameRuleMet: passed >= Math.ceil(PASS_SHARE * KEYSTROKES),
         framesHistogram: histogram,
         worstIntervalMaxMs: round(Math.max(...worst)),
-        inputToPaintMs: { median: round(median(ms)), max: round(Math.max(...ms)) },
+        inputToFrameStartMs: { median: round(median(ms)), max: round(Math.max(...ms)) },
+        inputToPaintMs: { median: round(median(painted)), p95: round(p95(painted)), max: round(Math.max(...painted)) },
         coldFirstKeystroke: { ms: round(coldMs), frames: cold.frames, tokenChunksDoneBefore: chunksBefore },
         prewarm: { chunks: chunks.length, chunkMedianMs: round(median(chunks)), chunkMaxMs: round(Math.max(...chunks)) },
         late: measured
@@ -319,19 +384,21 @@ test.describe("Gate 3: filters return in one frame", () => {
       await testInfo.attach("filter-frames.json", { body: JSON.stringify(result, null, 2), contentType: "application/json" });
       console.log(`filter frames: ${JSON.stringify(result)}`);
       passedKeystrokes = passed;
+      paintP95 = p95(painted);
     } finally {
       await a.context.close();
     }
   });
 
-  // Gate 3 (the user's ruling of 2026-12-14): the filtered list is painted in the first frame after the keystroke,
-  // with no refresh missed, for at least 95% (57 of 60). Measured locally it is not met yet (Task 3.7: every
-  // keystroke's list is committed before the next frame, 60 of 60, but 6-14 of 60 frames start more than 1.5
-  // refreshes after the one before the key: about 7 ms of script and 11 ms of style, layout and paint per keystroke
-  // on 10,000 issues). Marked fixme on the controller's instruction, never loosened; the numbers go to the user.
-  test.fixme("typing a filter updates the list in the same frame", () => {
-    expect(passedKeystrokes).not.toBeNull();
-    expect(passedKeystrokes!).toBeGreaterThanOrEqual(Math.ceil(PASS_SHARE * KEYSTROKES));
+  // Gate 3. The user's ruling of 2026-12-15 ("optimise, then fall back"): after one optimisation pass the first-frame
+  // rule (2.8's frame definition, 57 of 60) still missed locally (51-53 of 60: every list is committed before the
+  // next frame, but 7-9 of those frames start more than 1.5 refreshes late), so the assertion is the list-page
+  // budget instead: 33 ms p95 from the keystroke to after the frame that paints the filtered list, over the same 60
+  // keystrokes. The frame counts are still measured and logged above (filter-frames.json), for information.
+  test("typing a filter updates the list within the list-page budget (33 ms p95)", () => {
+    expect(passedKeystrokes, "frames passing the first-frame rule (information only)").not.toBeNull();
+    expect(paintP95).not.toBeNull();
+    expect(paintP95!).toBeLessThanOrEqual(LIST_P95_MS);
   });
 
   test("the idle prewarm steps on a phone (measured, not budgeted)", async ({ browser, request }, testInfo) => {
@@ -356,7 +423,6 @@ test.describe("Gate 3: filters return in one frame", () => {
       const read = (name: string) => page.evaluate((n) => performance.getEntriesByName(n).map((m) => m.duration), name);
       const steps = await read("prewarm-step");
       const chunks = await read("token-chunk");
-      const p95 = (v: number[]) => [...v].sort((x, y) => x - y)[Math.ceil(0.95 * v.length) - 1]!;
       const result = {
         cpuSlowdown: 4,
         prewarmStep: { count: steps.length, medianMs: round(median(steps)), p95Ms: round(p95(steps)), maxMs: round(Math.max(...steps)) },

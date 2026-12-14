@@ -5,7 +5,7 @@ import { autorun } from "mobx";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openPersistence, type Persistence } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
-import { DEFAULT_DISPLAY, EMPTY_QUERY } from "./display";
+import { DEFAULT_DISPLAY, EMPTY_QUERY, liveQuery } from "./display";
 import { searchIssues } from "@/components/command-palette";
 import { inboxItems } from "@/routes/inbox";
 import { findIssue, listView, prepareListViews, prewarmTokens, searchableIssues, type ListInputs } from "./list-view";
@@ -137,6 +137,20 @@ describe("Task 3.7: the query is the one filter model", () => {
     expect(listView(store, inputs({ query: "web-12" })).shown.map((i) => i.id).sort()).toEqual(["a", "c"]);
     // A key prefix: every number that starts with its digits.
     expect(listView(store, inputs({ query: "web-12*" })).shown.map((i) => i.id).sort()).toEqual(["a", "b", "c"]);
+  });
+
+  it("typing cach finds the cache issue: the word being typed is a prefix in the live list only", async () => {
+    const store = await storeWith([issue("a", 1, { title: "Cache headers" }), issue("b", 2, { title: "Login" }), issue("c", 3, { title: "Cached login" })]);
+    const shown = (q: string) => listView(store, inputs({ query: q })).shown.map((i) => i.id).sort();
+    // Exact, as saved or in the URL: whole words only.
+    expect(shown("cach")).toEqual([]);
+    // While typing, with the caret ending the word.
+    expect(shown(liveQuery("cach", 4))).toEqual(["a", "c"]);
+    // Narrowing as the word grows filters the previous result, with the same answer as from the start.
+    expect(shown(liveQuery("cache", 5))).toEqual(["a", "c"]);
+    expect(shown(liveQuery("cached l", 8))).toEqual(["c"]);
+    // A space ends the word: it is exact again.
+    expect(shown(liveQuery("cache ", 6))).toEqual(["a"]);
   });
 
   it("the legend counts under every clause but the state one, and a state clause narrows the list and the board", async () => {

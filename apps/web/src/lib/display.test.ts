@@ -33,6 +33,8 @@ import {
   EMPTY_QUERY,
   clearFilterClauses,
   displayKey,
+  liveQuery,
+  withoutFreeText,
   effectiveOrder,
   filterCount,
   filterForms,
@@ -252,6 +254,33 @@ describe("the filter model (one query string)", () => {
     expect(toggleClauseValue("state: (", "state", filterForms.state("Todo"))).toBe("state: (");
     expect(clearFilterClauses('crash state: Todo assignee: me -label: bug label: ui')).toBe("crash -label:bug");
     expect(clearFilterClauses("state: (")).toBe("state: (");
+  });
+
+  it("closing the narrow filter box drops only the typed text (I2)", () => {
+    expect(withoutFreeText('login crash state:Todo "In Progress" assignee:me')).toBe("state:Todo assignee:me");
+    expect(withoutFreeText("login")).toBe(EMPTY_QUERY);
+    expect(withoutFreeText("state: Todo -label: bug")).toBe("state:Todo -label:bug");
+    expect(withoutFreeText("state: (")).toBe(EMPTY_QUERY);
+  });
+
+  it("the word being typed matches as a prefix in the list only (user ruling 2026-12-15)", () => {
+    expect(liveQuery("cach", 4)).toBe("cach*");
+    expect(liveQuery("login cach", 10)).toBe("login cach*");
+    // Only the word ending at the caret; nowhere else, never twice.
+    expect(liveQuery("cach login", 4)).toBe("cach* login");
+    expect(liveQuery("cach login", 2)).toBe("cach login");
+    expect(liveQuery("cach ", 5)).toBe("cach ");
+    expect(liveQuery("cach*", 5)).toBe("cach*");
+    expect(liveQuery("cach", null)).toBe("cach");
+    // Not a field's value, a quoted phrase or a keyword.
+    expect(liveQuery("state: Tod", 10)).toBe("state: Tod");
+    expect(liveQuery('"cach', 5)).toBe('"cach');
+    expect(liveQuery("a or", 4)).toBe("a or");
+    // Typing a key finds every issue whose number starts with what is typed so far.
+    expect(liveQuery("web-1", 5)).toBe("web-1*");
+    // Under the cap only: a query at QUERY_MAX_LENGTH stays exact.
+    const full = "x".repeat(1000);
+    expect(liveQuery(full, 1000)).toBe(full);
   });
 
   it("filters by no assignee and no label", () => {

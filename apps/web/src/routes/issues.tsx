@@ -30,6 +30,8 @@ import { Button } from "@/components/ui/button";
 import {
   clearFilterClauses,
   displayKey,
+  liveQuery,
+  withoutFreeText,
   EMPTY_QUERY,
   filterForms,
   hasClauseValue,
@@ -136,11 +138,14 @@ function LegendStrip({ entries, query, onClick }: { entries: StateEntry[]; query
   );
 }
 
-/** The parser's error under the query bar: what is wrong, and where. */
+/**
+ * The parser's error under the query bar: what is wrong, and where. Not a live region: it would be read out at every
+ * half-typed clause (`state:` before its value). The bar points at it with `aria-describedby` while it is invalid (M5).
+ */
 function QueryError({ id, error, query }: { id: string; error: ParseError; query: string }) {
   const at = error.offset >= query.length ? "at the end" : `at character ${error.offset + 1}`;
   return (
-    <p id={id} role="status" className="flex min-h-8 shrink-0 items-center gap-1.5 border-b px-4 py-1 text-sm">
+    <p id={id} data-query-error className="flex min-h-8 shrink-0 items-center gap-1.5 border-b px-4 py-1 text-sm">
       <span className="text-destructive">{error.message}</span>
       <span className="text-ink-2">({at})</span>
     </p>
@@ -249,9 +254,19 @@ const IssueListPage = observer(function IssueListPage({
   const bar = useQueryBar();
   const listHandle = useRef<VirtualIssueListHandle>(null);
   const [selection] = useState(() => new Selection());
-  const [query, setQuery] = usePageQuery(mine ? "mine" : (projectKey ?? ""), urlQuery, onUrlQuery);
+  const pageId = mine ? "mine" : (projectKey ?? "");
+  const [query, setQuery] = usePageQuery(pageId, urlQuery, onUrlQuery);
+  /** Where the caret was after the bar's last edit, for the query it produced (`liveQuery`); anything else typed it: none. */
+  const [caret, setCaret] = useState<{ query: string; at: number } | null>(null);
+  const onBar = (q: string, at: number) => {
+    setQuery(q);
+    setCaret({ query: q, at });
+  };
   const [searchOpen, setSearchOpen] = useState(false);
-  const [includeArchived, setIncludeArchived] = useState(false);
+  // Per page: another project's list starts without it (M9).
+  const [archivedFor, setArchivedFor] = useState<string | null>(null);
+  const includeArchived = archivedFor === pageId;
+  const setIncludeArchived = (on: boolean) => setArchivedFor(on ? pageId : null);
   const errorId = useId();
   /** A legend click's jump, done once the list shows the query it was made with. */
   const [jump, setJump] = useState<{ groupId: string; query: string } | null>(null);
@@ -283,10 +298,12 @@ const IssueListPage = observer(function IssueListPage({
   const lastValid = useRef(parsed.ok ? query : EMPTY_QUERY);
   if (parsed.ok) lastValid.current = query;
   const filtered = parsed.ok ? query : lastValid.current;
+  // The word being typed matches as a prefix in the list only (user ruling 2026-12-15).
+  const live = liveQuery(filtered, caret !== null && caret.query === filtered ? caret.at : null);
 
   // The page's issues (one project's, every visible one's, or the user's own), the legend and the groups:
   // derived once per inputs and store change (list-view.ts), so a return to this page recomputes nothing.
-  const { states, hasIssues: anyIssues, entries, shown, groups } = listView(store, { mine, userId: user.id, projectId: project?.id, display, query: filtered });
+  const { states, hasIssues: anyIssues, entries, shown, groups } = listView(store, { mine, userId: user.id, projectId: project?.id, display, query: live });
   const board = display.layout === "board";
 
   const onLegend = (entry: StateEntry) => {
@@ -331,7 +348,7 @@ const IssueListPage = observer(function IssueListPage({
     />
   );
   const queryBar = (className: string, autoFocus = false) => (
-    <QueryBar value={query} onChange={setQuery} invalid={!parsed.ok} describedBy={errorId} className={className} autoFocus={autoFocus} />
+    <QueryBar value={query} onChange={onBar} invalid={!parsed.ok} describedBy={errorId} className={className} autoFocus={autoFocus} />
   );
   const toolbar = hasIssues ? (
     <>
@@ -352,7 +369,8 @@ const IssueListPage = observer(function IssueListPage({
           size="icon-sm"
           aria-label="Close the filter box"
           onClick={() => {
-            setQuery(EMPTY_QUERY);
+            // As the old filter box's close: the typed text goes, the Filter menu's and the legend's clauses stay.
+            setQuery(withoutFreeText(query));
             setSearchOpen(false);
           }}
         >
@@ -423,7 +441,7 @@ const IssueListPage = observer(function IssueListPage({
         <BulkBar selection={selection} />
       </div>
       {hasIssues && includeArchived && (
-        <ArchivedResults query={query} scope={mine ? { assignee: "me" } : project === undefined ? null : { project: project.key }} shownIds={shown} />
+        <ArchivedResults query={query} scope={mine ? { assignee: "me" } : project === undefined ? null : { project: project.key }} liveIds={new Set(shown.map((i) => i.id))} />
       )}
     </>
   );

@@ -13,7 +13,7 @@
 // Suggestions: after `assignee:` (and `reporter:`) the members, written as their quoted full name (Task 3.2) and `me`;
 // after `state:` the workflow states; after `label:` the labels; after `project:` the project keys; after `priority:`
 // the priorities; after a date field a few relative dates; at a term's start, the field names.
-import { autocompletion, closeCompletion, completionStatus, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import { acceptCompletion, autocompletion, closeCompletion, completionStatus, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { history, historyKeymap, standardKeymap } from "@codemirror/commands";
 import { HighlightStyle, LRLanguage, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { Annotation, EditorState, Prec, RangeSetBuilder } from "@codemirror/state";
@@ -95,9 +95,9 @@ const errorUnderline = ViewPlugin.fromClass(
 /** A change the page made (its text from the URL, a menu): not reported back to it as typing. */
 const external = Annotation.define<boolean>();
 
-/** What the page whose bar holds the editor wants told. */
+/** What the page whose bar holds the editor wants told. `caret`: where the cursor is after the edit (`liveQuery`). */
 export interface QueryBarHandlers {
-  onChange: (query: string) => void;
+  onChange: (query: string, caret: number) => void;
 }
 
 const FIELD_INFO: Record<Field, string> = {
@@ -219,13 +219,24 @@ export function completions(store: () => WorkspaceStore | null) {
 }
 
 /** The one editor and the page that holds it now. */
+/**
+ * The one editor and the page that holds it now. The view is made on first use and again after `destroy`: React's
+ * StrictMode (dev) runs the provider's cleanup and setup once more on mount, which must not leave a destroyed view
+ * that ignores every keystroke (fix round 1, I3); the page's bar sets the new view's text when it attaches.
+ */
 class QueryBarController {
-  readonly view: EditorView;
+  private current: EditorView | null = null;
   private handlers: QueryBarHandlers | null = null;
   store: WorkspaceStore | null = null;
 
-  constructor() {
-    this.view = new EditorView({
+  /** The live editor (made now if there is none). */
+  get view(): EditorView {
+    this.current ??= this.create();
+    return this.current;
+  }
+
+  private create(): EditorView {
+    return new EditorView({
       state: EditorState.create({
         doc: "",
         extensions: [
@@ -248,19 +259,26 @@ class QueryBarController {
                   return true;
                 },
               },
-              { key: "Enter", run: (view) => completionStatus(view.state) !== "active" },
+              // Enter takes the selected suggestion; it never adds a line (which the one-line filter would make a space).
+              {
+                key: "Enter",
+                run: (view) => {
+                  if (completionStatus(view.state) === "active") acceptCompletion(view);
+                  return true;
+                },
+              },
             ]),
           ),
           keymap.of([...standardKeymap, ...historyKeymap]),
           queryLanguage,
           syntaxHighlighting(highlight),
           errorUnderline,
-          autocompletion({ override: [completions(() => this.store)], icons: false, activateOnTyping: true, tooltipClass: () => "q-suggestions" }),
+          autocompletion({ override: [completions(() => this.store)], icons: false, activateOnTyping: true, interactionDelay: 0, tooltipClass: () => "q-suggestions" }),
           EditorView.editorAttributes.of({ class: "query-bar" }),
           EditorView.contentAttributes.of({ role: "searchbox", "aria-label": "Filter issues", "aria-placeholder": "Filter issues…", "aria-multiline": "false", spellcheck: "false", autocapitalize: "off", autocorrect: "off" }),
           EditorView.updateListener.of((u) => {
             if (!u.docChanged || u.transactions.some((tr) => tr.annotation(external) === true)) return;
-            this.handlers?.onChange(u.state.doc.toString());
+            this.handlers?.onChange(u.state.doc.toString(), u.state.selection.main.head);
           }),
         ],
       }),
@@ -270,7 +288,8 @@ class QueryBarController {
   /** The bar of `handlers`' page takes the editor: into `slot`, with `value` as its text. */
   attach(slot: HTMLElement, handlers: QueryBarHandlers, value: string): void {
     this.handlers = handlers;
-    if (this.view.dom.parentElement !== slot) slot.appendChild(this.view.dom);
+    const dom = this.view.dom;
+    if (dom.parentElement !== slot) slot.replaceChildren(dom);
     this.setValue(value);
   }
 
@@ -291,7 +310,10 @@ class QueryBarController {
   }
 
   destroy(): void {
-    this.view.destroy();
+    const view = this.current;
+    this.current = null;
+    view?.dom.remove();
+    view?.destroy();
   }
 }
 
@@ -325,7 +347,7 @@ export function QueryBar({
   autoFocus,
 }: {
   value: string;
-  onChange: (query: string) => void;
+  onChange: (query: string, caret: number) => void;
   /** The query does not parse: the box takes the error ring (the message is the page's, under the bar). */
   invalid: boolean;
   /** The id of that message. */

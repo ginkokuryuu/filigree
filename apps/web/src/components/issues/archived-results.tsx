@@ -1,13 +1,16 @@
 // "Include archived" (Task 3.7; server search, Task 3.6): the list filters the local store, which leaves archived
 // issues out (Task 3.8), so their matches come from the server and show in a band under the list. Asked once typing
-// pauses, with the page's own scope added (a project's list adds `project:KEY`, My issues `assignee: me`), and only
-// the archived ones are shown: the live ones are already in the list. Server search refuses queries over its own
-// caps (SERVER_SEARCH_MAX_TERMS, SERVER_SEARCH_MAX_COSTLY_CLAUSES) with a parse-error-shaped 400: its message shows
-// here, in place of the results, and the list above stays as it is.
+// pauses, with the page's own scope added (a project's list adds `project:KEY`, My issues `assignee: me`), and with
+// `archived=only` (fix round 1, I1), so the server pages through archived matches only: a broad query's live matches
+// never fill the page first. "Show more" follows the cursor. The query goes exactly as typed (the list's
+// word-being-typed prefix is the list's own). Server search refuses queries over its own caps
+// (SERVER_SEARCH_MAX_TERMS, SERVER_SEARCH_MAX_COSTLY_CLAUSES) with a parse-error-shaped 400: its message shows here, in
+// place of the results, and the list above stays as it is.
 import { mkAnd, parseQuery, serialize, type QueryNode } from "@filigree/query";
 import { EXPECTED_USER_HEADER, PROTOCOL_HEADER, PROTOCOL_VERSION } from "@filigree/sync";
 import { observer } from "mobx-react-lite";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
 import { IssueLink } from "./issue-row";
@@ -21,11 +24,13 @@ type ServerIssue = IssueView & { key: string };
 type Answer =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "ok"; issues: ServerIssue[]; more: boolean }
+  | { kind: "ok"; issues: ServerIssue[]; next: string | null; loadingMore: boolean }
   | { kind: "refused"; message: string };
 
-/** The query the server runs: the page's scope AND the bar's query. Null while the bar's query does not parse. */
-export function serverQuery(query: string, scope: { project: string } | { assignee: "me" } | null): string | null {
+export type ArchivedScope = { project: string } | { assignee: "me" } | null;
+
+/** The query the server runs: the page's scope AND the bar's query, as typed. Null while the bar's query does not parse. */
+export function serverQuery(query: string, scope: ArchivedScope): string | null {
   const parsed = parseQuery(query);
   if (!parsed.ok) return null;
   if (scope === null) return query;
@@ -37,13 +42,22 @@ export function serverQuery(query: string, scope: { project: string } | { assign
   return serialize(empty ? field : mkAnd([field, parsed.ast]));
 }
 
-async function search(workspaceId: string, userId: string, q: string, signal: AbortSignal): Promise<Answer> {
-  const res = await fetch(`/api/w/${encodeURIComponent(workspaceId)}/search?q=${encodeURIComponent(q)}`, {
+/** The `/search` URL for one page of archived matches. */
+export function archivedSearchUrl(workspaceId: string, q: string, cursor: string | null): string {
+  const params = new URLSearchParams({ q, archived: "only" });
+  if (cursor !== null) params.set("cursor", cursor);
+  return `/api/w/${encodeURIComponent(workspaceId)}/search?${params.toString()}`;
+}
+
+type Page = { kind: "ok"; issues: ServerIssue[]; next: string | null } | { kind: "refused"; message: string };
+
+async function search(workspaceId: string, userId: string, q: string, cursor: string | null, signal: AbortSignal): Promise<Page> {
+  const res = await fetch(archivedSearchUrl(workspaceId, q, cursor), {
     signal,
     headers: { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION), [EXPECTED_USER_HEADER]: userId },
   });
   const body = (await res.json().catch(() => null)) as { issues?: ServerIssue[]; nextCursor?: string | null; error?: unknown } | null;
-  if (res.ok && body?.issues !== undefined) return { kind: "ok", issues: body.issues, more: body.nextCursor != null };
+  if (res.ok && body?.issues !== undefined) return { kind: "ok", issues: body.issues, next: body.nextCursor ?? null };
   const error = body?.error;
   if (typeof error === "object" && error !== null && typeof (error as { message?: unknown }).message === "string") {
     return { kind: "refused", message: (error as { message: string }).message };
@@ -55,44 +69,66 @@ async function search(workspaceId: string, userId: string, q: string, signal: Ab
 export const ArchivedResults = observer(function ArchivedResults({
   query,
   scope,
-  shownIds,
+  liveIds,
 }: {
   query: string;
-  scope: { project: string } | { assignee: "me" } | null;
-  /** The issues the list already shows (live ones): left out here. */
-  shownIds: readonly IssueView[];
+  scope: ArchivedScope;
+  /** The issues the list already shows (an archived project's own page lists its issues): not repeated here. */
+  liveIds: ReadonlySet<string>;
 }) {
-  const { workspace, user, store } = useWorkspace();
+  const { workspace, user } = useWorkspace();
   const q = serverQuery(query, scope);
   const [answer, setAnswer] = useState<Answer>({ kind: "idle" });
+  /** The current query's fetches (a new query aborts them). */
+  const abort = useRef(new AbortController());
   useEffect(() => {
     if (q === null) {
       setAnswer({ kind: "idle" });
       return;
     }
-    const abort = new AbortController();
+    const controller = new AbortController();
+    abort.current = controller;
     setAnswer({ kind: "loading" });
     const timer = setTimeout(() => {
-      search(workspace.id, user.id, q, abort.signal).then(setAnswer, () => {
-        if (!abort.signal.aborted) setAnswer({ kind: "refused", message: UNREACHABLE });
-      });
+      search(workspace.id, user.id, q, null, controller.signal).then(
+        (page) => setAnswer(page.kind === "ok" ? { ...page, loadingMore: false } : page),
+        () => {
+          if (!controller.signal.aborted) setAnswer({ kind: "refused", message: UNREACHABLE });
+        },
+      );
     }, DEBOUNCE_MS);
     return () => {
       clearTimeout(timer);
-      abort.abort();
+      controller.abort();
     };
   }, [q, workspace.id, user.id]);
 
-  const shown = new Set(shownIds.map((i) => i.id));
-  const archived =
-    answer.kind === "ok"
-      ? answer.issues.filter((i) => !shown.has(i.id) && (i.archivedAt !== null || store.projects.get(i.projectId)?.archivedAt != null))
-      : [];
+  const more = () => {
+    if (answer.kind !== "ok" || answer.next === null || q === null) return;
+    const controller = abort.current;
+    setAnswer({ ...answer, loadingMore: true });
+    search(workspace.id, user.id, q, answer.next, controller.signal).then(
+      (page) =>
+        setAnswer((prev) =>
+          prev.kind !== "ok" ? prev : page.kind === "ok" ? { kind: "ok", issues: [...prev.issues, ...page.issues], next: page.next, loadingMore: false } : page,
+        ),
+      () => {
+        if (!controller.signal.aborted) setAnswer({ kind: "refused", message: UNREACHABLE });
+      },
+    );
+  };
+
+  const archived = answer.kind === "ok" ? answer.issues.filter((i) => !liveIds.has(i.id)) : [];
   return (
     <section aria-label="Archived matches" className="flex max-h-56 shrink-0 flex-col border-t bg-sheet">
       <h2 className="caps flex h-group shrink-0 items-center gap-2 bg-group px-4">
         Archived
-        {answer.kind === "ok" && <span className="text-xs font-bold tracking-normal text-ink tabular-nums">{archived.length}{answer.more ? "+" : ""}</span>}
+        {answer.kind === "ok" && (
+          <span className="text-xs font-bold tracking-normal text-ink tabular-nums">
+            {archived.length}
+            {answer.next !== null ? "+" : ""}
+          </span>
+        )}
       </h2>
       <div className="min-h-0 overflow-y-auto">
         {q === null ? (
@@ -102,7 +138,7 @@ export const ArchivedResults = observer(function ArchivedResults({
             {answer.message}
           </p>
         ) : answer.kind === "ok" ? (
-          archived.length === 0 ? (
+          archived.length === 0 && answer.next === null ? (
             <p className="px-4 py-2 text-sm text-ink-2">No archived issues match.</p>
           ) : (
             <ul>
@@ -118,6 +154,13 @@ export const ArchivedResults = observer(function ArchivedResults({
                   </IssueLink>
                 </li>
               ))}
+              {answer.next !== null && (
+                <li className="px-4 py-1.5">
+                  <Button variant="ghost" size="sm" disabled={answer.loadingMore} onClick={more}>
+                    {answer.loadingMore ? "Loading more…" : "Show more"}
+                  </Button>
+                </li>
+              )}
             </ul>
           )
         ) : (

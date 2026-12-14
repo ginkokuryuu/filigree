@@ -7,6 +7,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { can } from "@filigree/domain";
 import type { SavedSearch } from "@filigree/domain";
+import type { Op } from "@filigree/sync";
 import {
   Bookmark,
   Check,
@@ -42,6 +43,9 @@ import { projectSwatch } from "@/lib/legend";
 import { displayName, me } from "@/lib/session";
 import { signOut, useWorkspace } from "@/lib/workspace-runtime";
 import { cn, initialOf } from "@/lib/utils";
+import { UNDO_MS } from "@/lib/undo";
+import { uuidv7 } from "@/sync/sync-client";
+import { toast } from "sonner";
 import { useProjectDialog } from "./project-dialog";
 import { SyncStatus } from "./sync-status";
 
@@ -62,22 +66,42 @@ export function savedViews(searches: Iterable<SavedSearch>, userId: string): Sav
 }
 
 /**
- * One view: a link to All issues with its query, as saved. A shared view carries the people mark; the user's own
- * views have a menu (share or make private, delete), shown on hover and focus.
+ * Deletes the user's own view, with Undo (layout §6's toast): sent at once, and Undo saves it again under a new id
+ * (a delete is hard, fix round 1 M7).
+ */
+function deleteOwnView(client: { mutate(ops: Op[]): unknown }, view: SavedSearch): void {
+  client.mutate([{ kind: "savedSearch.delete", savedSearchId: view.id }]);
+  toast(`Deleted the view ${view.name}`, {
+    duration: UNDO_MS,
+    action: {
+      label: "Undo",
+      onClick: () => void client.mutate([{ kind: "savedSearch.create", savedSearchId: uuidv7(), name: view.name, query: view.query, shared: view.shared }]),
+    },
+  });
+}
+
+/**
+ * One view: a link to All issues with its query, as saved. A shared view carries the people mark (named "Shared"
+ * to assistive tech). The user's own views have a menu (share or make private, delete with Undo); an owner or admin
+ * also gets one on another member's shared view (make private, delete: M2, so a removed member's views can go).
  */
 const ViewRow = observer(function ViewRow({
   view,
   own,
+  manages,
   rowClass,
   onNavigate,
 }: {
   view: SavedSearch;
   own: boolean;
+  /** The user is an owner or admin. */
+  manages: boolean;
   rowClass: string;
   onNavigate?: (() => void) | undefined;
 }) {
   const { workspace, client, store } = useWorkspace();
   const owner = own ? null : store.members.get(view.ownerId)?.name;
+  const menu = own || (manages && view.shared);
   return (
     <div className="group/view relative flex items-center">
       <Link
@@ -85,15 +109,16 @@ const ViewRow = observer(function ViewRow({
         params={{ slug: workspace.slug }}
         search={view.query === "" ? {} : { q: view.query }}
         activeOptions={{ exact: true, includeSearch: true }}
-        className={cn(rowClass, own && "pr-8")}
+        className={cn(rowClass, menu && "pr-8")}
         activeProps={{ className: ACTIVE, "aria-current": "page" }}
         title={owner == null ? view.query : `${view.query} (shared by ${owner})`}
         onClick={onNavigate}
       >
-        {view.shared ? <Users aria-label="Shared" className="size-4 shrink-0 text-ink-2" /> : <Bookmark aria-hidden className="size-4 shrink-0 text-ink-2" />}
+        {view.shared ? <Users aria-hidden className="size-4 shrink-0 text-ink-2" /> : <Bookmark aria-hidden className="size-4 shrink-0 text-ink-2" />}
         <span className="min-w-0 truncate">{view.name}</span>
+        {view.shared && <span className="sr-only">, shared</span>}
       </Link>
-      {own && (
+      {menu && (
         <DropdownMenu>
           <DropdownMenuTrigger
             aria-label={`${view.name}: view options`}
@@ -102,11 +127,15 @@ const ViewRow = observer(function ViewRow({
             <Ellipsis aria-hidden className="size-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-56">
-            <DropdownMenuItem onSelect={() => client.mutate([{ kind: "savedSearch.update", savedSearchId: view.id, patch: { shared: !view.shared } }])}>
-              <Users aria-hidden />
-              {view.shared ? "Make private" : "Share with the workspace"}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => client.mutate([{ kind: "savedSearch.delete", savedSearchId: view.id }])}>
+            {(own || view.shared) && (
+              <DropdownMenuItem onSelect={() => client.mutate([{ kind: "savedSearch.update", savedSearchId: view.id, patch: { shared: own ? !view.shared : false } }])}>
+                <Users aria-hidden />
+                {view.shared ? "Make private" : "Share with the workspace"}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              onSelect={() => (own ? deleteOwnView(client, view) : client.mutate([{ kind: "savedSearch.delete", savedSearchId: view.id }]))}
+            >
               <Trash2 aria-hidden />
               Delete view
             </DropdownMenuItem>
@@ -311,7 +340,7 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
               </h2>
             </div>
             {views.map((v) => (
-              <ViewRow key={v.id} view={v} own={v.ownerId === user.id} rowClass={row} onNavigate={onNavigate} />
+              <ViewRow key={v.id} view={v} own={v.ownerId === user.id} manages={role === "owner" || role === "admin"} rowClass={row} onNavigate={onNavigate} />
             ))}
           </section>
         )}

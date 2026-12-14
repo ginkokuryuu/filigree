@@ -17,6 +17,7 @@ import {
   type IssuePredicate,
   type QueryNode,
   type ResolveContext,
+  type ResolvedQuery,
 } from "@filigree/query";
 import { observable, observe, reaction, runInAction, untracked, type IObservableValue, type ObservableMap } from "mobx";
 import {
@@ -31,6 +32,7 @@ import {
 } from "@/lib/display";
 import { byOrder, legendOf, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
 import type { IssueView, WorkspaceStore } from "@/store/workspace-store";
+import { narrows } from "./query-narrowing";
 
 export interface ListInputs {
   /** My issues: the user's own; otherwise one project's (`projectId`) or every visible one's. */
@@ -67,6 +69,11 @@ interface Cache {
   bases: Map<string, { version: number; base: IssueView[] }>;
   /** Each issue's label ids as a plain map, per store version: the predicate reads it per issue, and a MobX map's `get` costs several times a plain one's over 10,000 issues. */
   labelIds: { version: number; map: ReadonlyMap<string, ReadonlySet<string>> } | null;
+  /**
+   * Per page and order, the last query's legend set (`counted`) and its resolved query: a query that narrows it
+   * (typing on the word being typed, another term) filters this set instead of the page's every issue.
+   */
+  lastCounted: Map<string, { version: number; restQuery: ResolvedQuery; counted: IssueView[] }>;
   /** What names resolve against (members, states, labels, project keys), per store version. */
   resolveContext: { version: number; ctx: Omit<ResolveContext, "now" | "me"> } | null;
   /** Issue id by key, kept in step with the issues map change by change (the issue page's lookup). */
@@ -95,7 +102,7 @@ function cacheOf(store: WorkspaceStore): Cache {
       if (before?.key != null && byKey.get(before.key) === before.id) byKey.delete(before.key);
       if (after?.key != null) byKey.set(after.key, after.id);
     });
-    cache = { version, views: new Map(), bases: new Map(), labelIds: null, resolveContext: null, byKey, prepared: 0 };
+    cache = { version, views: new Map(), bases: new Map(), labelIds: null, lastCounted: new Map(), resolveContext: null, byKey, prepared: 0 };
     caches.set(store, cache);
   }
   return cache;
@@ -129,7 +136,12 @@ const MATCH_ALL: QueryNode = { kind: "and", children: [] };
  * and `states` (those clauses), null when there are none. `rest && states` is the whole query, since both are
  * parts of its top-level AND.
  */
-function predicatesOf(store: WorkspaceStore, userId: string, query: string, version: number): { rest: IssuePredicate | null; states: IssuePredicate | null; ast: QueryNode } {
+function predicatesOf(
+  store: WorkspaceStore,
+  userId: string,
+  query: string,
+  version: number,
+): { rest: IssuePredicate | null; restQuery: ResolvedQuery; states: IssuePredicate | null; ast: QueryNode } {
   const parsed = parseQuery(query);
   const ast = parsed.ok ? parsed.ast : MATCH_ALL;
   const stateClauses = (ast.kind === "and" ? ast.children : [ast]).filter((n) => n.kind === "field" && n.field === "state" && n.op === ":");
@@ -138,9 +150,15 @@ function predicatesOf(store: WorkspaceStore, userId: string, query: string, vers
     stateClauses.length === 0 ? null : stateClauses.length === 1 ? stateClauses[0]! : { kind: "and", children: stateClauses };
   const ctx: ResolveContext = { ...resolveContextOf(store, cacheOf(store), version), me: userId, now: Date.now() };
   // Archived and deleted issues never reach here (the base leaves them out), so the predicate's own checks pass.
-  const compile = (node: QueryNode) => compileToPredicate(resolveQuery(node, ctx), { tokensOf: store.tokens.tokensOf });
+  const compile = (q: ResolvedQuery) => compileToPredicate(q, { tokensOf: store.tokens.tokensOf });
   const empty = (node: QueryNode) => node.kind === "and" && node.children.length === 0;
-  return { rest: empty(rest) ? null : compile(rest), states: stateOnly === null || empty(stateOnly) ? null : compile(stateOnly), ast };
+  const restQuery = resolveQuery(rest, ctx);
+  return {
+    rest: empty(rest) ? null : compile(restQuery),
+    restQuery,
+    states: stateOnly === null || empty(stateOnly) ? null : compile(resolveQuery(stateOnly, ctx)),
+    ast,
+  };
 }
 
 /** The page's issues before the query: one project's, every visible one's, or the user's own. Kept per store version. */
@@ -186,13 +204,22 @@ function sortedBase(base: readonly IssueView[], order: IssueDisplay["orderBy"]):
 function* deriveSteps(store: WorkspaceStore, { mine, userId, projectId, display, query }: ListInputs): Generator<void, ListView> {
   const cache = cacheOf(store);
   const version = untracked(() => cache.version.get());
-  const base = sortedBase(yield* baseSteps(store, cache, version, mine, userId, projectId), effectiveOrder(display));
+  const unsorted = yield* baseSteps(store, cache, version, mine, userId, projectId);
+  const base = sortedBase(unsorted, effectiveOrder(display));
+  // The sort of up to 10,000 issues is a step of its own (M3: one idle step stays short on a phone).
+  yield;
   const states = [...store.workflowStates.values()].filter((s) => projectId === undefined || s.projectId === projectId);
-  const { rest, states: stateTest, ast } = predicatesOf(store, userId, query, version);
+  const { rest, restQuery, states: stateTest, ast } = predicatesOf(store, userId, query, version);
   if (cache.labelIds?.version !== version) cache.labelIds = { version, map: new Map(store.labelIds) };
   const labelIds = cache.labelIds.map;
-  // The legend counts every state under the rest of the query, so a state filtered out still shows its count.
-  const counted = rest === null ? base : base.filter((issue) => rest(issue, labelIds.get(issue.id)));
+  // The legend counts every state under the rest of the query, so a state filtered out still shows its count. A
+  // query that narrows the page's previous one filters that one's set (same order, a subset of the page's issues).
+  const pageKey = JSON.stringify([mine ? userId : null, projectId ?? null, effectiveOrder(display)]);
+  const last = cache.lastCounted.get(pageKey);
+  const from = last !== undefined && last.version === version && narrows(last.restQuery, restQuery) ? last.counted : base;
+  const counted = rest === null ? base : from.filter((issue) => rest(issue, labelIds.get(issue.id)));
+  if (cache.lastCounted.size > 16) cache.lastCounted.clear();
+  cache.lastCounted.set(pageKey, { version, restQuery, counted });
   const entries = legendOf(states, counted).sort(byOrder(WORKFLOW));
   const shown = stateTest === null ? counted : counted.filter((issue) => stateTest(issue, labelIds.get(issue.id)));
   yield;
@@ -363,6 +390,8 @@ export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[
 
 /** Issues tokenized between two deadline checks: about 2 ms on a desktop (70 µs an issue on the perf seed). */
 const TOKEN_CHUNK = 25;
+/** Titles tokenized between two deadline checks (a title is a few words). */
+const TITLE_CHUNK = 250;
 
 /**
  * Keeps the search tokens of every issue ready (Task 3.7), so typing in the query bar never tokenizes 10,000 issues
@@ -376,29 +405,48 @@ export function prewarmTokens(store: WorkspaceStore, busy: () => boolean = () =>
   const cache = cacheOf(store);
   let settle: ReturnType<typeof setTimeout> | undefined;
   let cancelIdle: (() => void) | null = null;
+  /** The due issues whose titles come first (fix round 1, M4): titles are short, so every title is ready soon. */
+  let titles: string[] = [];
   const work = (deadline: { timeRemaining(): number }) => {
     cancelIdle = null;
     const due = store.tokensDue;
-    while (due.size > 0 && !busy() && deadline.timeRemaining() > IDLE_MARGIN_MS) {
+    while ((titles.length > 0 || due.size > 0) && !busy() && deadline.timeRemaining() > IDLE_MARGIN_MS) {
       const t0 = performance.now();
-      let n = 0;
-      for (const id of due) {
-        due.delete(id);
-        const issue = untracked(() => store.issues.get(id));
-        if (issue !== undefined) store.tokens.tokensOf(issue);
-        if (++n === TOKEN_CHUNK) break;
+      if (titles.length > 0) {
+        for (const id of titles.splice(0, TITLE_CHUNK)) {
+          const issue = untracked(() => store.issues.get(id));
+          if (issue !== undefined) store.tokens.warmTitle(issue);
+        }
+      } else {
+        let n = 0;
+        for (const id of due) {
+          due.delete(id);
+          const issue = untracked(() => store.issues.get(id));
+          if (issue !== undefined) store.tokens.tokensOf(issue);
+          if (++n === TOKEN_CHUNK) break;
+        }
       }
       measureIdleStep("token-chunk", t0);
     }
-    if (due.size > 0) cancelIdle = whenIdle(work);
+    if (titles.length > 0 || due.size > 0) cancelIdle = whenIdle(work);
   };
+  const start = () => {
+    titles = [...store.tokensDue];
+    if (cancelIdle === null && titles.length > 0) cancelIdle = whenIdle(work);
+  };
+  // The first fill starts at once (M4: a keystroke right after load should find titles ready); later ones once the
+  // store has been quiet for `SETTLE_MS`, as `prepareListViews` does.
+  let first = true;
   const stop = reaction(
     () => cache.version.get(),
     () => {
       clearTimeout(settle);
-      settle = setTimeout(() => {
-        if (cancelIdle === null && store.tokensDue.size > 0) cancelIdle = whenIdle(work);
-      }, SETTLE_MS);
+      if (first && store.tokensDue.size > 0) {
+        first = false;
+        start();
+        return;
+      }
+      settle = setTimeout(start, SETTLE_MS);
     },
     { fireImmediately: true },
   );

@@ -51,6 +51,8 @@ export function SaveViewButton({ query }: { query: string }) {
           <p className="truncate text-xs text-ink-2" title={query}>
             {query}
           </p>
+          {/* A view keeps the query only, not the page it was saved on (M1). */}
+          <p className="text-xs text-ink-2">Opens in All issues.</p>
           <Button type="submit" size="sm" variant="outline" disabled={!valid} className="self-end">
             Save view
           </Button>

@@ -1288,6 +1288,15 @@ describe("saved searches (Task 3.7)", () => {
     store.rollback("tx-x");
     store.applyChanges(W, [ssChange({ syncId: 12, action: "delete", data: {} })]);
     expect(store.savedSearches.has("ss1")).toBe(false);
+    // An owner or admin may unshare or delete someone else's shared view (M2): optimistically too.
+    store.applyChanges(W, [ssChange({ syncId: 20, action: "insert", data: theirs }), change({ syncId: 21, entity: "member", entityId: ME, projectId: null, action: "update", data: { role: "admin" } })]);
+    store.applyLocal({ id: "tx-u2", projectId: null, ops: [{ kind: "savedSearch.update", savedSearchId: "ss1", patch: { shared: false } }] });
+    expect(store.savedSearches.get("ss1")?.shared).toBe(false);
+    store.rollback("tx-u2");
+    store.applyLocal({ id: "tx-d2", projectId: null, ops: [{ kind: "savedSearch.delete", savedSearchId: "ss1" }] });
+    expect(store.savedSearches.has("ss1")).toBe(false);
+    store.rollback("tx-d2");
+    store.applyChanges(W, [ssChange({ syncId: 22, action: "delete", data: {} })]);
     // An update for a row this store does not hold is not applied (a client applies an update only to a row it holds).
     store.applyChanges(W, [ssChange({ syncId: 13, action: "update", data: { name: "Ghost" } })]);
     expect(store.savedSearches.has("ss1")).toBe(false);

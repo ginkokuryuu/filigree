@@ -232,6 +232,22 @@ describe("createTokenCache", () => {
     c.forget("t");
     expect(c.tokensOf({ ...one, title: "Alpha epsilon", description: "Zeta" })).not.toBe(third);
   });
+
+  it("warmTitle tokenizes the title alone; tokensOf then adds the description and keeps the title's tokens", () => {
+    const c = createTokenCache();
+    const one = issue({ id: "w", title: "Cache headers", description: "Missing on login" });
+    c.warmTitle(one);
+    c.warmTitle(one); // the same title again: nothing to do
+    const full = c.tokensOf(one);
+    expect(full.title).toEqual(["cache", "headers"]);
+    expect(full.description).toEqual(["missing", "on", "login"]);
+    expect(c.tokensOf(one)).toBe(full);
+    // A warmed title over a full entry keeps the description's tokens.
+    c.warmTitle({ id: "w", title: "Cache footers" });
+    const next = c.tokensOf({ ...one, title: "Cache footers" });
+    expect(next.description).toBe(full.description);
+    expect(next.title).toEqual(["cache", "footers"]);
+  });
 });
 
 describe("perf: 10,000 issues", () => {

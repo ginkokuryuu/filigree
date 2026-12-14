@@ -1,9 +1,11 @@
 import { CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import type { Label, Member, Project, WorkflowState } from "@filigree/domain";
+import { act, StrictMode, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceStore } from "@/store/workspace-store";
-import { completions, queryLanguage } from "./search-bar";
+import { completions, QueryBar, QueryBarProvider, queryLanguage, useQueryBar } from "./search-bar";
 
 const member = (userId: string, name: string): Member => ({ userId, name, role: "member", image: null, joinedAt: 0 });
 const state = (id: string, name: string, position: number): WorkflowState => ({ id, projectId: "p1", name, category: "unstarted", position });
@@ -71,5 +73,49 @@ describe("query bar suggestions", () => {
     // `state: Todo bu`: bu is a new term, not a value.
     expect(labels(suggest("state: Todo bu"))).toContain("assignee:");
     expect(labels(suggest("state: Todo bu"))).not.toContain("Todo");
+  });
+});
+
+describe("the shared editor", () => {
+  it("survives StrictMode's extra cleanup and setup on mount: typing still reaches the page (fix round 1, I3)", () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const seen: string[] = [];
+    let controller: ReturnType<typeof useQueryBar> | null = null;
+    function Page() {
+      const [value, setValue] = useState("state: Todo");
+      controller = useQueryBar();
+      return (
+        <QueryBar
+          value={value}
+          onChange={(q) => {
+            seen.push(q);
+            setValue(q);
+          }}
+          invalid={false}
+        />
+      );
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    act(() =>
+      root.render(
+        <StrictMode>
+          <QueryBarProvider store={store}>
+            <Page />
+          </QueryBarProvider>
+        </StrictMode>,
+      ),
+    );
+    const view = controller!.view;
+    // One editor in the page, live, holding the page's text.
+    expect(host.querySelectorAll(".cm-editor")).toHaveLength(1);
+    expect(host.contains(view.dom)).toBe(true);
+    expect(view.state.doc.toString()).toBe("state: Todo");
+    act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: " bug" } }));
+    expect(seen).toEqual(["state: Todo bug"]);
+    expect(host.querySelector(".cm-content")?.textContent).toBe("state: Todo bug");
+    act(() => root.unmount());
+    host.remove();
   });
 });

@@ -132,9 +132,19 @@ each rule below says what both do.
   a single word over 32 KB can match differently on the server and the client. Task 3.5 leaves it out of the parity
   test (`apps/worker/test/query-parity.test.ts`), which checks every other rule here on both compilers.
 
+### The search bar's live list
+
+While the user types in the web app's query bar, the list treats the free-text word that ends at the caret as a
+prefix term (`cach` lists what `cach*` would), so a word finds its issues before it is complete (user ruling
+2026-12-15). This is the web client's own transform before it compiles the query (`liveQuery`,
+`apps/web/src/lib/display.ts`); the language does not change. The bar, the URL, a saved search, server search
+(`archived=only` for "Include archived") and agents always use the query exactly as typed.
+
 ### Server search
 
 The search API (Task 3.6) adds two CPU guards of its own, below the parser's caps. The client compiler has neither.
+`archived=only` (Task 3.7) limits a search to archived issues and archived projects' issues (`i.archived_at IS NOT
+NULL` or the project archived), paged as any search.
 
 - `SERVER_SEARCH_MAX_TERMS` (12): terms counted as the parser counts them (`queryTerms`). More is a 400
   `{ error: { message: "Server search allows at most 12 terms", offset: 0 } }`.
