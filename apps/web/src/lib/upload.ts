@@ -59,11 +59,24 @@ function messageFor(status: number, body: { error?: unknown; limit?: unknown; ma
     case 409:
       return "Your previous picture is still uploading. Try again in a moment.";
     default:
-      return "The upload failed. Try again in a moment.";
+      return FAILED;
   }
 }
 
-async function send<T>(url: string, method: "POST" | "PUT", file: File, kind: Kind, signal: AbortSignal, name: boolean): Promise<UploadResult<T>> {
+/** What a 2xx answer must hold to count as stored (a proxy or captive portal can answer 200 with a page). */
+type Valid<T> = (body: Record<string, unknown>) => body is Record<string, unknown> & T;
+
+const FAILED = "The upload failed. Try again in a moment.";
+
+async function send<T>(
+  url: string,
+  method: "POST" | "PUT",
+  file: File,
+  kind: Kind,
+  signal: AbortSignal,
+  name: boolean,
+  valid: Valid<T>,
+): Promise<UploadResult<T>> {
   const refused = refusal(file, kind);
   if (refused !== null) return { ok: false, message: refused };
   const headers: Record<string, string> = { "content-type": file.type };
@@ -75,18 +88,21 @@ async function send<T>(url: string, method: "POST" | "PUT", file: File, kind: Ki
     if (signal.aborted) return { ok: false, message: null };
     return { ok: false, message: "Filigree can't reach the server. Check your connection and try again." };
   }
-  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const parsed: unknown = await res.json().catch(() => null);
+  const body = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
   if (!res.ok) return { ok: false, message: capitalised(messageFor(res.status, body, kind)) };
-  return { ok: true, value: body as T };
+  // A success whose body is not ours (not JSON, or not the stored row) is a failure: nothing to show for it.
+  if (!valid(body)) return { ok: false, message: FAILED };
+  return { ok: true, value: body };
 }
 
 /** Attaches `file` to the issue. The row also reaches every client by fan-out. */
 export function uploadAttachment(workspaceId: string, issueId: string, file: File, signal: AbortSignal): Promise<UploadResult<Attachment>> {
   const url = `/api/w/${encodeURIComponent(workspaceId)}/issues/${encodeURIComponent(issueId)}/attachments`;
-  return send<Attachment>(url, "POST", file, ATTACHMENT, signal, true);
+  return send<Attachment>(url, "POST", file, ATTACHMENT, signal, true, (b): b is Record<string, unknown> & Attachment => typeof b.id === "string" && b.id !== "");
 }
 
 /** Makes `file` the signed-in user's picture. `image` is its new URL. */
 export function uploadAvatar(file: File, signal: AbortSignal): Promise<UploadResult<{ image: string }>> {
-  return send<{ image: string }>("/api/me/avatar", "PUT", file, AVATAR, signal, false);
+  return send<{ image: string }>("/api/me/avatar", "PUT", file, AVATAR, signal, false, (b): b is Record<string, unknown> & { image: string } => typeof b.image === "string" && b.image !== "");
 }

@@ -59,6 +59,22 @@ describe("upload", () => {
     expect(await uploadAvatar(png(), new AbortController().signal)).toEqual({ ok: false, message });
   });
 
+  it("a 2xx whose body is not the stored row (a proxy's or captive portal's page) is a failure", async () => {
+    const failed = { ok: false, message: "The upload failed. Try again in a moment." };
+    const page = vi.fn(async () => new Response("<html>Sign in to the Wi-Fi</html>", { status: 200, headers: { "content-type": "text/html" } }));
+    vi.stubGlobal("fetch", page);
+    expect(await uploadAvatar(png(), new AbortController().signal)).toEqual(failed);
+    expect(await uploadAttachment("w1", "i1", png(), new AbortController().signal)).toEqual(failed);
+    // JSON, but not ours.
+    vi.stubGlobal("fetch", answer(200, { ok: true }));
+    expect(await uploadAvatar(png(), new AbortController().signal)).toEqual(failed);
+    vi.stubGlobal("fetch", answer(201, ["a1"]));
+    expect(await uploadAttachment("w1", "i1", png(), new AbortController().signal)).toEqual(failed);
+    // The real answers pass.
+    vi.stubGlobal("fetch", answer(200, { image: "/api/avatars/u1?v=2" }));
+    expect(await uploadAvatar(png(), new AbortController().signal)).toEqual({ ok: true, value: { image: "/api/avatars/u1?v=2" } });
+  });
+
   it("says so when the server can't be reached, and stays quiet when cancelled", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     expect(await uploadAvatar(png(), new AbortController().signal)).toEqual({
