@@ -197,6 +197,7 @@ function track(inner: Persistence): Tracked {
     loadDisplays: () => inner.loadDisplays(),
     saveDisplay: (page, value) => inner.saveDisplay(page, value),
     close: () => inner.close(),
+    unsaved: inner.unsaved,
   };
 }
 

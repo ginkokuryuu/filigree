@@ -6,7 +6,7 @@ import type { Env } from "../env";
 import { IsolateStart, markRoute } from "../tail/trace";
 import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
-import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
+import { ACTOR_HEADER, Hub, parseActorHeader, txLog } from "./hub";
 import { migrate } from "./migrate";
 import { listNotifications } from "./notify";
 import { WORKSPACE_MIGRATIONS } from "./schema";
@@ -50,7 +50,7 @@ export class WorkspaceObject extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage, WORKSPACE_MIGRATIONS);
     });
-    this.hub = new Hub(ctx, env, (userIds) => this.revokeInvitesOf(userIds));
+    this.hub = new Hub(ctx, env, (userIds, txId) => this.revokeInvitesOf(userIds, txId));
   }
 
   /**
@@ -186,6 +186,7 @@ export class WorkspaceObject extends DurableObject<Env> {
     this.requireInitialized();
     const storage = this.ctx.storage;
     const now = Date.now();
+    const txId = `invite:${crypto.randomUUID()}`;
     const change = storage.transactionSync(() => {
       const db = new CountingSql(storage.sql);
       if (db.first("SELECT 1 AS x FROM members WHERE user_id = ?", m.userId)) return null;
@@ -193,11 +194,11 @@ export class WorkspaceObject extends DurableObject<Env> {
       if (!creatorStillInvites(creator?.role ?? null, m.role)) return "refused" as const;
       const member: Member = { userId: m.userId, role: m.role, name: m.name, image: m.image, joinedAt: now };
       upsertMember(storage.sql, member);
-      return logInsert(db, `invite:${crypto.randomUUID()}`, { userId: m.userId, via: null }, "member", member, now);
+      return logInsert(db, txId, { userId: m.userId, via: null }, "member", member, now);
     });
     if (change === null) return { added: false, refused: false };
     if (change === "refused") return { added: false, refused: true };
-    this.hub.publish([change], [{ table: "members", userId: m.userId }]);
+    this.hub.publish(txId, [change], [{ table: "members", userId: m.userId }]);
     return { added: true, refused: false };
   }
 
@@ -288,10 +289,10 @@ export class WorkspaceObject extends DurableObject<Env> {
 
   /**
    * Revokes the invite links of members who just lost the right to invite (a `member.setRole`
-   * demotion), in D1 after the commit. A failure is logged: accept still refuses such a link, because
-   * `addMember` checks its creator's current role.
+   * demotion, transaction `txId`), in D1 after the commit. A failure is logged: accept still refuses such
+   * a link, because `addMember` checks its creator's current role.
    */
-  private revokeInvitesOf(userIds: string[]): void {
+  private revokeInvitesOf(userIds: string[], txId: string): void {
     const workspaceId = this.ctx.storage.sql
       .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'workspace_id'")
       .toArray()[0]?.value;
@@ -301,7 +302,7 @@ export class WorkspaceObject extends DurableObject<Env> {
     this.ctx.waitUntil(
       db.batch(userIds.map((userId) => revokeInvitesBy(db, workspaceId, userId, now))).then(
         () => undefined,
-        (e: unknown) => console.error("filigree: revoking a demoted member's invites failed", e),
+        (e: unknown) => console.error(txLog("revoking a demoted member's invites failed", txId), e),
       ),
     );
   }

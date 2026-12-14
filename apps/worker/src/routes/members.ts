@@ -8,6 +8,7 @@ import { requireSession, type SessionVariables } from "../auth/session";
 import { revokeInvitesBy } from "../db/invites";
 import type { Env } from "../env";
 import { workspaceStub } from "../workspace/cross-project";
+import { txLog } from "../workspace/hub";
 import { requireWorkspaceMembership } from "./sync";
 
 type MemberRoute = { Bindings: Env; Variables: SessionVariables };
@@ -59,13 +60,11 @@ memberRoutes.delete("/:workspaceId/members/:userId", requireSession, requireWork
   };
 
   let result: Awaited<ReturnType<typeof stub.submit>>;
+  const txId = crypto.randomUUID();
   try {
-    result = await stub.submit(
-      { userId: actor, via: null },
-      { id: crypto.randomUUID(), projectId: null, ops: [{ kind: "member.remove", userId: target }] },
-    );
+    result = await stub.submit({ userId: actor, via: null }, { id: txId, projectId: null, ops: [{ kind: "member.remove", userId: target }] });
   } catch (e) {
-    console.error("filigree: member removal failed", workspaceId, e);
+    console.error(txLog("member removal failed", txId), workspaceId, e);
     const stillMember = await stub.memberRole(target).then(
       (role) => role !== null,
       () => true, // unknown: keep the directory row, as before the removal

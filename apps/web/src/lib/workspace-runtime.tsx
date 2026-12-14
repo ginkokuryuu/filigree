@@ -13,7 +13,7 @@ import { reaction, when } from "mobx";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { DisplaySettings } from "./display";
-import { deleteLocalDatabases, openPersistence, type Persistence } from "@/store/persist";
+import { deleteLocalDatabases, openPersistence, type Persistence, type UnsavedWrites } from "@/store/persist";
 import { WorkspaceStore } from "@/store/workspace-store";
 import { SyncClient, type AccessCheck, type SyncClientOptions } from "@/sync/sync-client";
 import {
@@ -39,6 +39,8 @@ export interface WorkspaceRuntime {
   client: SyncClient;
   /** Each list or board page's display settings (Task 2.5), read when the workspace opened. */
   display: DisplaySettings;
+  /** Local writes that failed and are not made good yet (Task 2.9), for the sync status. Observable. */
+  unsaved: UnsavedWrites;
 }
 
 export interface RuntimeHandlers {
@@ -185,7 +187,7 @@ async function open(
     cancelStart();
     stopNotifications();
   };
-  return { runtime: { workspace, user, store, client, display }, persistence, cancelSync };
+  return { runtime: { workspace, user, store, client, display, unsaved: persistence.unsaved }, persistence, cancelSync };
 }
 
 /** The open runtime for this workspace and user, opening it (and closing any other) if needed. */

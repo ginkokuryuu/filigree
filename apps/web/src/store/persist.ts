@@ -4,8 +4,13 @@
 // every tab of it, so the outbox is written one transaction at a time and never cleared and rewritten.
 // Another user of the same browser never opens it, and sign-out deletes them all
 // (`deleteLocalDatabases`).
+//
+// A write that fails is tracked (`UnsavedWrites`, Task 2.9) until it is made good, and reported once
+// (`reportClientError`); the sync status says "Changes could not be saved on this device" meanwhile.
 import type { EntityName, ObjectName, SyncId, Transaction, TxId } from "@filigree/sync";
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { observable, runInAction, type ObservableSet } from "mobx";
+import { reportClientError } from "@/perf/report-errors";
 
 export const SAVE_DEBOUNCE_MS = 200;
 /** Retries of a failed debounced write: 250 ms, doubling to at most 10 s (the sync client's backoff). */
@@ -73,6 +78,41 @@ export interface Persistence {
   saveDisplay(page: string, value: unknown): Promise<void>;
   /** Writes any queued delta (and stops retrying), then closes the database. */
   close(): Promise<void>;
+  /** The writes that failed and are not made good yet. Observable. */
+  readonly unsaved: UnsavedWrites;
+}
+
+/** An error's name only (`QuotaExceededError`): its message may quote what was being written. */
+const errorName = (e: unknown): string => (e instanceof Error || e instanceof DOMException ? e.name : "UnknownError");
+
+/**
+ * Local writes that failed and have not been made good since (Task 2.9; carried from Tasks 1.10 and 1.11),
+ * by what they were writing: `rows` (the debounced entity rows and cursors, retried on a backoff until they
+ * are written), `outbox:<txId>` (one transaction, written again at the next `caught-up`; nothing is left to
+ * save once it leaves the outbox) and `display:<page>` (made good by that page's next write). A failed
+ * outbox delete is reported but not tracked: it loses no change (the next start resends the transaction,
+ * and the object answers a replay with its original ack).
+ *
+ * Each key is reported once per failure (`reportClientError`), with the error's name only: a write's rows,
+ * a display page (which holds the workspace's slug) and an exception's text stay on the device.
+ */
+export class UnsavedWrites {
+  private readonly keys: ObservableSet<string> = observable.set(undefined, { deep: false });
+
+  /** Observable: whether any write is unsaved. */
+  get any(): boolean {
+    return this.keys.size > 0;
+  }
+
+  failed(key: string, what: string, error: unknown): void {
+    if (this.keys.has(key)) return;
+    runInAction(() => this.keys.add(key));
+    reportClientError(`local store write failed (${what}): ${errorName(error)}`);
+  }
+
+  saved(key: string): void {
+    if (this.keys.has(key)) runInAction(() => this.keys.delete(key));
+  }
 }
 
 // Meta keys carry the object name after the first colon (object names may contain colons). Display
@@ -199,6 +239,7 @@ class IdbPersistence implements Persistence {
   /** Failed flushes in a row: the next retry's backoff. */
   private failures = 0;
   private closed = false;
+  readonly unsaved = new UnsavedWrites();
 
   constructor(private readonly db: IDBPDatabase<FiligreeDB>) {}
 
@@ -269,10 +310,13 @@ class IdbPersistence implements Persistence {
       }
       await Promise.all([...requests, tx.done]);
       this.failures = 0;
+      // Any batch that failed before was merged into this one: it is written now.
+      this.unsaved.saved("rows");
       for (const w of waiters) w.resolve();
     } catch (e) {
       // Keep the batch under anything queued since, so the retry (or the next save) writes it again.
       this.queued = mergeBatch(batch, this.queued ?? emptyBatch());
+      this.unsaved.failed("rows", "rows", e);
       for (const w of waiters) w.reject(e);
       this.schedule(Math.min(SAVE_RETRY_MAX_MS, SAVE_RETRY_MIN_MS * 2 ** this.failures++));
     }
@@ -283,18 +327,33 @@ class IdbPersistence implements Persistence {
   }
 
   async putOutbox(transaction: Transaction): Promise<void> {
-    const tx = this.db.transaction("outbox", "readwrite");
-    await Promise.all([tx.store.add(transaction), tx.done]);
+    const key = `outbox:${transaction.id}`;
+    try {
+      const tx = this.db.transaction("outbox", "readwrite");
+      await Promise.all([tx.store.add(transaction), tx.done]);
+    } catch (e) {
+      this.unsaved.failed(key, `outbox, tx ${transaction.id}`, e);
+      throw e;
+    }
+    this.unsaved.saved(key);
   }
 
   async deleteOutbox(txIds: TxId[]): Promise<void> {
-    const tx = this.db.transaction("outbox", "readwrite");
-    const byId = tx.store.index("id");
-    const deletes = txIds.map(async (id) => {
-      const key = await byId.getKey(id);
-      if (key !== undefined) await tx.store.delete(key);
-    });
-    await Promise.all([...deletes, tx.done]);
+    try {
+      const tx = this.db.transaction("outbox", "readwrite");
+      const byId = tx.store.index("id");
+      const deletes = txIds.map(async (id) => {
+        const key = await byId.getKey(id);
+        if (key !== undefined) await tx.store.delete(key);
+      });
+      await Promise.all([...deletes, tx.done]);
+    } catch (e) {
+      // Reported, not tracked: no change is lost (`UnsavedWrites`).
+      reportClientError(`local store write failed (outbox delete): ${errorName(e)}`);
+      throw e;
+    }
+    // Settled: whatever was not saved of them no longer needs saving.
+    for (const id of txIds) this.unsaved.saved(`outbox:${id}`);
   }
 
   async loadDisplay(page: string): Promise<unknown> {
@@ -310,7 +369,14 @@ class IdbPersistence implements Persistence {
   }
 
   async saveDisplay(page: string, value: unknown): Promise<void> {
-    await this.db.put("meta", value, `${DISPLAY_PREFIX}${page}`);
+    const key = `${DISPLAY_PREFIX}${page}`;
+    try {
+      await this.db.put("meta", value, key);
+    } catch (e) {
+      this.unsaved.failed(key, "display settings", e);
+      throw e;
+    }
+    this.unsaved.saved(key);
   }
 
   /**

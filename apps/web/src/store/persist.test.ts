@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import type { Transaction } from "@filigree/sync";
 import { openDB } from "idb";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { installErrorReporting, type ClientErrorReport } from "@/perf/report-errors";
 import { databaseName, deleteLocalDatabases, openPersistence, type Persistence } from "./persist";
 import { WorkspaceStore } from "./workspace-store";
 
@@ -171,5 +172,78 @@ describe("display settings and writes (Task 2.5)", () => {
     const state = await again.load();
     expect(state?.entities.map((e) => e.id)).toEqual(["p1"]);
     expect(state?.lastSyncIds).toEqual({ [WORKSPACE]: 5 });
+  });
+});
+
+describe("unsaved writes (Task 2.9)", () => {
+  /** Reports sent through an installed reporter, and its uninstall. */
+  function reports(): { sent: ClientErrorReport[]; stop: () => void } {
+    const sent: ClientErrorReport[] = [];
+    const stop = installErrorReporting({
+      target: new EventTarget(),
+      origin: "https://filigree.test",
+      route: () => "/w/$slug/issues",
+      release: "rel-1",
+      send: (body) => (sent.push(JSON.parse(body) as ClientErrorReport), Promise.resolve()),
+    });
+    return { sent, stop };
+  }
+
+  it("a failed row write is unsaved, reported once, until its retry writes it", async () => {
+    const { sent, stop } = reports();
+    try {
+      const p = await persistenceOf("x");
+      expect(p.unsaved.any).toBe(false);
+      // The write and its first retry fail; the second retry works.
+      const transaction = vi.spyOn(IDBDatabase.prototype, "transaction");
+      const full = () => {
+        throw new DOMException("The quota was exceeded", "QuotaExceededError");
+      };
+      transaction.mockImplementationOnce(full).mockImplementationOnce(full);
+      await expect(p.save({ put: [projectRow("p1")] })).rejects.toThrow(/quota/);
+      expect(p.unsaved.any).toBe(true);
+      await vi.waitFor(() => expect(p.unsaved.any).toBe(false), { timeout: 3000, interval: 20 });
+      expect(sent).toEqual([{ message: "local store write failed (rows): QuotaExceededError", route: "/w/$slug/issues", release: "rel-1" }]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("a failed display write is unsaved until that page's settings are written", async () => {
+    const { sent, stop } = reports();
+    try {
+      const p = await persistenceOf("x");
+      vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementationOnce(() => {
+        throw new DOMException("The quota was exceeded", "QuotaExceededError");
+      });
+      await expect(p.saveDisplay("/w/acme/issues", { layout: "board" })).rejects.toThrow(/quota/);
+      expect(p.unsaved.any).toBe(true);
+      // Another page's settings do not make it good; this page's do.
+      await p.saveDisplay("/w/acme/my-issues", { layout: "list" });
+      expect(p.unsaved.any).toBe(true);
+      await p.saveDisplay("/w/acme/issues", { layout: "board" });
+      expect(p.unsaved.any).toBe(false);
+      // The page (with the workspace's slug) is not in the report.
+      expect(sent).toEqual([expect.objectContaining({ message: "local store write failed (display settings): QuotaExceededError" })]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("an outbox write that failed is no longer unsaved once the transaction leaves the outbox", async () => {
+    const { stop } = reports();
+    try {
+      const p = await persistenceOf("x");
+      vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementationOnce(() => {
+        throw new DOMException("The quota was exceeded", "QuotaExceededError");
+      });
+      await expect(p.putOutbox(tx)).rejects.toThrow(/quota/);
+      expect(p.unsaved.any).toBe(true);
+      // Acknowledged (or rolled back) before any retry: nothing is left to save.
+      await p.deleteOutbox([tx.id]);
+      expect(p.unsaved.any).toBe(false);
+    } finally {
+      stop();
+    }
   });
 });

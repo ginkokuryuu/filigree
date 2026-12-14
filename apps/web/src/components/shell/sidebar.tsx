@@ -222,7 +222,7 @@ export const Sidebar = observer(function Sidebar({ onNavigate }: { onNavigate?: 
         </section>
       </nav>
 
-      <div className="flex h-[52px] shrink-0 items-center gap-2.5 border-t border-sidebar-border mx-2 px-1">
+      <div className="flex min-h-[52px] shrink-0 items-center gap-2.5 border-t border-sidebar-border mx-2 px-1 py-2">
         <MemberAvatar name={displayName(self)} image={self.image} fallbackImage={self.providerImage ?? null} />
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-sm leading-tight font-semibold">{displayName(self)}</span>

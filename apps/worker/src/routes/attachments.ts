@@ -24,6 +24,7 @@ import type { AvatarLock, QuotaVerdict } from "../quota/object";
 import { quotaStub } from "../quota/stub";
 import { downloadTarget, projectHostStub, uploadTarget } from "../workspace/cross-project";
 import type { ApplyResult } from "../workspace/apply";
+import { txLog } from "../workspace/hub";
 import { REJECT_STATUS } from "./members";
 import { requireWorkspaceMembership } from "./sync";
 
@@ -158,14 +159,14 @@ attachmentRoutes.post("/:workspaceId/issues/:issueId/attachments", requireFiles,
     ops: [{ kind: "attachment.add", attachmentId, issueId, name, contentType: file.contentType, size: file.length }],
   };
   const undo = async () => {
-    await c.env.FILES!.delete(key).catch((e: unknown) => console.error("filigree: deleting an unrecorded upload failed", key, e));
+    await c.env.FILES!.delete(key).catch((e: unknown) => console.error(txLog("deleting an unrecorded upload failed", tx.id), key, e));
     await release();
   };
   let result: ApplyResult;
   try {
     result = (await projectHostStub(c.env, workspaceId, target.projectId).submit({ userId, via: null }, tx)) as unknown as ApplyResult;
   } catch (e) {
-    console.error("filigree: recording an upload failed", workspaceId, e);
+    console.error(txLog("recording an upload failed", tx.id), workspaceId, e);
     const recorded = await downloadTarget(c.env, workspaceId, userId, attachmentId).then(
       (row) => row !== null,
       () => true, // unknown: keep the object, as the row may point at it

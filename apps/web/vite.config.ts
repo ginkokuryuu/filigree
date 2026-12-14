@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -6,8 +7,22 @@ import { defineConfig } from "vite";
 /** `node_modules` packages whose path matches one of these names. */
 const packages = (...names: string[]) => new RegExp(`[\\/]node_modules[\\/](${names.join("|")})[\\/]`);
 
+/**
+ * The build id sent with client error reports (src/perf/report-errors.ts): `FILIGREE_RELEASE` when set, else
+ * the commit being built, else "dev" (a build outside a git checkout).
+ */
+function release(): string {
+  if (process.env.FILIGREE_RELEASE) return process.env.FILIGREE_RELEASE;
+  try {
+    return execFileSync("git", ["rev-parse", "--short=12", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "dev";
+  }
+}
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  define: { __FILIGREE_RELEASE__: JSON.stringify(release()) },
   // `@/` is `src/` (the alias shadcn/ui's generated components import through).
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   build: {

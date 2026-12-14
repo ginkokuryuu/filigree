@@ -58,6 +58,13 @@ export type ActorHeader = { userId: string; sessionExpiresAt: number; sessionId?
 /** The socket tag of a session's sockets. */
 const sessionTag = (sessionId: string): string => `session:${sessionId}`;
 
+/**
+ * The first argument of every log line about sync transaction `txId` (Task 2.9): `filigree: <what> (tx <id>)`.
+ * The id is in the message text itself, so scripts/trace-tx.ts finds the line in Workers Logs by it, whatever
+ * the other arguments are. The Worker's routes that submit a transaction write their lines the same way.
+ */
+export const txLog = (what: string, txId: string): string => `filigree: ${what} (tx ${txId})`;
+
 /** The close codes (the full list is next to `CLOSE_UPDATE_REQUIRED`, 4426, in @filigree/sync's constants.ts). */
 export const CLOSE_INVALID_FRAME = 1007;
 export const CLOSE_SESSION_EXPIRED = 4401;
@@ -87,12 +94,12 @@ export class Hub {
   /**
    * `traceEnv`: the object's env, read for `TRACE_ROUTES` (tail/trace.ts), and for `FILES` and `QUOTA`
    * (attachments). `onInvitersDemoted`: called after a commit that took members' right to invite away
-   * (`ApplyResult.invitersDemoted`).
+   * (`ApplyResult.invitersDemoted`), with the transaction's id for its log lines.
    */
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly traceEnv: HubEnv,
-    private readonly onInvitersDemoted: (userIds: string[]) => void = () => {},
+    private readonly onInvitersDemoted: (userIds: string[], txId: string) => void = () => {},
   ) {
     // Keep-alives are answered without waking the object (1.11 sends them).
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE_PING, KEEPALIVE_PONG));
@@ -199,7 +206,8 @@ export class Hub {
   /**
    * The one write path, for socket `tx` frames and the `submit` RPC alike: apply, then (on ok)
    * refresh visibility for any mirrored rows written and broadcast the changes. No `await` between
-   * apply and broadcast, so a later transaction never broadcasts before an earlier one.
+   * apply and broadcast, so a later transaction never broadcasts before an earlier one. Every line it
+   * logs, then or after the commit, names the transaction (`txLog`).
    */
   commit(actor: Actor, tx: Transaction): ApplyResult {
     // Deferred to after the commit, so a rejected (rolled back) transaction never changes visibility.
@@ -213,14 +221,14 @@ export class Hub {
     } catch (e) {
       // Not a reject (a bug, a constraint failure): the transaction rolled back. Answer it anyway, as a
       // permanent reject, or the client would wait out its answer deadline and resend it forever.
-      console.error("filigree: applying a transaction failed", tx.id, e);
+      console.error(txLog("applying a transaction failed", tx.id), e);
       return { ok: false, code: "internal", message: "internal error" };
     }
     if (result.ok) {
-      this.publish(result.changes, mirrored);
-      if (result.invitersDemoted.length > 0) this.onInvitersDemoted(result.invitersDemoted);
-      this.notify(actor, result, now);
-      if (result.removedAttachments.length > 0) this.deleteRemovedFiles(result.removedAttachments);
+      this.publish(tx.id, result.changes, mirrored);
+      if (result.invitersDemoted.length > 0) this.onInvitersDemoted(result.invitersDemoted, tx.id);
+      this.notify(tx.id, actor, result, now);
+      if (result.removedAttachments.length > 0) this.deleteRemovedFiles(tx.id, result.removedAttachments);
     }
     return result;
   }
@@ -232,7 +240,7 @@ export class Hub {
    * the objects a failed delete leaves are Task 4.2's cleanup, and its daily reconcile corrects the bytes.
    * The transaction is committed whatever happens here: errors are logged, never thrown.
    */
-  private deleteRemovedFiles(removed: readonly RemovedAttachment[]): void {
+  private deleteRemovedFiles(txId: string, removed: readonly RemovedAttachment[]): void {
     const files = this.traceEnv.FILES;
     const quota = this.traceEnv.QUOTA;
     const workspaceId = this.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'workspace_id'").toArray()[0]?.value;
@@ -244,13 +252,13 @@ export class Hub {
         try {
           await files.delete(keys);
         } catch (e) {
-          console.error("filigree: deleting removed attachments failed", keys, e);
+          console.error(txLog("deleting removed attachments failed", txId), keys, e);
           return;
         }
         try {
           await quotaStub({ QUOTA: quota }).removed(bytes);
         } catch (e) {
-          console.error("filigree: subtracting removed attachments' bytes failed", bytes, e);
+          console.error(txLog("subtracting removed attachments' bytes failed", txId), bytes, e);
         }
       })(),
     );
@@ -263,7 +271,7 @@ export class Hub {
    * The transaction is committed whatever happens here: an error is logged, never thrown, so the
    * caller's `ack` still goes out. A replay has no events and writes nothing.
    */
-  private notify(actor: Actor, result: Extract<ApplyResult, { ok: true }>, now: number): void {
+  private notify(txId: string, actor: Actor, result: Extract<ApplyResult, { ok: true }>, now: number): void {
     // One read of `projects` for every recipient's count, and only if someone is online.
     let projects: ProjectVisibility[] | undefined;
     const projectsOnce = () => (projects ??= listProjects(this.sql));
@@ -272,14 +280,14 @@ export class Hub {
         const { byUser } = writeNotifications(this.ctx.storage, actor, result.notify, now);
         for (const [userId, items] of byUser) this.pushNotifications(userId, { items }, projectsOnce);
       } catch (e) {
-        console.error("filigree: writing notifications after a commit failed", e);
+        console.error(txLog("writing notifications after a commit failed", txId), e);
       }
     }
     if (result.read.length > 0) {
       try {
         this.pushNotifications(actor.userId, { read: result.read }, projectsOnce);
       } catch (e) {
-        console.error("filigree: pushing read notifications failed", e);
+        console.error(txLog("pushing read notifications failed", txId), e);
       }
     }
   }
@@ -307,22 +315,22 @@ export class Hub {
   }
 
   /**
-   * After a commit: refreshes visibility for the mirrored rows it wrote, then broadcasts its changes.
-   * The transaction is committed whatever happens here, so an error is logged, never thrown: the
-   * caller's `ack` and the broadcast still go out (final review A-M1).
+   * After the commit of transaction `txId`: refreshes visibility for the mirrored rows it wrote, then
+   * broadcasts its changes. The transaction is committed whatever happens here, so an error is logged,
+   * never thrown: the caller's `ack` and the broadcast still go out (final review A-M1).
    */
-  publish(changes: Change[], mirrored: MirrorRow[]): void {
+  publish(txId: string, changes: Change[], mirrored: MirrorRow[]): void {
     if (mirrored.length > 0) {
       try {
         this.onMirrorChanged(mirrored);
       } catch (e) {
-        console.error("filigree: refreshing visibility after a commit failed", e);
+        console.error(txLog("refreshing visibility after a commit failed", txId), e);
       }
     }
     try {
       this.broadcast(changes);
     } catch (e) {
-      console.error("filigree: broadcasting a commit failed", e);
+      console.error(txLog("broadcasting a commit failed", txId), e);
     }
   }
 

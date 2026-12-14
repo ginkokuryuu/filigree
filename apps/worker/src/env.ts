@@ -22,6 +22,7 @@ export interface Env {
   DEPLOYMENT_UPLOADS_PER_DAY?: string;
   CONFIG: KVNamespace;
   OAUTH_KV: KVNamespace;
+  // Client-error points (routes/client-errors.ts, Task 2.9).
   METRICS: AnalyticsEngineDataset;
   ASSETS: Fetcher;
   // OAuth apps (secrets). A provider is offered only when both its client ID and secret are set.
