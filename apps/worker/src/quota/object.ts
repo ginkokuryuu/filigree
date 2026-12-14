@@ -14,6 +14,9 @@
 //   corrects `avatar_bytes` from the sizes it lists.
 // - `sweep` (one row): the daily reconcile's schedule and its progress through `FILES.list`, with the
 //   pages listed so far (each a Class A operation, counted in `class_a_month` when the sweep ends).
+// - `registrations` (one row, Task 3.9): today's dynamic OAuth client registrations (UTC), the cap that keeps
+//   anonymous `POST /register` from spending the deployment's KV writes. Always bound, R2 or not; it never
+//   sets the alarm.
 //
 // A counter whose period has passed reads as 0 and is reset by the next write. Upload reservations are
 // written at once, so the upload caps are exact. Download counts are kept in memory and flushed by the
@@ -100,7 +103,28 @@ export const QUOTA_MIGRATIONS: readonly Migration[] = [
       sql.exec("ALTER TABLE user_uploads ADD COLUMN avatar_prev_bytes INTEGER NOT NULL DEFAULT 0");
     },
   },
+  {
+    // Task 3.9: today's dynamic client registrations (OAuth for MCP agents), counted against `DCR_PER_DAY`.
+    // One row reset in place when the UTC day changes; `day` 'YYYY-MM-DD', '' until the first registration.
+    version: 5,
+    up: (sql) => {
+      sql.exec("CREATE TABLE registrations (id INTEGER PRIMARY KEY CHECK (id = 1), day TEXT NOT NULL, count INTEGER NOT NULL)");
+      sql.exec("INSERT INTO registrations VALUES (1, '', 0)");
+    },
+  },
 ];
+
+/**
+ * Takes one of today's (UTC) client registration slots, or refuses when `limit` are taken. 1 row written on
+ * ok, none on a refusal. A day that has passed reads as 0 and is reset by this write.
+ */
+export function takeRegistration(sql: SqlStorage, limit: number, now: number): { ok: boolean; rowsWritten: number } {
+  const { day } = periodsOf(now);
+  const row = sql.exec<{ day: string; count: number }>("SELECT day, count FROM registrations WHERE id = 1").one();
+  const count = row.day === day ? row.count : 0;
+  if (count >= limit) return { ok: false, rowsWritten: 0 };
+  return { ok: true, rowsWritten: sql.exec("UPDATE registrations SET day = ?, count = ? WHERE id = 1", day, count + 1).rowsWritten };
+}
 
 /** The calendar month, day (UTC) and epoch hour of `now`. */
 export function periodsOf(now: number): { month: string; day: string; hour: number } {
@@ -472,6 +496,16 @@ export class QuotaObject extends DurableObject<Env> {
       await this.arm(now);
     }
     return { ok: true };
+  }
+
+  /**
+   * Takes one of today's dynamic client registration slots (Task 3.9) under `limit`, the clamped
+   * `DCR_PER_DAY`: true when the registration may go ahead. 1 row written per registration; it never sets
+   * the alarm.
+   */
+  async registerClient(limit: number): Promise<boolean> {
+    markRoute(this.env, "quota rpc registerClient", isolateStart.next());
+    return takeRegistration(this.ctx.storage.sql, limit, Date.now()).ok;
   }
 
   /** Starts the reconcile sweep now instead of at its daily time (Task 4.2's cron, tests). */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attachmentName, commentBody, storedFileName, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
+import { agentClientName, attachmentName, commentBody, storedFileName, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_TYPES, AVATAR_TYPES, DEFAULT_WORKFLOW_STATES, LABEL_COLORS } from "./entities";
 
 describe("issueTitle", () => {
@@ -130,5 +130,20 @@ describe("a bidi character in an upload name", () => {
     const name = "report\u202egnp.exe";
     expect(attachmentName.safeParse(name).success).toBe(true);
     expect(storedFileName(name, "image/png")).toBe("reportgnp.exe.png");
+  });
+});
+
+describe("agentClientName", () => {
+  it("strips bidi and control characters, folds whitespace and caps at 50 code points", () => {
+    expect(agentClientName("Claude Code")).toBe("Claude Code");
+    expect(agentClientName("Claude\u202e edoC")).toBe("Claude edoC");
+    expect(agentClientName("  a\tb\n\u0085c  ")).toBe("a b c");
+    expect([...agentClientName("é".repeat(80))]).toHaveLength(50);
+    expect(agentClientName(`${"x".repeat(49)} y`)).toBe("x".repeat(49));
+  });
+
+  it("names an agent without a usable name", () => {
+    expect(agentClientName(undefined)).toBe("Unnamed agent");
+    expect(agentClientName("\u202e\u0000 ")).toBe("Unnamed agent");
   });
 });

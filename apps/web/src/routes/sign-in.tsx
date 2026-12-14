@@ -1,5 +1,6 @@
 // `/sign-in` (UI layout spec §7): a centred card with the product name and one button per configured
-// provider. Sign-in is Google and GitHub only; the buttons start the Worker's OAuth flow.
+// provider. Sign-in is Google and GitHub only; the buttons start the Worker's OAuth flow. `?next=authorize` (an MCP
+// agent's consent page sent the user here, Task 3.9) is passed on to that flow, which returns to the consent page.
 import { Navigate } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
 import { useEffect, useState } from "react";
@@ -9,6 +10,12 @@ import { beginSignIn } from "@/lib/workspace-runtime";
 
 type Provider = "google" | "github";
 const LABELS: Record<Provider, string> = { google: "Continue with Google", github: "Continue with GitHub" };
+
+/** The provider start route, with `next=authorize` when this page was opened with it (the only `next` there is). */
+function startHref(p: Provider): string {
+  const next = new URLSearchParams(window.location.search).get("next");
+  return next === "authorize" ? `/api/auth/${p}?next=authorize` : `/api/auth/${p}`;
+}
 
 export const SignInPage = observer(function SignInPage() {
   const [providers, setProviders] = useState<Provider[] | "error" | null>(null);
@@ -52,7 +59,7 @@ export const SignInPage = observer(function SignInPage() {
             {Array.isArray(providers) &&
               providers.map((p) => (
                 <Button key={p} variant="outline" size="lg" className="w-full" asChild>
-                  <a href={`/api/auth/${p}`}>{LABELS[p]}</a>
+                  <a href={startHref(p)}>{LABELS[p]}</a>
                 </Button>
               ))}
           </div>

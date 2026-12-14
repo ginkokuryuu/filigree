@@ -1,3 +1,4 @@
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import type { QuotaObject } from "./quota/object";
 import type { WorkspaceObject } from "./workspace/object";
 
@@ -21,7 +22,14 @@ export interface Env {
   USER_UPLOADS_PER_HOUR?: string;
   DEPLOYMENT_UPLOADS_PER_DAY?: string;
   CONFIG: KVNamespace;
+  // The OAuth provider's storage (Task 3.9): clients, grants and token hashes. KV Free: 1,000 writes, deletes and
+  // lists a day each, so registrations are capped (oauth/registration.ts).
   OAUTH_KV: KVNamespace;
+  // The OAuth helpers, put on the env by the provider for the requests it hands to Hono (oauth/provider.ts).
+  // Absent when Hono is called directly (tests calling `app.fetch`), so the routes that use it check.
+  OAUTH_PROVIDER?: OAuthHelpers;
+  // Dynamic client registrations a day (var): lowers the default 50, clamped at 200 (oauth/registration.ts).
+  DCR_PER_DAY?: string;
   // Client-error points (routes/client-errors.ts, Task 2.9).
   METRICS: AnalyticsEngineDataset;
   ASSETS: Fetcher;

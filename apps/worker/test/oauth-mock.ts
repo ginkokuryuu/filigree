@@ -208,9 +208,13 @@ export async function errorOf(res: Response): Promise<string | null> {
 
 export type Started = { state: string; cookie: string; location: URL };
 
-/** GET /api/auth/<provider>: the state from the authorization URL and the state cookie it set. */
-export async function startSignIn(handler: Handler, provider: "google" | "github", invite?: string): Promise<Started> {
-  const query = invite === undefined ? "" : `?invite=${encodeURIComponent(invite)}`;
+/** GET /api/auth/<provider> (with `invite` and `next` when given): the state from the authorization URL and the
+ *  state cookie it set. */
+export async function startSignIn(handler: Handler, provider: "google" | "github", invite?: string, next?: string): Promise<Started> {
+  const params = new URLSearchParams();
+  if (invite !== undefined) params.set("invite", invite);
+  if (next !== undefined) params.set("next", next);
+  const query = params.size === 0 ? "" : `?${params}`;
   const res = await handler(new Request(`${BASE}/api/auth/${provider}${query}`));
   if (res.status !== 302) throw new Error(`GET /api/auth/${provider} ${res.status}: ${await res.text()}`);
   const location = new URL(res.headers.get("location")!);

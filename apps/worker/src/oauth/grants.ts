@@ -1,0 +1,94 @@
+// Agent grants (Task 3.9): what an approved MCP agent carries, and the user's own list of connected agents
+// with revoke (`GET /api/agents`, `DELETE /api/agents/:grantId`; Task 3.11 builds the settings page on them).
+// Both are under /api/*, so `requireSameOrigin` covers the DELETE. Each listing is 1 KV list and each revoke
+// 1 list + (tokens + 1) deletes, against the Free plan's 1,000 of each a day.
+import { Hono } from "hono";
+import type { Env } from "../env";
+import { requireSession, type SessionVariables } from "../auth/session";
+
+/** The scopes an agent can hold, in the order they are shown and granted. */
+export const OAUTH_SCOPES = ["read", "write", "delete"] as const;
+export type Scope = (typeof OAUTH_SCOPES)[number];
+
+/** What each scope allows, one line each, as the consent page shows them. */
+export const SCOPE_MEANINGS: Record<Scope, { title: string; meaning: string }> = {
+  read: { title: "Read", meaning: "See projects, issues, comments and labels." },
+  write: { title: "Write", meaning: "Create and edit issues and comments." },
+  delete: { title: "Delete", meaning: "Move issues to the trash (deletes are soft and can be restored)." },
+};
+
+/**
+ * What every token of an approved agent carries (`ctx.props` at /mcp). `clientName` is the registration's
+ * `client_name` after `agentClientName` (capped, no control or bidi characters): it becomes `Actor.via`.
+ */
+export type AgentProps = { userId: string; workspaceId: string; scopes: Scope[]; clientName: string };
+
+/** Grant metadata (stored unencrypted on the grant, for the listing). */
+export type AgentGrantMetadata = { workspaceId: string; clientName: string };
+
+/**
+ * The scopes a request is granted: those it asks for that Filigree has, in `OAUTH_SCOPES` order. A request that
+ * names none of them (MCP clients often send no `scope`) gets all three, which the consent page shows.
+ */
+export function grantedScopes(requested: readonly string[]): Scope[] {
+  const asked = OAUTH_SCOPES.filter((s) => requested.includes(s));
+  return asked.length > 0 ? asked : [...OAUTH_SCOPES];
+}
+
+/** Grants listed per page. */
+export const AGENTS_PAGE = 50;
+/** A grant id as the library makes them: 16 characters of base64url. */
+const GRANT_ID = /^[A-Za-z0-9_-]{16}$/;
+/** KV cursors are opaque; this only bounds what is passed on. */
+const CURSOR = /^[\x21-\x7e]{1,1024}$/;
+
+export const agentRoutes = new Hono<{ Bindings: Env; Variables: SessionVariables }>();
+
+/**
+ * The signed-in user's agent grants, `AGENTS_PAGE` at a time (`cursor` for the next page): each grant's id, client,
+ * the client name and workspace it was approved with, its scopes and its times (seconds since the epoch). A grant
+ * whose code was never exchanged is listed too, until its 10 minutes end.
+ */
+agentRoutes.get("/", requireSession, async (c) => {
+  const helpers = c.env.OAUTH_PROVIDER;
+  if (!helpers) return c.notFound();
+  const cursor = c.req.query("cursor");
+  const page = await helpers.listUserGrants(c.get("user").id, {
+    limit: AGENTS_PAGE,
+    ...(cursor !== undefined && CURSOR.test(cursor) ? { cursor } : {}),
+  });
+  const agents = page.items
+    .map((g) => {
+      const meta = (g.metadata ?? {}) as Partial<AgentGrantMetadata>;
+      return {
+        id: g.id,
+        clientId: g.clientId,
+        clientName: meta.clientName ?? null,
+        workspaceId: meta.workspaceId ?? null,
+        scopes: g.scope,
+        createdAt: g.createdAt,
+        expiresAt: g.expiresAt ?? null,
+      };
+    })
+    .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+  c.header("cache-control", "private, no-store");
+  return c.json({ agents, cursor: page.cursor ?? null });
+});
+
+/**
+ * Revokes one of the user's grants and every token issued under it. 404 when the user has no such grant: it is
+ * looked up first (a KV read), so a request for an unknown id spends none of the day's KV lists and deletes.
+ * KV is eventually consistent, so a revoked token may still be accepted at another location for a short while.
+ */
+agentRoutes.delete("/:grantId", requireSession, async (c) => {
+  const helpers = c.env.OAUTH_PROVIDER;
+  if (!helpers) return c.notFound();
+  const grantId = c.req.param("grantId");
+  const userId = c.get("user").id;
+  // The grant's key in the library's storage schema (storage-schema.md: `grant:{userId}:{grantId}`).
+  if (!GRANT_ID.test(grantId) || (await c.env.OAUTH_KV.get(`grant:${userId}:${grantId}`)) === null) {
+    return c.json({ error: "not_found" }, 404);
+  }
+  await helpers.revokeGrant(grantId, userId);
+  return c.json({ ok: true });
+});

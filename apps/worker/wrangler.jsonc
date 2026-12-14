@@ -38,8 +38,11 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     // Browser navigations (Sec-Fetch-Mode: navigate) would otherwise get index.html from the assets layer
-    // before the Worker runs, breaking OAuth redirects/callbacks. API paths go to the Worker first.
-    "run_worker_first": ["/api/*"]
+    // before the Worker runs, breaking OAuth redirects/callbacks. API paths go to the Worker first, and so do the
+    // MCP agents' consent page (/authorize), the OAuth metadata and the agents' endpoints (Task 3.9): without them
+    // listed, wrangler dev's assets layer answered an agent's POST /register with 405 (api-navigation.spec.ts).
+    // No env.* block redeclares `assets`, so every environment inherits this.
+    "run_worker_first": ["/api/*", "/authorize", "/.well-known/*", "/token", "/register", "/mcp", "/mcp/*"]
   },
   "observability": { "enabled": true },
   "preview_urls": false,

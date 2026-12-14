@@ -1,7 +1,8 @@
 // Google and GitHub sign-in (decision 0005): our own authorization-code flows (providers.ts) and our own code
 // for users, accounts and linking. The callback keeps the measured shape of spikes/auth/src/raw-auth.ts: the
 // provider's own requests, one D1 read and one batched D1 write. No JWKS fetch and no other round trip.
-// An invite link (Task 2.2) rides along in the state cookie and can admit a sign-up past the allowlist.
+// An invite link (Task 2.2) rides along in the state cookie and can admit a sign-up past the allowlist, and so does
+// `next=authorize` (Task 3.9), which returns the user to an MCP agent's consent page after sign-in.
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import type { Env } from "../env";
@@ -15,6 +16,7 @@ import {
   type Provider,
 } from "./providers";
 import { forEachHost } from "../workspace/cross-project";
+import { takeCarriedAuthorize } from "../oauth/carry";
 import { inviteStateColumns, inviteStatus, type InviteState } from "../db/invites";
 import { clearSessionCookie, createSession, deleteSession, sessionToken, setSessionCookie, sha256, TOKEN_SHAPE } from "./session";
 
@@ -23,6 +25,8 @@ const PROVIDERS: readonly Provider[] = ["google", "github"];
 
 const STATE_COOKIE = "__Host-filigree_oauth";
 const STATE_TTL_S = 10 * 60;
+/** The one `next` the sign-in routes take: return to an agent's consent page (oauth/carry.ts). */
+const NEXT_AUTHORIZE = "authorize";
 
 export type SignInError =
   | "state_mismatch"
@@ -170,8 +174,9 @@ async function callback(c: C, provider: Provider): Promise<Response> {
   if (!cred) return c.notFound();
 
   // 1. state (and the invite token, validated again: the cookie is ours, but cheap to check)
-  const [cookieProvider, cookieState, verifier, cookieInvite] = (stateCookie ?? "").split(".");
+  const [cookieProvider, cookieState, verifier, cookieInvite, cookieNext] = (stateCookie ?? "").split(".");
   const inviteToken = cookieInvite !== undefined && TOKEN_SHAPE.test(cookieInvite) ? cookieInvite : null;
+  const nextAuthorize = cookieNext === NEXT_AUTHORIZE;
   const state = c.req.query("state");
   if (!cookieState || !state || cookieState !== state || cookieProvider !== provider) return refuse(c, "state_mismatch");
   if (provider === "google" && !verifier) return refuse(c, "state_mismatch");
@@ -259,7 +264,11 @@ async function callback(c: C, provider: Provider): Promise<Response> {
   // data before it reads them (apps/web/src/lib/session.ts), on any path. With an invite that exists, the
   // user lands on its page; the path is built here from the validated token, never taken from a request.
   setSessionCookie(c, session.token);
-  return c.redirect(invite !== null && inviteToken !== null ? `/invite/${inviteToken}?signed-in=1` : "/?signed-in=1", 302);
+  if (invite !== null && inviteToken !== null) return c.redirect(`/invite/${inviteToken}?signed-in=1`, 302);
+  // An agent's authorization that sent the user to sign in (Task 3.9): back to its consent page, rebuilt from the
+  // carried request's checked fields (oauth/carry.ts). Read from a cookie: no D1 round trip is added.
+  const authorize = nextAuthorize ? takeCarriedAuthorize(c) : null;
+  return c.redirect(authorize ?? "/?signed-in=1", 302);
 }
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
@@ -294,14 +303,16 @@ authRoutes.get("/:provider{google|github}", async (c) => {
   const state = randomToken();
   const verifier = provider === "google" ? randomToken() : "";
   // An invite token rides along as the cookie's fourth part, only in its own shape (it has no "."); anything
-  // else is ignored and sign-in goes on without it.
+  // else is ignored and sign-in goes on without it. `next=authorize` (an agent's authorization waiting on this
+  // sign-in, Task 3.9) rides as the fifth part, the fourth then empty when there is no invite.
   const invite = c.req.query("invite");
   const inviteToken = invite !== undefined && TOKEN_SHAPE.test(invite) ? invite : null;
+  const next = c.req.query("next") === NEXT_AUTHORIZE ? `.${inviteToken ?? ""}.${NEXT_AUTHORIZE}` : inviteToken === null ? "" : `.${inviteToken}`;
   const url =
     provider === "google"
       ? await googleAuthorizationUrl(cred, redirectUri(c, provider), state, verifier)
       : githubAuthorizationUrl(cred, redirectUri(c, provider), state);
-  setCookie(c, STATE_COOKIE, `${provider}.${state}.${verifier}${inviteToken === null ? "" : `.${inviteToken}`}`, {
+  setCookie(c, STATE_COOKIE, `${provider}.${state}.${verifier}${next}`, {
     httpOnly: true,
     secure: true,
     sameSite: "Lax",

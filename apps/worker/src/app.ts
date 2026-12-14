@@ -14,12 +14,15 @@ import { notificationRoutes } from "./routes/notifications";
 import { snapshotRoutes } from "./routes/snapshot";
 import { syncRoutes } from "./routes/sync";
 import { workspaceRoutes } from "./routes/workspaces";
+import { authorizeGet, authorizePost } from "./oauth/consent";
+import { agentRoutes } from "./oauth/grants";
 import { IsolateStart, markRoute } from "./route-mark";
 
 export const app = new Hono<{ Bindings: Env }>();
 
-/** Cold for the first request this Worker isolate handles, warm after (route-mark.ts). */
-const isolateStart = new IsolateStart();
+/** Cold for the first request this Worker isolate handles, warm after (route-mark.ts). The OAuth wrapper
+ *  (oauth/provider.ts) shares it for the requests it answers outside Hono. */
+export const isolateStart = new IsolateStart();
 
 // This invocation's route mark (route-mark.ts; staging only, TRACE_ROUTES), for the CPU gate to join on (Task 2.10).
 // `routePath(c, -1)` is the pattern of the LAST route registered that matches the request, in registration
@@ -52,3 +55,9 @@ app.route("/api", avatarRoutes);
 app.route("/api", inviteRoutes);
 app.route("/api", clientErrorRoutes);
 app.route("/api/dev", devRoutes);
+app.route("/api/agents", agentRoutes);
+
+// The OAuth authorization endpoint for MCP agents (Task 3.9): outside /api/*, so the POST mounts the same-origin
+// check itself. /token and /register stay outside it (the provider serves them; agents send no Origin).
+app.get("/authorize", authorizeGet);
+app.post("/authorize", requireSameOrigin, authorizePost);

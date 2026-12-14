@@ -96,3 +96,18 @@ export function storedFileName(name: string, type: string): string {
 export const attachmentType = z.enum(ATTACHMENT_TYPES);
 /** Bytes, 0 to `ATTACHMENT_MAX_BYTES`. */
 export const attachmentSize = z.number().int().min(0).max(ATTACHMENT_MAX_BYTES);
+
+/** Longest agent client name shown or stored (Task 3.9), in code points. */
+export const AGENT_NAME_MAX = 50;
+
+/**
+ * An MCP agent's client name as shown and stored (Task 3.9): the `client_name` its dynamic registration chose,
+ * which whoever registers picks freely. Bidirectional formatting and control characters go, whitespace runs
+ * become one space, the ends are trimmed, and at most `AGENT_NAME_MAX` code points are kept. An empty result is
+ * `Unnamed agent`. It is shown on the consent page and becomes `Actor.via` ("via …") on every change the agent makes.
+ */
+export function agentClientName(name: string | undefined): string {
+  const clean = (name ?? "").replace(BIDI, "").replace(CONTROLS, " ").replace(/\s+/gu, " ").trim();
+  const capped = [...clean].slice(0, AGENT_NAME_MAX).join("").trim();
+  return capped === "" ? "Unnamed agent" : capped;
+}

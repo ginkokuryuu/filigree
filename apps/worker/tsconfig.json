@@ -2,6 +2,9 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2022"],
+    // The consent page (src/oauth/consent.tsx) is Hono JSX, rendered on the server.
+    "jsx": "react-jsx",
+    "jsxImportSource": "hono/jsx",
     "types": ["@cloudflare/vitest-plugin/types"]
   },
   "include": ["src", "test", "vitest.config.ts", "worker-configuration.d.ts"]

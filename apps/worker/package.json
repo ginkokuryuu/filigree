@@ -10,6 +10,7 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.2",
     "@filigree/domain": "workspace:*",
     "@filigree/sync": "workspace:*",
     "drizzle-orm": "0.45.4",
