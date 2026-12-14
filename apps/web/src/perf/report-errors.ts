@@ -1,5 +1,7 @@
 // Browser error reporting (Task 2.9): uncaught errors (`error`) and unhandled rejections
-// (`unhandledrejection`), and local store write failures (store/persist.ts, through `reportClientError`), go
+// (`unhandledrejection`), errors a boundary catches (the router's `defaultOnCatch` and React's `onCaughtError`,
+// through `reportCaughtError`: a render error never reaches `window`), errors thrown in MobX reactions
+// (`onReactionError`), and local store write failures (store/persist.ts, through `reportClientError`), go
 // to `POST /api/client-errors` as `{ message, stack?, route, release }`; the Worker keeps an Analytics Engine
 // point per report (apps/worker/src/routes/client-errors.ts).
 //
@@ -18,6 +20,8 @@
 // reporter, so unit tests, which make errors on purpose, never send anything; a report that cannot be sent
 // is dropped, never reported in turn. At most `REPORTS_PER_MINUTE` go out a minute, and the same message at
 // most once a minute (the Worker allows 10 per session per minute too).
+
+import { onReactionError } from "mobx";
 
 export interface ClientErrorReport {
   message: string;
@@ -130,6 +134,22 @@ export function reportClientError(message: string, stack?: string): void {
 const defaultSend = (body: string): Promise<unknown> =>
   fetch(REPORT_URL, { method: "POST", headers: { "content-type": "application/json" }, body, credentials: "same-origin", keepalive: true });
 
+/** Errors `reportCaughtError` has sent: a render error reaches both the router's boundary and React's handler. */
+const caught = new WeakSet<object>();
+
+/**
+ * Reports an error a boundary or MobX caught (so it never reached `window`), once per error object, when
+ * reporting is installed. Never throws.
+ */
+export function reportCaughtError(e: unknown): void {
+  if (typeof e === "object" && e !== null) {
+    if (caught.has(e)) return;
+    caught.add(e);
+  }
+  const { message, stack } = describe(e, false);
+  reportClientError(message, stack);
+}
+
 /** Starts reporting: listens on `target` (window) and serves `reportClientError`. Returns the uninstall. */
 export function installErrorReporting(opts: ReporterOptions): () => void {
   const target = opts.target ?? window;
@@ -156,9 +176,12 @@ export function installErrorReporting(opts: ReporterOptions): () => void {
   target.addEventListener("error", onError);
   target.addEventListener("unhandledrejection", onRejection);
   active = reporter;
+  // MobX catches what a reaction throws and only logs it.
+  const offReactions = onReactionError((e) => reportCaughtError(e));
   return () => {
     target.removeEventListener("error", onError);
     target.removeEventListener("unhandledrejection", onRejection);
+    offReactions();
     if (active === reporter) active = null;
   };
 }

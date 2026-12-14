@@ -4,6 +4,7 @@
 // request. Each page's component is `timed`: its commit ends the click-to-page measure (perf/nav-timing.ts).
 import { createRootRoute, createRoute, createRouter, Outlet, useMatch, useNavigate } from "@tanstack/react-router";
 import { useEffect, type ComponentType } from "react";
+import { routerErrorOptions } from "@/components/error-page";
 import { WorkspaceLayout } from "@/components/shell/app-shell";
 import { Toaster } from "@/components/ui/sonner";
 import { useMediaQuery, WIDE } from "@/lib/use-media-query";
@@ -111,7 +112,8 @@ const routeTree = rootRoute.addChildren([
 // Before the router reads the location: it drops the OAuth callback's sign-in marker from the URL.
 void startSession();
 
-export const router = createRouter({ routeTree });
+// A route that throws while rendering is reported and shows the error page (components/error-page.tsx).
+export const router = createRouter({ routeTree, ...routerErrorOptions });
 
 declare module "@tanstack/react-router" {
   interface Register {

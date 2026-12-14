@@ -1,9 +1,11 @@
+import { autorun, observable, runInAction } from "mobx";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MESSAGE_MAX_CHARS,
   REPORT_BODY_MAX_BYTES,
   REPORTS_PER_MINUTE,
   installErrorReporting,
+  reportCaughtError,
   reportClientError,
   routePattern,
   type ClientErrorReport,
@@ -134,6 +136,28 @@ describe("client error reporting", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("caught errors", () => {
+  it("an error thrown in a MobX reaction is reported (MobX would only log it)", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { sent } = install();
+    const box = observable.box(0);
+    const dispose = autorun(() => {
+      if (box.get() > 0) throw new RangeError("reaction broke");
+    });
+    runInAction(() => box.set(1));
+    dispose();
+    expect(sent.map((r) => r.message)).toEqual(["RangeError: reaction broke"]);
+  });
+
+  it("reportCaughtError sends each error object once", () => {
+    const { sent } = install();
+    const e = new Error("seen twice");
+    reportCaughtError(e);
+    reportCaughtError(e);
+    expect(sent).toHaveLength(1);
   });
 });
 
