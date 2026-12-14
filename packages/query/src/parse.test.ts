@@ -138,11 +138,41 @@ describe("parseQuery", () => {
     for (const q of randomQueries(1, 5000)) {
       const r = parseQuery(q);
       if (!r.ok) {
+        // The catch-all in parseQuery would otherwise hide a parser bug behind a valid-looking error.
+        expect(r.error.message).not.toBe("internal parser error");
         expect(r.error.offset).toBeGreaterThanOrEqual(0);
         expect(r.error.offset).toBeLessThanOrEqual(q.length);
         expect(r.error.message.length).toBeGreaterThan(0);
       }
     }
+  });
+
+  it("a meaningful share of the random queries parse ok", () => {
+    const queries = randomQueries(1, 5000);
+    const parsed = queries.filter((q) => parseQuery(q).ok).length;
+    expect(parsed).toBeGreaterThan(queries.length * 0.25);
+  });
+
+  it("rejects impossible calendar dates", () => {
+    expect(parseQuery("created: 2024-02-29")).toEqual(ok(field("created", [iso("2024-02-29")])));
+    expect(parseQuery("created: 2000-02-29")).toMatchObject({ ok: true });
+    for (const bad of ["2026-02-29", "1900-02-29", "2026-13-45", "2026-00-10", "2026-04-31", "2026-01-00"]) {
+      expect(parseQuery("created: " + bad)).toEqual({
+        ok: false,
+        error: { message: `"${bad}" is not a date (use 2026-01-31, now or now-7d)`, offset: 9 },
+      });
+    }
+    expect(parseQuery("updated: 2026-01-01..2026-02-30")).toMatchObject({ ok: false, error: { offset: 9 } });
+    expect(parseQuery("updated: >2026-02-29")).toMatchObject({ ok: false, error: { offset: 9 } });
+    expect(parseQuery("created: 2026-01-01, 2026-06-31")).toMatchObject({ ok: false, error: { offset: 21 } });
+  });
+
+  it("now-0d is 0 and relative offsets are capped at 6 digits", () => {
+    const r = parseQuery("created: now-0d");
+    expect(r).toEqual(ok(field("created", [rel(0, "d")])));
+    expect(Object.is((r as { ast: { values: { value: { offset: { amount: number } } }[] } }).ast.values[0]!.value.offset.amount, 0)).toBe(true);
+    expect(parseQuery("created: now-999999d")).toEqual(ok(field("created", [rel(-999999, "d")])));
+    expect(parseQuery("created: now-1000000d")).toMatchObject({ ok: false, error: { offset: 9 } });
   });
 
   it("randomQueries is deterministic for a seed", () => {

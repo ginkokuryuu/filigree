@@ -39,6 +39,9 @@ ws       = { whitespace } ;
   `2026-01-01..2026-02-01`, `now-14d..now`, or a comma list of plain dates (`now`, `now-7d`, `2026-01-31`). Units are
   `h`, `d`, `w`, `m`. `now-7d` is `{ base: "now", offset: { amount: -7, unit: "d" } }`; `now` is the same with
   `amount: 0, unit: "d"`. A comparison or range cannot be part of a list.
+  An ISO date must be a real calendar day: month 1-12 and a day within the month, with the leap-year rule (2024-02-29
+  is accepted, 2026-02-29 and 2026-13-45 are `"..." is not a date` errors at the item's offset). An offset has 1-6
+  digits; `now-1000000d` has more and is the same "is not a date" error. `now-0d` is `amount: 0`.
 - **Quoted text.** A quoted phrase is one free-text term, and `\"` escapes a quote. An unterminated quote is an error
   at the opening `"`.
 - **Commas.** Commas are separators wherever whitespace is: at the start or end of the query, inside parentheses, and
@@ -53,6 +56,7 @@ is written where the error happens: `expected a value after state:`, `missing ")
 
 ## Refinements to decision 0007
 
+- Calendar validity and the 6-digit cap on relative offsets are checked by the parser (see Dates), so later stages can assume valid dates.
 - Commas are separators at the start and end of a query and around `or`/`and` and inside parentheses (`,a`, `a,`,
   `(a,)`, `a, or b`). The spike accepted them only between terms, so `a,` was an error while `a, b` was fine.
 - `or`/`and` are recognised as keywords when followed by a comma as well as whitespace, a parenthesis or a quote.
