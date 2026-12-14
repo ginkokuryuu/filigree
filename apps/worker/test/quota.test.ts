@@ -270,6 +270,24 @@ describe("download counts", () => {
 
 describe("one alarm for the flush and the sweep", () => {
   const alarm = () => inQuota((_i, state) => state.storage.getAlarm());
+  /**
+   * Waits until the sweep a call started has run and applied. A call that sets the alarm to now lets Miniflare
+   * fire it on its own, at once: `runDurableObjectAlarm` then finds no alarm and returns while that run is still
+   * awaiting its R2 list, so reading the object straight after can see the reconcile not yet applied (CI,
+   * 2026-12-14). This runs any alarm still set and polls, bounded, until no sweep is running, the next one is
+   * not due, and no alarm is left: the state a finished run leaves. The assertions after it are unchanged.
+   */
+  const settleSweep = () =>
+    vi.waitFor(
+      async () => {
+        await runDurableObjectAlarm(quota());
+        const sweep = await inQuota((_i, state) => readSweep(state.storage.sql));
+        expect(sweep.running).toBe(0);
+        expect(sweep.due_at).toBeGreaterThan(Date.now());
+        expect(await alarm()).toBeNull();
+      },
+      { timeout: 5000, interval: 20 },
+    );
   /** Counts the object's `setAlarm` calls from now on (a `setAlarm` may be billed as a row written). */
   const countSetAlarm = () =>
     inQuota((_i, state) => {
@@ -308,8 +326,8 @@ describe("one alarm for the flush and the sweep", () => {
     await env.FILES!.put("w1/att/a", new Uint8Array(400));
     await inQuota((_i, state) => void state.storage.sql.exec("UPDATE sweep SET due_at = ? WHERE id = 1", Date.now() - 1000));
     await quota().reserve("u1", 100, BIG);
-    // Miniflare may already have fired the alarm the call set at once.
-    await runDurableObjectAlarm(quota());
+    // Miniflare may already be running the alarm the call set at once.
+    await settleSweep();
     const sweep = await inQuota((_i, state) => readSweep(state.storage.sql));
     expect(sweep).toMatchObject({ running: 0, pages: 0 });
     expect(sweep.due_at).toBe(nextSweepAt(Date.now()));
@@ -344,8 +362,8 @@ describe("one alarm for the flush and the sweep", () => {
       await evictDurableObject(quota());
       expect(await alarm()).toBeNull();
       await call();
-      // The call set the alarm; Miniflare may already have run it.
-      await runDurableObjectAlarm(quota());
+      // The call set the alarm; Miniflare may already be running it.
+      await settleSweep();
       expect(await inQuota((_i, state) => readSweep(state.storage.sql).running)).toBe(0);
     }
   });
@@ -359,7 +377,7 @@ describe("one alarm for the flush and the sweep", () => {
     await quota().countRead(100);
     // The sweep is due now (the alarm may already be running it: Miniflare fires due alarms itself).
     await quota().startSweep();
-    await runDurableObjectAlarm(quota());
+    await settleSweep();
 
     const u = await usage();
     expect(u.classBMonth).toBe(2);
