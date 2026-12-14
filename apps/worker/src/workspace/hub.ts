@@ -25,7 +25,7 @@ import { attachmentKey } from "../config/attachments";
 import type { Env } from "../env";
 import { txLog } from "../log";
 import { quotaStub } from "../quota/stub";
-import { markRoute, type Start, type TraceEnv } from "../tail/trace";
+import { markRoute, type Start, type TraceEnv } from "../route-mark";
 import { applyTransaction, type ApplyResult, type MirrorRow, type RemovedAttachment } from "./apply";
 import { unreadCount, visibleFilter, writeNotifications } from "./notify";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
@@ -86,7 +86,7 @@ const ENVELOPE_MAX_BYTES = byteLength(`{"t":"changes","changes":[],"more":false,
 
 export class Hub {
   /**
-   * `traceEnv`: the object's env, read for `TRACE_ROUTES` (tail/trace.ts), and for `FILES` and `QUOTA`
+   * `traceEnv`: the object's env, read for `TRACE_ROUTES` (route-mark.ts), and for `FILES` and `QUOTA`
    * (attachments). `onInvitersDemoted`: called after a commit that took members' right to invite away
    * (`ApplyResult.invitersDemoted`), with the transaction's id for its log lines.
    */
@@ -131,7 +131,7 @@ export class Hub {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** `start`: the object isolate's cold/warm flag for this invocation, for its route mark (tail/trace.ts). */
+  /** `start`: the object isolate's cold/warm flag for this invocation, for its route mark (route-mark.ts). */
   message(ws: WebSocket, raw: string | ArrayBuffer, start: Start): void {
     // A socket the server already closed (4401, 4403, 4426, 1007) gets nothing more done for it.
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -157,7 +157,7 @@ export class Hub {
       close(ws, CLOSE_INVALID_FRAME, "invalid frame");
       return;
     }
-    // The Tail Worker's label for this invocation (tail/trace.ts).
+    // This invocation's route mark (route-mark.ts).
     markRoute(this.traceEnv, `ws ${msg.t}`, start, msg.t === "tx" ? msg.tx.id : undefined);
     const att = attachmentOf(ws);
     if (Date.now() >= att.sessionExpiresAt) {

@@ -75,7 +75,7 @@ jobs:
     needs: check
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
-    # Deploys, then the CPU budget check, which can wait 5.5 minutes for Analytics Engine points.
+    # Deploys, then the CPU budget check, which can wait 5 minutes for the SQL API's invocation rows.
     timeout-minutes: 20
     concurrency:
       group: deploy-staging
@@ -94,14 +94,6 @@ jobs:
       # The Worker serves ../web/dist as static assets, so build the web app first.
       - name: Build web app
         run: pnpm --filter @filigree/web build
-      # The Tail Worker goes first: the main Worker's staging config names it in tail_consumers, so a
-      # fresh account's first deploy needs it to exist already.
-      - name: Deploy Tail Worker (staging)
-        working-directory: apps/worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm exec wrangler deploy --config wrangler.tail.jsonc
       - name: Apply D1 migrations (staging)
         working-directory: apps/worker
         env:
@@ -137,9 +129,9 @@ jobs:
           owner="$(jq -er .ownerUserId <<< "$ids")"
           echo "workspace=$workspace" >> "$GITHUB_OUTPUT"
           echo "owner=$owner" >> "$GITHUB_OUTPUT"
-      # Warm-ups, then the measured load (snapshot walks, sign-in routes, 50 edits). Prints the timestamp
-      # taken after the warm-ups, the number of Worker plus object invocations the load caused, and the
-      # exact invocation count of each route it gives enough invocations to be p99-gated (JSON, one line).
+      # Warm-ups, then the measured load (snapshot walks, sign-in routes, the invite flow, 50 edits, one bulk
+      # edit, attachments). Prints the measured window (since, until) and the Worker and Durable Object
+      # invocations the load caused (JSON, one line; its routeCounts are for Task 2.10 and not read here).
       - name: Load (staging)
         id: load
         env:
@@ -150,18 +142,25 @@ jobs:
           out="$(node scripts/load-staging.ts --url "$STAGING_ORIGIN" --workspace "$WORKSPACE_ID" --user "$OWNER_USER_ID")"
           echo "load: $out"
           since="$(jq -er .since <<< "$out")"
-          invocations="$(jq -er .invocations <<< "$out")"
-          route_counts="$(jq -ec .routeCounts <<< "$out")"
+          until="$(jq -er .until <<< "$out")"
+          worker="$(jq -er .workerInvocations <<< "$out")"
+          object="$(jq -er .objectInvocations <<< "$out")"
           echo "since=$since" >> "$GITHUB_OUTPUT"
-          echo "invocations=$invocations" >> "$GITHUB_OUTPUT"
-          echo "route_counts=$route_counts" >> "$GITHUB_OUTPUT"
-      # The Analytics Engine SQL API needs Account Analytics Read: set CLOUDFLARE_ANALYTICS_TOKEN when
-      # the deploy token lacks it.
+          echo "until=$until" >> "$GITHUB_OUTPUT"
+          echo "worker=$worker" >> "$GITHUB_OUTPUT"
+          echo "object=$object" >> "$GITHUB_OUTPUT"
+      # Interim CPU gate (plan Task 1.9 and "Budgets checked in CI"; Task 2.10 moves it to Workers Logs). It reads
+      # every invocation in the window from the SQL API datasets events.workersInvocations and
+      # events.durableObjectsInvocations (cpuTimeUs): a warm invocation over 10 ms fails, a cold Worker one
+      # (startupCpuTimeUs > 0) over 50 ms fails, and object rows, which have no cold flag, are all held to 10 ms.
+      # The per-route rule (1 % over 7 ms) is skipped: these datasets have no route. The SQL API needs Account
+      # Analytics Read: set CLOUDFLARE_ANALYTICS_TOKEN when the deploy token lacks it.
       - name: CPU budget check (staging)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SINCE: ${{ steps.load.outputs.since }}
-          INVOCATIONS: ${{ steps.load.outputs.invocations }}
-          ROUTE_COUNTS: ${{ steps.load.outputs.route_counts }}
-        run: node scripts/check-cpu-budget.ts --since "$SINCE" --min-invocations "$INVOCATIONS" --route-counts "$ROUTE_COUNTS"
+          UNTIL: ${{ steps.load.outputs.until }}
+          WORKER_INVOCATIONS: ${{ steps.load.outputs.worker }}
+          OBJECT_INVOCATIONS: ${{ steps.load.outputs.object }}
+        run: node scripts/check-cpu-budget.ts --since "$SINCE" --until "$UNTIL" --worker-invocations "$WORKER_INVOCATIONS" --object-invocations "$OBJECT_INVOCATIONS"

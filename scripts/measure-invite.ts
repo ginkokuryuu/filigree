@@ -44,7 +44,7 @@ import { inviteFlow, redactTokens, type Step } from "./invite-flow.ts";
 
 const INVITEE = "measure-invitee";
 const SESSION_COOKIE = "__Host-filigree_session";
-/** The route marks of the three steps (apps/worker/src/tail/trace.ts labels). */
+/** The route marks of the three steps (apps/worker/src/route-mark.ts labels). */
 const ROUTE: Record<Step, string> = {
   create: "POST /api/w/:workspaceId/invites",
   accept: "POST /api/invites/:token/accept",

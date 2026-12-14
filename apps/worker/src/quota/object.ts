@@ -25,7 +25,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { AttachmentLimits } from "../config/attachments";
 import type { Env } from "../env";
-import { IsolateStart, markRoute } from "../tail/trace";
+import { IsolateStart, markRoute } from "../route-mark";
 import { migrate, type Migration } from "../workspace/migrate";
 
 /** The name of the cap a refused upload or read hit (the 429, 503 and 507 bodies' `limit`). */
@@ -366,7 +366,7 @@ export async function sweepPage(
   return { done: true, rowsWritten };
 }
 
-/** Cold for the first invocation this object isolate handles, warm after (tail/trace.ts). */
+/** Cold for the first invocation this object isolate handles, warm after (route-mark.ts). */
 const isolateStart = new IsolateStart();
 
 export class QuotaObject extends DurableObject<Env> {

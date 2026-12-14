@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
-import { ROUTE_MARK_PREFIX, dataPoints, type RouteMark, type TraceInput } from "../src/tail/trace";
+import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
 import type { Env } from "../src/env";
 import { workspaceStub } from "../src/workspace/cross-project";
 import { ORIGIN, createWorkspace, openSocket, signIn, submit } from "./helpers";
@@ -30,19 +30,6 @@ function labels(marks: RouteMark[]): Omit<RouteMark, "start">[] {
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-const item = (over: Partial<TraceInput> = {}): TraceInput => ({
-  event: { request: { method: "GET", url: "https://x.test/api/me", headers: {} } } as unknown as TraceItem["event"],
-  eventTimestamp: 1_700_000_000_000,
-  logs: [],
-  scriptName: "filigree-staging",
-  outcome: "ok",
-  cpuTime: 3,
-  wallTime: 12,
-  ...over,
-});
-
-const log = (message: unknown[]): TraceLog => ({ timestamp: 0, level: "log", message });
 
 describe("route marks", () => {
   it("nothing is marked without TRACE_ROUTES", async () => {
@@ -162,77 +149,5 @@ describe("route marks", () => {
       { route: "rpc devSyncLog", start: "warm" },
       { route: "rpc submit", txId, start: "warm" },
     ]);
-  });
-});
-
-describe("tail data points", () => {
-  it("one point per invocation, labelled by the route mark", () => {
-    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "ws tx", txId: "tx-1" })}`;
-    // 7 ms is on the line, not over it: one point only.
-    const points = dataPoints(item({ logs: [log(["other line"]), log([mark])], cpuTime: 7, wallTime: 40 }));
-    expect(points).toEqual([
-      { blobs: ["ws tx", "ok", "tx-1", "warm"], doubles: [7, 40, 1_700_000_000_000], indexes: ["filigree-staging"] },
-    ]);
-  });
-
-  it("caps the transaction id and falls back to the tail's time", () => {
-    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "ws tx", txId: "y".repeat(500) })}`;
-    const [point] = dataPoints(item({ logs: [log([mark])], eventTimestamp: null }), 42);
-    expect(point!.blobs![2]).toBe("y".repeat(64));
-    expect(point!.doubles![2]).toBe(42);
-  });
-
-  it("an invocation over 7 ms also gets an over-line point", () => {
-    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "object GET /api/w/:workspaceId/snapshot" })}`;
-    const points = dataPoints(item({ logs: [log([mark])], cpuTime: 8 }));
-    const blobs = ["object GET /api/w/:workspaceId/snapshot", "ok", "", "warm"];
-    const doubles = [8, 12, 1_700_000_000_000];
-    expect(points).toEqual([
-      { blobs, doubles, indexes: ["filigree-staging"] },
-      { blobs, doubles, indexes: ["over-line"] },
-    ]);
-  });
-
-  it("an invocation over 10 ms gets over-line and over-budget points", () => {
-    const mark = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me", start: "warm" })}`;
-    const points = dataPoints(item({ logs: [log([mark])], cpuTime: 12, outcome: "exceededCpu" }));
-    const blobs = ["GET /api/me", "exceededCpu", "", "warm"];
-    const doubles = [12, 12, 1_700_000_000_000];
-    expect(points).toEqual([
-      { blobs, doubles, indexes: ["filigree-staging"] },
-      { blobs, doubles, indexes: ["over-line"] },
-      { blobs, doubles, indexes: ["over-budget"] },
-    ]);
-  });
-
-  it("the cold/warm flag reaches blob4 on every kind of point", () => {
-    const mark = (start: string) => `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me", start })}`;
-    // 12 ms: a regular, an over-line and an over-budget point.
-    const cold = dataPoints(item({ logs: [log([mark("cold")])], cpuTime: 12 }));
-    expect(cold.map((p) => [p.indexes![0], p.blobs![3]])).toEqual([
-      ["filigree-staging", "cold"],
-      ["over-line", "cold"],
-      ["over-budget", "cold"],
-    ]);
-    const warm = dataPoints(item({ logs: [log([mark("warm")])], cpuTime: 12 }));
-    expect(warm.map((p) => p.blobs![3])).toEqual(["warm", "warm", "warm"]);
-    // A mark from before the flag, an unknown value and no mark at all are warm.
-    const old = `${ROUTE_MARK_PREFIX}${JSON.stringify({ route: "GET /api/me" })}`;
-    expect(dataPoints(item({ logs: [log([old])], cpuTime: 12 })).map((p) => p.blobs![3])).toEqual(["warm", "warm", "warm"]);
-    expect(dataPoints(item({ logs: [log([mark("frozen")])] }))[0]!.blobs![3]).toBe("warm");
-    expect(dataPoints(item({ cpuTime: 12 })).map((p) => p.blobs![3])).toEqual(["warm", "warm", "warm"]);
-  });
-
-  it("an unmarked invocation is labelled from its event", () => {
-    const label = (event: unknown) => dataPoints(item({ event: event as TraceItem["event"] }))[0]!.blobs![0];
-    expect(label({ rpcMethod: "init" })).toBe("rpc init");
-    expect(label({ getWebSocketEvent: { webSocketEventType: "close", code: 1000, wasClean: true } })).toBe("ws close");
-    expect(label({ scheduledTime: new Date(0) })).toBe("alarm");
-    expect(label({ scheduledTime: 0, cron: "0 3 * * *" })).toBe("scheduled");
-    expect(label({ queue: "q", batchSize: 1 })).toBe("queue");
-    expect(label({ request: { method: "POST", url: "https://x.test/secret?code=1", headers: {} } })).toBe("POST (unmarked)");
-    expect(label(null)).toBe("unknown");
-    // A malformed mark is ignored rather than trusted.
-    expect(dataPoints(item({ logs: [log([`${ROUTE_MARK_PREFIX}{oops`])] }))[0]!.blobs![0]).toBe("GET (unmarked)");
   });
 });

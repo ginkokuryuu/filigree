@@ -4,7 +4,7 @@ import { describeZodError, transaction, type Actor, type NotificationPage, type 
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { txLog } from "../log";
-import { IsolateStart, markRoute } from "../tail/trace";
+import { IsolateStart, markRoute } from "../route-mark";
 import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ACTOR_HEADER, Hub, parseActorHeader } from "./hub";
@@ -38,7 +38,7 @@ const DEV_SYNC_LOG_BY_TX = `${DEV_SYNC_LOG_COLUMNS} WHERE tx_id = ? ORDER BY syn
 const DEV_SYNC_LOG_BY_ENTITY = `${DEV_SYNC_LOG_COLUMNS} WHERE entity_id = ? ORDER BY sync_id LIMIT ?`;
 
 /**
- * Cold for the first invocation this object isolate handles, warm after (tail/trace.ts). Every entry point
+ * Cold for the first invocation this object isolate handles, warm after (route-mark.ts). Every entry point
  * below marks, so that first invocation is the one tagged cold, whatever kind it is.
  */
 const isolateStart = new IsolateStart();

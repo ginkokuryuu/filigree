@@ -1,42 +1,44 @@
-// The CPU budget gate (Task 1.9), run by CI deploy-staging after scripts/load-staging.ts. Usage (one line):
+// The CPU budget gate (Task 1.9; interim source since 2026-12-14), run by CI deploy-staging after
+// scripts/load-staging.ts. Usage (one line):
 //
-//   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso> [--min-invocations <n>] [--route-counts '<json>'] [--dataset <name>]
+//   CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<id> node scripts/check-cpu-budget.ts --since <iso> --until <iso> --worker-invocations <n> --object-invocations <n> [--script <name>]
 //
-// Reads the staging Tail Worker's points (apps/worker/src/tail/trace.ts) through the Analytics Engine SQL API
-// for invocations at or after `--since`, and exits 1 when the rules in cpu-gate.ts fail: any warm invocation
-// over the 10 ms limit (an `over-budget` point); any cold one (the first its isolate handled, blob4 = "cold")
-// over 50 ms; on a route listed in `--route-counts`, more than 1 % of its known invocation count warm and over
-// 7 ms (`over-line` points, each counted by its `_sample_interval`); a listed route with no points; or no
-// points at all. `--route-counts` is load-staging.ts's `routeCounts`, a JSON object from route
-// mark to the exact number of invocations it drove (only routes with at least 100), so whether a route is
-// p99-gated never depends on Analytics Engine's sampled estimate. Over-budget and over-line points are written
-// under their own indexes so that sampling keeps them; they are never counted as invocations. The table it
-// prints shows the sampled estimate of each route's invocations, the weighted percentiles, the estimated cold
-// count and the highest cold CPU, for reading only.
-// A bad argument exits 2 with the usage.
+// Reads the invocations of the Worker script (default `filigree-staging`) and of its Durable Objects from
+// `--since` to `--until` through the account's SQL API (`POST /accounts/{id}/analytics/sql`, a text/plain body):
+// `events.workersInvocations` and `events.durableObjectsInvocations`, `cpuTimeUs` in µs. It exits 1 when the
+// rules in cpu-gate.ts fail: a warm invocation over 10 ms, a cold Worker invocation (`startupCpuTimeUs > 0`) over
+// 50 ms, an invocation whose status says it exceeded a limit, or no rows. Object rows have no startup column, so
+// every object row is held to the 10 ms rule. The per-route rule (at most 1 % of a route's invocations over
+// 7 ms) is skipped: these datasets carry no route. Task 2.10 brings it back on Workers Logs.
 //
-// `--since` is compared with each invocation's own time (double3), not the point's write time, so warm-ups
-// sent before it stay out even when their points are written after it. Points take a while to become
-// queryable: with `--min-invocations` (load-staging.ts's count of the Worker and object invocations it
-// caused) the check first waits, up to 5 minutes, then 30 s more for stragglers (cpu-gate.ts `waitDecision`).
-// Without sampling (row count = sum of `_sample_interval`) it waits until the points reach that count, and a
-// shortfall at the deadline fails. When Analytics Engine is observed sampling, the sampled estimate decides
-// nothing: the wait ends once the raw row count has not grown over two consecutive polls, and fails if it is
-// still growing at the deadline.
+// Both datasets are sampled: a stored row stands for `sampleInterval` invocations, and some invocations have no
+// row of their own (cpu-gate.ts, "Sampling"). The rules judge every stored row; the table says how many rows
+// stood for how many invocations.
+//
+// `--since` and `--until` are load-staging.ts's window. The datasets' `timestamp` is Cloudflare's clock, in whole
+// seconds, and the runner's clock can differ from it (a request sent at 01:28:57.012 by a laptop's clock had
+// 01:28:56), so the window is widened by `SKEW_MS` on each side, then to whole seconds. load-staging.ts keeps
+// 5 s quiet before `--since`, so the widened window takes in no warm-up. Rows take a minute or two to become
+// queryable: the check first waits, up to 5 minutes, until each dataset's rows stand for at least the
+// invocations the load made (`--worker-invocations`, `--object-invocations`), and fails if they never do. Other
+// traffic to the script in the window is judged too: keep staging quiet during a run.
+//
 // The token needs Account Analytics Read. CLOUDFLARE_API_BASE_URL overrides the API base (as for wrangler).
+// A bad argument exits 2 with the usage.
 import { parseArgs } from "node:util";
-import { COLD_CAP_MS, CPU_LIMIT_MS, evaluateGate, P99_LINE_MS, parseRouteCounts, pointFromRow, waitDecision, type Point, type Progress } from "./cpu-gate.ts";
+import { COLD_CAP_US, evaluateGate, invocationFromRow, WARM_LIMIT_US, waitDecision, type Invocation, type Source } from "./cpu-gate.ts";
 
-const OVER_BUDGET_INDEX = "over-budget";
-const OVER_LINE_INDEX = "over-line";
-/** The regular, one-per-invocation points: every index but the two counted ones. */
-const REGULAR = `index1 NOT IN ('${OVER_BUDGET_INDEX}', '${OVER_LINE_INDEX}')`;
-const MAX_POINTS = 10_000;
+/** The SQL API's largest page. */
+const MAX_ROWS = 10_000;
 const POLL_MS = 15_000;
 const WAIT_MAX_MS = 5 * 60_000;
+/** After the counts are reached, a last wait for rows still on their way (other traffic's, or late ones). */
 const SETTLE_MS = 30_000;
+/** How far the runner's clock may be from Cloudflare's; less than load-staging.ts's 5 s quiet gap. */
+const SKEW_MS = 3_000;
+const DATASET: Record<Source, string> = { worker: "events.workersInvocations", object: "events.durableObjectsInvocations" };
 const USAGE =
-  "Usage: node scripts/check-cpu-budget.ts --since <iso> [--min-invocations <n>] [--route-counts '<json>'] [--dataset <name>]";
+  "Usage: node scripts/check-cpu-budget.ts --since <iso> --until <iso> --worker-invocations <n> --object-invocations <n> [--script <name>]";
 
 function fail(message: string): never {
   console.error(message);
@@ -49,14 +51,15 @@ function usage(message: string): never {
   process.exit(2);
 }
 
-let values: { since?: string; "min-invocations"?: string; "route-counts"?: string; dataset?: string };
+let values: { since?: string; until?: string; "worker-invocations"?: string; "object-invocations"?: string; script?: string };
 try {
   ({ values } = parseArgs({
     options: {
       since: { type: "string" },
-      "min-invocations": { type: "string", default: "0" },
-      "route-counts": { type: "string" },
-      dataset: { type: "string", default: "filigree_staging_cpu" },
+      until: { type: "string" },
+      "worker-invocations": { type: "string" },
+      "object-invocations": { type: "string" },
+      script: { type: "string", default: "filigree-staging" },
     },
   }));
 } catch (e) {
@@ -64,107 +67,95 @@ try {
 }
 
 const sinceMs = values.since === undefined ? NaN : Date.parse(values.since);
+const untilMs = values.until === undefined ? NaN : Date.parse(values.until);
 if (!Number.isFinite(sinceMs)) usage("--since must be an ISO timestamp");
-const minInvocations = Number(values["min-invocations"]);
-if (!Number.isInteger(minInvocations) || minInvocations < 0) usage("--min-invocations must be a non-negative integer");
-let routeCounts = new Map<string, number>();
-if (values["route-counts"] !== undefined) {
-  try {
-    routeCounts = parseRouteCounts(values["route-counts"]);
-  } catch (e) {
-    usage(e instanceof Error ? e.message : String(e));
-  }
-}
-const dataset = values.dataset!;
-if (!/^\w+$/.test(dataset)) usage(`bad dataset name "${dataset}"`);
+if (!Number.isFinite(untilMs) || untilMs <= sinceMs) usage("--until must be an ISO timestamp after --since");
+const count = (name: "worker-invocations" | "object-invocations"): number => {
+  const n = Number(values[name]);
+  if (values[name] === undefined || !Number.isInteger(n) || n < 0) usage(`--${name} must be a non-negative integer`);
+  return n;
+};
+const expected = { worker: count("worker-invocations"), object: count("object-invocations") };
+if (expected.worker === 0) usage("--worker-invocations must be at least 1: the gate never passes on no load");
+const script = values.script!;
+if (!/^[\w-]+$/.test(script)) usage(`bad script name "${script}"`);
 const token = process.env.CLOUDFLARE_API_TOKEN;
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 if (!token || !account) fail("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set");
 const apiBase = process.env.CLOUDFLARE_API_BASE_URL ?? "https://api.cloudflare.com/client/v4";
 
-// Every value in these statements is a number or a checked name; nothing user-typed reaches them.
-// The `timestamp` bound only narrows the scan (whole days back, plus one); double3 is the real filter.
-const days = Math.ceil((Date.now() - sinceMs) / 86_400_000) + 1;
-const window = `timestamp > NOW() - INTERVAL '${days}' DAY AND double3 >= ${sinceMs}`;
+// Every value in these statements is a checked name or a timestamp rebuilt by toISOString(); nothing typed
+// reaches them as is. The window is widened for clock skew, then to whole seconds, the datasets' resolution.
+const since = new Date(Math.floor((sinceMs - SKEW_MS) / 1000) * 1000).toISOString();
+const until = new Date(Math.ceil((untilMs + SKEW_MS) / 1000) * 1000).toISOString();
+const where = `scriptName = '${script}' AND timestamp >= '${since}' AND timestamp < '${until}'`;
 
 async function query<T>(sql: string): Promise<T[]> {
-  const res = await fetch(`${apiBase}/accounts/${account}/analytics_engine/sql`, {
+  const res = await fetch(`${apiBase}/accounts/${account}/analytics/sql`, {
     method: "POST",
-    headers: { authorization: `Bearer ${token}` },
-    body: `${sql} FORMAT JSON`,
+    headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
+    body: sql,
+    signal: AbortSignal.timeout(30_000),
   });
   const text = await res.text();
-  if (!res.ok) fail(`Analytics Engine SQL API: HTTP ${res.status}: ${text.slice(0, 500)}`);
+  if (!res.ok) fail(`SQL API: HTTP ${res.status}: ${text.slice(0, 500)}`);
   return (JSON.parse(text) as { data: T[] }).data;
 }
 
+/** The invocations the window's rows stand for: on these sampled datasets `count()` sums `sampleInterval`. */
+const represented = async (source: Source) =>
+  Number((await query<{ n: number | string }>(`SELECT count() AS n FROM ${DATASET[source]} WHERE ${where}`))[0]?.n ?? 0);
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The points written so far: the invocations they represent (`sum(_sample_interval)`) and their row count. */
-async function progress(): Promise<Progress> {
-  const [row] = await query<{ represented: number | string | null; points: number | string | null }>(
-    `SELECT sum(_sample_interval) AS represented, count() AS points FROM ${dataset} WHERE ${REGULAR} AND ${window}`,
-  );
-  return { represented: Number(row?.represented ?? 0), points: Number(row?.points ?? 0) };
-}
-
-if (minInvocations > 0) {
-  const deadline = Date.now() + WAIT_MAX_MS;
-  const history: Progress[] = [];
-  for (;;) {
-    const now = await progress();
-    history.push(now);
-    console.error(`points represent ${now.represented} of ${minInvocations} expected invocations (${now.points} points)`);
-    const decision = waitDecision(history, minInvocations, Date.now() + POLL_MS > deadline);
-    if (decision.action === "fail") fail(decision.reason);
-    if (decision.action === "done") {
-      console.error(`done waiting: ${decision.reason}`);
-      break;
-    }
-    await sleep(POLL_MS);
+const deadline = Date.now() + WAIT_MAX_MS;
+for (;;) {
+  const now = { worker: await represented("worker"), object: await represented("object") };
+  console.error(`rows so far stand for ${now.worker} of ${expected.worker} Worker and ${now.object} of ${expected.object} object invocations`);
+  const decision = waitDecision(now, expected, Date.now() + POLL_MS > deadline);
+  if (decision.action === "fail") fail(decision.reason);
+  if (decision.action === "done") {
+    console.error(`done waiting: ${decision.reason}`);
+    break;
   }
-  await sleep(SETTLE_MS);
+  await sleep(POLL_MS);
+}
+await sleep(SETTLE_MS);
+
+async function invocations(source: Source): Promise<Invocation[]> {
+  const columns = `timestamp, invocationType, status, cpuTimeUs, sampleInterval${source === "worker" ? ", startupCpuTimeUs" : ""}`;
+  const rows = await query<Record<string, unknown>>(`SELECT ${columns} FROM ${DATASET[source]} WHERE ${where} ORDER BY timestamp LIMIT ${MAX_ROWS}`);
+  if (rows.length >= MAX_ROWS) fail(`${MAX_ROWS} or more ${source} rows from ${since} to ${until}: too many to check; is the window right?`);
+  return rows.map((row) => invocationFromRow(source, row));
 }
 
-// blob4 is "cold" or "warm"; points written before the flag have none and read back as "" (warm).
-const columns = `blob1 AS route, blob2 AS outcome, blob3 AS txId, blob4 AS start, double1 AS cpu, double2 AS wall, double3 AS at, _sample_interval AS weight`;
-const pointsWhere = async (indexTest: string): Promise<Point[]> =>
-  (await query<Record<string, unknown>>(`SELECT ${columns} FROM ${dataset} WHERE ${indexTest} AND ${window} LIMIT ${MAX_POINTS}`)).map(pointFromRow);
-
-const overBudget = await pointsWhere(`index1 = '${OVER_BUDGET_INDEX}'`);
-const overLine = await pointsWhere(`index1 = '${OVER_LINE_INDEX}'`);
-const points = await pointsWhere(REGULAR);
-const full = Object.entries({ regular: points, "over-line": overLine, "over-budget": overBudget })
-  .filter(([, ps]) => ps.length >= MAX_POINTS)
-  .map(([kind]) => kind);
-if (full.length > 0) {
-  fail(`${full.join(", ")} points since ${values.since} reached the ${MAX_POINTS} limit: too many to check; use a later --since`);
-}
-
-const { routes, failures } = evaluateGate({ points, overLine, overBudget }, routeCounts);
-if (routes.length > 0) {
-  console.table(
-    routes.map((r) => ({
-      route: r.route,
-      "known n": r.knownN ?? "",
-      "invocations (est.)": r.estimatedInvocations,
-      points: r.points,
-      p50: r.p50,
-      p99: r.p99,
-      max: r.max,
-      over7: r.over7,
-      cold: r.cold,
-      "max cold": r.maxCold ?? "",
-    })),
-  );
-}
-const gated = [...routeCounts].map(([route, n]) => `${route} (n = ${n})`);
-const ungated = routes.filter((r) => !r.p99Gated).map((r) => r.route);
-console.log(`p99-gated (known n from --route-counts): ${gated.length > 0 ? gated.join(", ") : "none"}`);
-console.log(`10 ms rule only (not listed): ${ungated.length > 0 ? ungated.join(", ") : "none"}`);
-
-if (failures.length > 0) fail(`CPU budget check failed since ${values.since}:\n  ${failures.join("\n  ")}`);
+const worker = await invocations("worker");
+const object = await invocations("object");
+const { summary, failures } = evaluateGate(worker, object, expected.object > 0);
+console.log(`CPU per invocation of ${script}, ${since} to ${until} (ms; percentiles count each row by its sample interval):`);
+console.table(
+  summary.map((s) => ({
+    source: s.source,
+    type: s.type,
+    rows: s.rows,
+    invocations: s.invocations,
+    "cold rows": s.cold,
+    p50: s.p50Ms,
+    p99: s.p99Ms,
+    "max warm": s.maxWarmMs ?? "",
+    "max cold": s.maxColdMs ?? "",
+  })),
+);
+const total = (list: Invocation[]) => list.reduce((sum, i) => sum + i.weight, 0);
 console.log(
-  `CPU budget check passed: ${points.length} points over ${routes.length} routes since ${values.since}, ` +
-    `no warm invocation over ${CPU_LIMIT_MS} ms, no cold one over ${COLD_CAP_MS} ms, at most 1 % of warm ones over ${P99_LINE_MS} ms on every p99-gated route`,
+  `Sampled: ${worker.length} Worker rows stand for ${total(worker)} invocations, ${object.length} object rows for ${total(object)}. ` +
+    "The rules judge every row; an invocation without a row of its own is not judged (Task 2.10's source sees all).",
+);
+console.log("Per-route rule (at most 1 % of a route's invocations over 7 ms): skipped, these datasets carry no route (Task 2.10).");
+console.log("Object rows have no cold flag: every object row is held to the 10 ms rule.");
+
+if (failures.length > 0) fail(`CPU budget check failed from ${since} to ${until}:\n  ${failures.join("\n  ")}`);
+console.log(
+  `CPU budget check passed: ${worker.length} Worker and ${object.length} object rows, no warm one over ` +
+    `${WARM_LIMIT_US / 1000} ms, no cold one over ${COLD_CAP_US / 1000} ms, none over a limit`,
 );

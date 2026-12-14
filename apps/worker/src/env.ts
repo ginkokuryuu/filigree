@@ -37,6 +37,6 @@ export interface Env {
   ENVIRONMENT: string;
   // Secret that switches /api/dev/* on (never in wrangler.jsonc); see routes/dev.ts.
   DEV_ENDPOINTS_KEY?: string;
-  // "1" writes a route mark per invocation for the Tail Worker (tail/trace.ts); set only under env.staging.
+  // "1" writes a route mark per invocation (route-mark.ts); set only under env.staging.
   TRACE_ROUTES?: string;
 }

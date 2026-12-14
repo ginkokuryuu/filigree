@@ -10,8 +10,7 @@
 //    (decision 0002). With R2 on, that includes one upload and one download, removed on the warm-up socket; it
 //    includes one run of the invite flow (below).
 // 3. Takes the timestamp the check starts from, then the measured load. The routes that write no object
-//    rows get at least 100 invocations each, so the check gates their p99 (cpu-gate.ts) on the exact counts
-//    this script prints (`routeCounts`, below):
+//    rows get at least 100 invocations each, enough for a per-route p99 (Task 2.10; `routeCounts`, below):
 //    - full snapshot walks until at least 100 pages are measured (5 walks of the 21-page loadtest);
 //    - 110 `GET /api/me` on one session;
 //    - 110 `POST /api/auth/sign-out`, each on its own session (then the invitee's and the main session's own);
@@ -33,13 +32,15 @@
 //      attachment load with a warning (4 a push, the warm-up's included, leave room for 7 pushes an hour and 75
 //      a day); any other failure fails the run.
 //
-// Prints `{"since":"<iso>","invocations":<n>,"routeCounts":{"<route>":<n>,…}}` on stdout: `since` is the
-// timestamp for `check-cpu-budget.ts --since`, `invocations` the Worker plus object invocations the measured
-// load caused (socket close events, whose tracing is not certain, left out) for its `--min-invocations`, and
-// `routeCounts` the routes the measured load gave 100+ invocations, by route mark, with the exact number it
-// sent, for its `--route-counts` (the check gates those routes' p99 on these counts, not on Analytics
-// Engine's sampled estimate). Both are counted from the requests actually sent, per route mark.
-// Progress goes to stderr.
+// Prints `{"since":"<iso>","until":"<iso>","invocations":<n>,"workerInvocations":<n>,"objectInvocations":<n>,
+// "routeCounts":{"<route>":<n>,…}}` on stdout. `since` and `until` bound the measured load for
+// `check-cpu-budget.ts`; `since` is taken `QUIET_GAP_MS` (5 s) after the warm-ups end, more than the check's
+// clock-skew margin, so widening the window never takes in a warm-up. `workerInvocations` and
+// `objectInvocations` are the Worker and the Durable Object invocations the measured load caused (socket close
+// events, whose rows are not certain, left out), counted per route mark from the requests actually sent, for the
+// check's `--worker-invocations` and `--object-invocations`; `invocations` is their sum. `routeCounts` lists the
+// routes the load gave 100+ invocations, with the exact number it sent: the current check has no route label and
+// does not read it; Task 2.10's per-route rule will. Progress goes to stderr.
 //
 // Fails when the walk sees fewer issues than the loadtest preset has: a partially seeded workspace would
 // silently measure less than the worst case (delete the workspace and let CI seed it again).
@@ -62,13 +63,15 @@ const EDITS = 50;
 const ME_REQUESTS = 110;
 const SIGN_OUTS = 110;
 const SNAPSHOT_PAGES_MIN = 100;
+/** Nothing is sent this long between the warm-ups and `since`: more than check-cpu-budget.ts's `SKEW_MS`. */
+const QUIET_GAP_MS = 5_000;
 const UPLOADS = 3;
 const UPLOAD_BYTES = 100 * 1024;
 const DOWNLOADS = 20;
 /** The upload refusals that skip the attachment load instead of failing the run. */
 const SKIP_LIMITS = new Set(["user_uploads_per_hour", "deployment_uploads_per_day"]);
 const LOADTEST_ISSUES = PRESETS.loadtest.projects * PRESETS.loadtest.issuesPerProject;
-/** Route marks (apps/worker/src/tail/trace.ts) of the invocations this load causes. */
+/** Route marks (apps/worker/src/route-mark.ts) of the invocations this load causes. */
 const ROUTE = {
   devSession: "POST /api/dev/session",
   me: "GET /api/me",
@@ -125,7 +128,10 @@ const userId = values.user;
 /** Worker plus object invocations caused so far, by route mark (cleared after the warm-up). */
 const sent = new Map<string, number>();
 const count = (route: string) => sent.set(route, (sent.get(route) ?? 0) + 1);
-const invocations = () => [...sent.values()].reduce((sum, n) => sum + n, 0);
+/** A Worker route mark starts with its HTTP method; an object's with `object`, `ws`, `rpc` or `quota rpc`. */
+const isWorkerRoute = (route: string) => /^[A-Z]+ /.test(route);
+/** The Worker (`worker` true) or object invocations counted so far. */
+const invocations = (worker: boolean) => [...sent].reduce((sum, [route, n]) => (isWorkerRoute(route) === worker ? sum + n : sum), 0);
 
 /** One HTTP request to the Worker, returning whatever it answered (not counted: see `call`). */
 function send(method: string, path: string, init: { token?: string; body?: unknown; dev?: boolean } = {}): Promise<Response> {
@@ -422,7 +428,9 @@ await syncSession(mainToken, first, [warmUpIssue], `${stamp} warm-up`, warmUpFil
 await invites(mainToken, inviteeToken, "warm-up");
 console.error("warm-up: done");
 
-// 3. Measured load, from here.
+// 3. Measured load, after a quiet gap: check-cpu-budget.ts widens the window by its clock-skew margin, which
+// must not reach back into the warm-ups.
+await new Promise((resolve) => setTimeout(resolve, QUIET_GAP_MS));
 const since = new Date().toISOString();
 sent.clear();
 const walk = await walkSnapshot(mainToken);
@@ -455,6 +463,10 @@ console.error(`edits: ${EDITS}, bulk edit: ${bulkIssues.length} issues, attachme
 await call(ROUTE.signOut, "/api/auth/sign-out", { token: inviteeToken });
 await call(ROUTE.signOut, "/api/auth/sign-out", { token: mainToken });
 
+const until = new Date().toISOString();
+
 const routeCounts = Object.fromEntries([...sent].filter(([, n]) => n >= P99_MIN_INVOCATIONS));
 console.error(`measured invocations by route: ${JSON.stringify(Object.fromEntries(sent))}`);
-console.log(JSON.stringify({ since, invocations: invocations(), routeCounts }));
+const workerInvocations = invocations(true);
+const objectInvocations = invocations(false);
+console.log(JSON.stringify({ since, until, invocations: workerInvocations + objectInvocations, workerInvocations, objectInvocations, routeCounts }));

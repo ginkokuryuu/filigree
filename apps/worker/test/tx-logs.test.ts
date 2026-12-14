@@ -6,7 +6,7 @@ import { PROTOCOL_VERSION, workspaceObjectName, type Actor, type Op, type Transa
 import { afterEach, expect, it, vi } from "vitest";
 import { app } from "../src/app";
 import type { Env } from "../src/env";
-import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/tail/trace";
+import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
 import { workspaceStub } from "../src/workspace/cross-project";
 import { Hub } from "../src/workspace/hub";
 import { ORIGIN, addMember, createWorkspace, openSocket, signIn, submit } from "./helpers";
