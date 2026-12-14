@@ -36,9 +36,10 @@ test("scrolling to the end shows the last issue", async ({ browser, request }) =
     await openPerf(a.page, listUrl());
     const list = a.page.getByRole("region", { name: /^Issues in / });
     await expect(rows(a.page).first()).toBeVisible();
-    // Every issue and one band per non-empty state group: the seed fills five states, so Review and Feedback
-    // (empty, though the States nav lists them) have no band. The last item is the 10,000th issue.
-    const bands = 5;
+    // Every issue and one band per non-empty state group. The States nav disables an entry exactly when it
+    // holds no issues (and is not filtered on), so the enabled entries are the bands. The last item is the 10,000th issue.
+    const bands = await a.page.getByRole("navigation", { name: "States" }).getByRole("button", { disabled: false }).count();
+    expect(bands, "the States nav should list at least one non-empty state").toBeGreaterThan(0);
     const lastIndex = seed.issues + bands - 1;
     await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
     const last = a.page.locator(`[data-index="${lastIndex}"]`);
