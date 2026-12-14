@@ -6,10 +6,11 @@
 // Reads the invocations of the Worker script (default `filigree-staging`) and of its Durable Objects from
 // `--since` to `--until` through the account's SQL API (`POST /accounts/{id}/analytics/sql`, a text/plain body):
 // `events.workersInvocations` and `events.durableObjectsInvocations`, `cpuTimeUs` in µs. It exits 1 when the
-// rules in cpu-gate.ts fail: a warm invocation over 10 ms, a cold Worker invocation (`startupCpuTimeUs > 0`) over
-// 50 ms, an invocation whose status says it exceeded a limit, or no rows. Object rows have no startup column, so
-// every object row is held to the 10 ms rule. The per-route rule (at most 1 % of a route's invocations over
-// 7 ms) is skipped: these datasets carry no route. Task 2.10 brings it back on Workers Logs.
+// rules in cpu-gate.ts fail: a warm invocation over 20 ms; more than 1 % of the window's warm invocations over
+// 10 ms (counted by sample interval; rare garbage-collection spikes pass, plan Task 2.11); a cold Worker invocation
+// (`startupCpuTimeUs > 0`) over 50 ms; an invocation whose status says it exceeded a limit; or no rows. Object rows
+// have no startup column, so every object row is held to the warm rules. The per-route rule (at most 1 % of a
+// route's invocations over 7 ms) is skipped: these datasets carry no route. Task 2.10 brings it back on Workers Logs.
 //
 // Both datasets are sampled: a stored row stands for `sampleInterval` invocations, and some invocations have no
 // row of their own (cpu-gate.ts, "Sampling"). The rules judge every stored row; the table says how many rows
@@ -26,7 +27,7 @@
 // The token needs Account Analytics Read. CLOUDFLARE_API_BASE_URL overrides the API base (as for wrangler).
 // A bad argument exits 2 with the usage.
 import { parseArgs } from "node:util";
-import { COLD_CAP_US, evaluateGate, invocationFromRow, WARM_LIMIT_US, waitDecision, type Invocation, type Source } from "./cpu-gate.ts";
+import { COLD_CAP_US, evaluateGate, invocationFromRow, OVER_LIMIT_SHARE, WARM_CAP_US, WARM_LIMIT_US, waitDecision, type Invocation, type Source } from "./cpu-gate.ts";
 
 /** The SQL API's largest page. */
 const MAX_ROWS = 10_000;
@@ -131,8 +132,11 @@ async function invocations(source: Source): Promise<Invocation[]> {
 
 const worker = await invocations("worker");
 const object = await invocations("object");
-const { summary, failures } = evaluateGate(worker, object, expected.object > 0);
-console.log(`CPU per invocation of ${script}, ${since} to ${until} (ms; percentiles count each row by its sample interval):`);
+const { summary, warm, failures } = evaluateGate(worker, object, expected.object > 0);
+const percent = (share: number) => `${Math.round(share * 10_000) / 100} %`;
+console.log(
+  `CPU per invocation of ${script}, ${since} to ${until} (ms; percentiles and the over-10 ms counts weigh each row by its sample interval):`,
+);
 console.table(
   summary.map((s) => ({
     source: s.source,
@@ -144,7 +148,14 @@ console.table(
     p99: s.p99Ms,
     "max warm": s.maxWarmMs ?? "",
     "max cold": s.maxColdMs ?? "",
+    "warm > 10 ms": s.over10,
+    "share > 10 ms": percent(s.over10Share),
   })),
+);
+const maxWarm = Math.max(0, ...summary.map((s) => s.maxWarmMs ?? 0));
+console.log(
+  `Warm over ${WARM_LIMIT_US / 1000} ms: ${warm.overLimit} of ${warm.invocations} invocations (${percent(warm.share)}; at most ` +
+    `${percent(OVER_LIMIT_SHARE)} allowed); max warm ${maxWarm} ms (cap ${WARM_CAP_US / 1000} ms).`,
 );
 const total = (list: Invocation[]) => list.reduce((sum, i) => sum + i.weight, 0);
 console.log(
@@ -152,10 +163,11 @@ console.log(
     "The rules judge every row; an invocation without a row of its own is not judged (Task 2.10's source sees all).",
 );
 console.log("Per-route rule (at most 1 % of a route's invocations over 7 ms): skipped, these datasets carry no route (Task 2.10).");
-console.log("Object rows have no cold flag: every object row is held to the 10 ms rule.");
+console.log("Object rows have no cold flag: every object row is held to the warm rules.");
 
 if (failures.length > 0) fail(`CPU budget check failed from ${since} to ${until}:\n  ${failures.join("\n  ")}`);
 console.log(
-  `CPU budget check passed: ${worker.length} Worker and ${object.length} object rows, no warm one over ` +
-    `${WARM_LIMIT_US / 1000} ms, no cold one over ${COLD_CAP_US / 1000} ms, none over a limit`,
+  `CPU budget check passed: ${worker.length} Worker and ${object.length} object rows, ${percent(warm.share)} of warm invocations ` +
+    `over ${WARM_LIMIT_US / 1000} ms (at most ${percent(OVER_LIMIT_SHARE)}), none over ${WARM_CAP_US / 1000} ms, ` +
+    `no cold one over ${COLD_CAP_US / 1000} ms, none over a limit`,
 );

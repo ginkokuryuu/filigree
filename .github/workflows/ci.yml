@@ -151,8 +151,9 @@ jobs:
           echo "object=$object" >> "$GITHUB_OUTPUT"
       # Interim CPU gate (plan Task 1.9 and "Budgets checked in CI"; Task 2.10 moves it to Workers Logs). It reads
       # every invocation in the window from the SQL API datasets events.workersInvocations and
-      # events.durableObjectsInvocations (cpuTimeUs): a warm invocation over 10 ms fails, a cold Worker one
-      # (startupCpuTimeUs > 0) over 50 ms fails, and object rows, which have no cold flag, are all held to 10 ms.
+      # events.durableObjectsInvocations (cpuTimeUs): a warm invocation over 20 ms fails, more than 1 % of warm
+      # invocations over 10 ms fails (by sample interval; rare GC spikes pass, plan Task 2.11), a cold Worker one
+      # (startupCpuTimeUs > 0) over 50 ms fails, and object rows, which have no cold flag, take the warm rules.
       # The per-route rule (1 % over 7 ms) is skipped: these datasets have no route. The SQL API needs Account
       # Analytics Read: set CLOUDFLARE_ANALYTICS_TOKEN when the deploy token lacks it.
       - name: CPU budget check (staging)

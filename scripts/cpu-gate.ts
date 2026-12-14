@@ -6,12 +6,17 @@
 // route, so this gate judges invocations, not routes. Rules, for the invocations in one load window:
 //   - a Worker invocation is cold when `startupCpuTimeUs > 0` (the first one on a new isolate; its startup CPU
 //     is reported there and is not part of `cpuTimeUs`), warm otherwise;
-//   - a warm invocation fails above WARM_LIMIT_US (10 ms, the Free plan's limit);
+//   - a warm invocation fails above WARM_CAP_US (20 ms): a real regression;
+//   - the 10 ms rule (WARM_LIMIT_US, the Free plan's limit) is a share: the window fails when more than
+//     OVER_LIMIT_SHARE (1 %) of its warm invocations are over 10 ms, counted by `sampleInterval`, so the share is
+//     of the invocations the rows stand for, not of stored rows. Garbage collection put single warm requests at
+//     10.9 to 15.6 ms on staging (2026-12-14, controller ruling; plan Task 2.11 cuts those spikes): one of them
+//     does not turn CI red, a route that is over 10 ms as a rule does;
 //   - a cold invocation fails above COLD_CAP_US (50 ms: a startup or bundle-size regression guard). Fresh
-//     isolates put 7 to 16 ms on 1 to 3 ms routes on staging, so the 10 ms rule counts warm invocations only;
+//     isolates put 7 to 16 ms on 1 to 3 ms routes on staging, so the warm rules count warm invocations only;
 //   - a Durable Object row has no startup column, so it cannot be told cold: every object invocation is held to
-//     the warm rule. load-staging.ts wakes each object in its warm-up, so a cold object in the window is rare,
-//     and a failure from one is a false alarm a reader can see in the table;
+//     the two warm rules. load-staging.ts wakes each object in its warm-up, so a cold object in the window is
+//     rare;
 //   - an invocation whose `status` says it exceeded a limit (`exceededCpu` and the like) fails whatever its CPU;
 //   - no Worker rows at all, or no object rows when the load drove objects, fails (never pass on missing data).
 // Not done here: the per-route rule (at most 1 % of a route's invocations over 7 ms) needs a route label, which
@@ -26,8 +31,12 @@
 //
 // `waitDecision` decides when the check stops waiting for rows to become queryable.
 
-/** The Free plan's CPU limit per invocation, in µs. */
+/** The Free plan's CPU limit per invocation, in µs: at most `OVER_LIMIT_SHARE` of warm invocations above it. */
 export const WARM_LIMIT_US = 10_000;
+/** The share of a window's warm invocations allowed over `WARM_LIMIT_US`. */
+export const OVER_LIMIT_SHARE = 0.01;
+/** CPU above which any warm invocation fails, in µs. */
+export const WARM_CAP_US = 20_000;
 /** CPU above which a cold Worker invocation (an isolate's first) fails, in µs. */
 export const COLD_CAP_US = 50_000;
 /**
@@ -68,6 +77,16 @@ export function invocationFromRow(source: Source, row: Record<string, unknown>):
 /** Only a Worker row can be cold; an object row has no startup column (see above). */
 export const isCold = (i: Invocation): boolean => i.startupUs !== null && i.startupUs > 0;
 
+/** Warm invocations (a Worker row without startup CPU, or any object row) and how many of them are over 10 ms. */
+export type WarmTally = {
+  /** Warm invocations the rows stand for (sum of `sampleInterval`). */
+  invocations: number;
+  /** Of those, over `WARM_LIMIT_US` (sum of the over rows' `sampleInterval`). */
+  overLimit: number;
+  /** `overLimit / invocations`, 0 with none. */
+  share: number;
+};
+
 export type Summary = {
   source: Source;
   type: string;
@@ -82,11 +101,15 @@ export type Summary = {
   p99Ms: number;
   maxWarmMs: number | null;
   maxColdMs: number | null;
+  /** Warm invocations over 10 ms, and their share of the group's warm invocations. */
+  over10: number;
+  over10Share: number;
 };
 
-export type GateResult = { summary: Summary[]; failures: string[] };
+export type GateResult = { summary: Summary[]; warm: WarmTally; failures: string[] };
 
 const ms = (us: number) => Math.round(us / 10) / 100;
+const percent = (share: number) => `${Math.round(share * 10_000) / 100} %`;
 
 /** Nearest-rank percentile of the rows' CPU in ms, each row counted `weight` times. `list` must not be empty. */
 export function percentileMs(list: readonly Invocation[], q: number): number {
@@ -100,9 +123,21 @@ export function percentileMs(list: readonly Invocation[], q: number): number {
   return ms(sorted[sorted.length - 1]!.cpuUs);
 }
 
+/** The warm invocations among `list` and how many are over 10 ms, each row counted by its sample interval. */
+export function warmTally(list: readonly Invocation[]): WarmTally {
+  let invocations = 0;
+  let overLimit = 0;
+  for (const i of list) {
+    if (isCold(i)) continue;
+    invocations += i.weight;
+    if (i.cpuUs > WARM_LIMIT_US) overLimit += i.weight;
+  }
+  return { invocations, overLimit, share: invocations === 0 ? 0 : overLimit / invocations };
+}
+
 function describe(i: Invocation): string {
   const start = i.source === "object" ? "object, no cold flag" : isCold(i) ? `cold, startup ${ms(i.startupUs!)} ms` : "warm";
-  return `${i.source} ${i.type} at ${i.at} UTC: ${ms(i.cpuUs)} ms CPU (${start}), status ${i.status}`;
+  return `${i.source} ${i.type} at ${i.at} UTC: ${ms(i.cpuUs)} ms CPU (${start}), status ${i.status}, stands for ${i.weight}`;
 }
 
 /**
@@ -113,15 +148,26 @@ export function evaluateGate(worker: readonly Invocation[], object: readonly Inv
   const failures: string[] = [];
   if (worker.length === 0) failures.push("no Worker invocations in the window: is the window right, and is the dataset ingesting?");
   if (expectObjects && object.length === 0) failures.push("no Durable Object invocations in the window, though the load drove some");
-  for (const i of [...worker, ...object]) {
+  const all = [...worker, ...object];
+  for (const i of all) {
     if (i.status.startsWith("exceeded")) failures.push(`limit exceeded: ${describe(i)}`);
-    else if (isCold(i) ? i.cpuUs > COLD_CAP_US : i.cpuUs > WARM_LIMIT_US) {
-      failures.push(`${isCold(i) ? `cold start over the ${ms(COLD_CAP_US)} ms cap` : `over the ${ms(WARM_LIMIT_US)} ms limit`}: ${describe(i)}`);
+    else if (isCold(i) ? i.cpuUs > COLD_CAP_US : i.cpuUs > WARM_CAP_US) {
+      failures.push(`${isCold(i) ? `cold start over the ${ms(COLD_CAP_US)} ms cap` : `warm over the ${ms(WARM_CAP_US)} ms cap`}: ${describe(i)}`);
     }
+  }
+  const warm = warmTally(all);
+  if (warm.share > OVER_LIMIT_SHARE) {
+    const over = all
+      .filter((i) => !isCold(i) && i.cpuUs > WARM_LIMIT_US)
+      .map(describe)
+      .join("; ");
+    failures.push(
+      `${warm.overLimit} of ${warm.invocations} warm invocations over ${ms(WARM_LIMIT_US)} ms (${percent(warm.share)}), more than ${percent(OVER_LIMIT_SHARE)}: ${over}`,
+    );
   }
 
   const groups = new Map<string, Invocation[]>();
-  for (const i of [...worker, ...object]) {
+  for (const i of all) {
     const key = `${i.source} ${i.type}`;
     const list = groups.get(key);
     if (list) list.push(i);
@@ -131,6 +177,7 @@ export function evaluateGate(worker: readonly Invocation[], object: readonly Inv
   const summary = [...groups.values()]
     .map((list): Summary => {
       const cold = list.filter(isCold);
+      const tally = warmTally(list);
       return {
         source: list[0]!.source,
         type: list[0]!.type,
@@ -141,10 +188,12 @@ export function evaluateGate(worker: readonly Invocation[], object: readonly Inv
         p99Ms: percentileMs(list, 0.99),
         maxWarmMs: maxMs(list.filter((i) => !isCold(i))),
         maxColdMs: maxMs(cold),
+        over10: tally.overLimit,
+        over10Share: tally.share,
       };
     })
     .sort((a, b) => a.source.localeCompare(b.source) || a.type.localeCompare(b.type));
-  return { summary, failures };
+  return { summary, warm, failures };
 }
 
 export type Represented = { worker: number; object: number };
