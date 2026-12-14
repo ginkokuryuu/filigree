@@ -220,9 +220,19 @@ export class Hub {
     }
     if (result.ok) {
       this.publish(tx.id, result.changes, mirrored);
-      if (result.invitersDemoted.length > 0) this.onInvitersDemoted(result.invitersDemoted, tx.id);
+      // Committed: nothing after this point may throw past the ack (the client would wait out its deadline and
+      // resend), so each step logs its own failure, as publish and notify do (final review 2026-12-14).
+      try {
+        if (result.invitersDemoted.length > 0) this.onInvitersDemoted(result.invitersDemoted, tx.id);
+      } catch (e) {
+        console.error(txLog("revoking a demoted inviter's links failed", tx.id), e);
+      }
       this.notify(tx.id, actor, result, now);
-      if (result.removedAttachments.length > 0) this.deleteRemovedFiles(tx.id, result.removedAttachments);
+      try {
+        if (result.removedAttachments.length > 0) this.deleteRemovedFiles(tx.id, result.removedAttachments);
+      } catch (e) {
+        console.error(txLog("deleting removed attachments failed", tx.id), e);
+      }
     }
     return result;
   }

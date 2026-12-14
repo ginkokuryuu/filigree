@@ -526,6 +526,21 @@ describe("the ops", () => {
     expect(on).toMatchObject({ ok: true });
   });
 
+  it("a step after the commit that throws never takes the answer away", async () => {
+    const ws = await setup();
+    const admin = await member(ws, "admin");
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Demoting an admin revokes their invite links after the commit; here that step throws.
+    const demote = tx(null, { kind: "member.setRole", userId: admin.id, role: "member" });
+    const result = await runInDurableObject(ws.stub, (_i, state) =>
+      new Hub(state, {}, () => {
+        throw new Error("D1 is down");
+      }).commit(as(ws.owner), demote),
+    );
+    expect(result).toMatchObject({ ok: true, invitersDemoted: [admin.id] });
+    expect(spy.mock.calls.some((args) => String(args[0]).includes("revoking a demoted inviter's links failed"))).toBe(true);
+  });
+
   it("attachment.remove deletes the object and subtracts its bytes, on the socket path", async () => {
     const ws = await setup();
     const b = await member(ws);
