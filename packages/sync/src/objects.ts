@@ -40,4 +40,7 @@ export const OP_SCOPE: Record<Op["kind"], "project" | "workspace"> = {
   "issue.archive": "project",
   "project.archive": "workspace",
   "label.archive": "workspace",
+  "savedSearch.create": "workspace",
+  "savedSearch.update": "workspace",
+  "savedSearch.delete": "workspace",
 };

@@ -29,6 +29,8 @@ export const TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">
   // check (an external-content index holds no row data; every hit is joined back to `issues`), and its shadow
   // tables (`issues_fts_data`, `_idx`, `_docsize`, `_config`) are placed with it.
   issues_fts: "project",
+  // Task 3.7: per-user rows like `notifications`, but synced (to their owner, or to everyone when shared).
+  saved_searches: "workspace",
 };
 
 // `meta` rows (`workspace_id`, `role`, `pruned_floor`) are written by init, not here, because
@@ -203,6 +205,19 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
       const upTo = sql.exec<{ n: number }>("SELECT coalesce(max(rowid), 0) AS n FROM issues").one().n;
       const state: FtsBackfill = { upTo, done: 0, day: utcDay(Date.now()), rowsToday: 0 };
       sql.exec("INSERT INTO meta (key, value) VALUES (?, ?)", FTS_BACKFILL_KEY, JSON.stringify(state));
+    },
+  },
+  {
+    // Task 3.7: saved searches. `WITHOUT ROWID` on `id` with no other index: 1 row written per insert, update or
+    // delete. `shared` is 0 or 1. `sync_log.audience` says who a workspace change reaches when that is not everyone
+    // (`Audience` in apply.ts): a private saved search's changes go to its owner only. A column with no default
+    // writes nothing to the existing rows, which keep NULL (everyone, by `project_id` as before).
+    version: 10,
+    up: (sql) => {
+      sql.exec(`CREATE TABLE saved_searches (
+        id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, shared INTEGER NOT NULL,
+        created_at INTEGER NOT NULL) WITHOUT ROWID`);
+      sql.exec("ALTER TABLE sync_log ADD COLUMN audience TEXT");
     },
   },
 ];

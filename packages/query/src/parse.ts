@@ -1,6 +1,7 @@
 // Hand-written recursive descent, scannerless (decision 0007). One method per rule of the EBNF in
 // docs/query-language.md; keep the two in step. The parser stops at the first error.
 
+import { QUERY_MAX_LENGTH } from "@filigree/domain";
 import {
   QueryError, fieldOf, mkAnd, mkField, mkOr, mkRoot, unescapeQuoted,
   type Field, type ParseResult, type QueryNode,
@@ -10,10 +11,12 @@ const WS = /\s/;
 const WORD_STOP = /[\s(),"]/;
 
 /**
- * The longest query, in UTF-16 code units (Task 3.6). A longer one is a parse error at this offset, so the client
- * and the server refuse the same input: on the server every term becomes SQL that runs per candidate issue.
+ * The longest query, in UTF-16 code units (Task 3.6; defined in @filigree/domain, which caps a saved search's query
+ * at the same length). A longer one is a parse error at this offset, so the client and the server refuse the same
+ * input: on the server every term becomes SQL that runs per candidate issue.
  */
-export const QUERY_MAX_LENGTH = 1000;
+export { QUERY_MAX_LENGTH };
+
 /**
  * Most terms in a query: each field value (`state: a, b` is two) and each free-text term (a word or a quoted
  * phrase). The next one is a parse error at its start. Keeps every query inside SQLite's expression depth

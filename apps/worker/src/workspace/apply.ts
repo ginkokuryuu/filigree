@@ -22,6 +22,7 @@ import {
   type Project,
   type ProjectMember,
   type Role,
+  type SavedSearch,
   type WorkflowState,
 } from "@filigree/domain";
 import {
@@ -47,11 +48,35 @@ export type MirrorRow = {
   labelId?: string;
 };
 
+/**
+ * Who a logged change reaches when that is not decided by its `projectId` alone (Task 3.7): `only` that user, or
+ * everyone `except` that user. A private saved search's changes go `only` to its owner; when it is unshared, the
+ * other members get its `delete` (`except` the owner). Stored in `sync_log.audience` (`audienceColumn`); the hub
+ * filters fan-out and catch-up by it, and never sends it to a client.
+ */
+export type Audience = { only: string } | { except: string };
+/** A change as apply logged it, with its audience when it has one. */
+export type LoggedChange = Change & { audience?: Audience };
+
+/** `sync_log.audience`: `only:<userId>`, `except:<userId>`, or NULL (everyone who sees the change's project). */
+export function audienceColumn(audience: Audience | undefined): string | null {
+  if (audience === undefined) return null;
+  return "only" in audience ? `only:${audience.only}` : `except:${audience.except}`;
+}
+
+/** Whether a change with this `sync_log.audience` value reaches `userId` (its project's visibility aside). */
+export function reaches(audience: string | null, userId: string): boolean {
+  if (audience === null) return true;
+  if (audience.startsWith("only:")) return audience.slice(5) === userId;
+  if (audience.startsWith("except:")) return audience.slice(7) !== userId;
+  return false; // a value this version does not know: nobody, rather than everybody
+}
+
 export type ApplyResult =
   | {
       ok: true;
       syncId: SyncId;
-      changes: Change[];
+      changes: LoggedChange[];
       created: { issueId: string; key: string }[];
       rowsWritten: number;
       replay: boolean;
@@ -131,10 +156,11 @@ export function appendChange(
   db: CountingSql,
   c: Omit<Change, "syncId">,
   now: number,
-): Change {
+  audience?: Audience,
+): LoggedChange {
   const row = db.first<{ sync_id: number }>(
-    `INSERT INTO sync_log (tx_id, actor, entity, entity_id, project_id, action, data, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING sync_id`,
+    `INSERT INTO sync_log (tx_id, actor, entity, entity_id, project_id, action, data, created_at, audience)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING sync_id`,
     c.txId,
     JSON.stringify(c.actor),
     c.entity,
@@ -143,8 +169,9 @@ export function appendChange(
     c.action,
     JSON.stringify(c.data),
     now,
+    audienceColumn(audience),
   );
-  return { syncId: row!.sync_id, ...c };
+  return audience === undefined ? { syncId: row!.sync_id, ...c } : { syncId: row!.sync_id, ...c, audience };
 }
 
 /** Appends the `insert` change for a row just written by `insertEntity`. */
@@ -155,7 +182,8 @@ export function logInsert<E extends EntityName>(
   entity: E,
   row: EntityRows[E],
   now: number,
-): Change {
+  audience?: Audience,
+): LoggedChange {
   return appendChange(
     db,
     {
@@ -168,6 +196,7 @@ export function logInsert<E extends EntityName>(
       data: { ...row },
     },
     now,
+    audience,
   );
 }
 
@@ -255,7 +284,7 @@ export function applyTransaction(
 
 /** What one apply function returns, before the transaction is recorded. */
 type Applied = {
-  changes: Change[];
+  changes: LoggedChange[];
   created: Created[];
   invitersDemoted: string[];
   notify: NotifyEvent[];
@@ -293,6 +322,10 @@ const OP_ACTION: Record<Op["kind"], Action | null> = {
   "issue.archive": "issue.write",
   "project.archive": "project.manage",
   "label.archive": "project.manage",
+  // The caller's own saved searches (Task 3.7), so a viewer too; apply checks ownership.
+  "savedSearch.create": null,
+  "savedSearch.update": null,
+  "savedSearch.delete": null,
 };
 
 /** Whether `role` may apply an op of this kind. */
@@ -338,7 +371,7 @@ function applyWorkspaceOps(
   now: number,
   onMirrorChanged: (rows: MirrorRow[]) => void,
 ): Applied {
-  const changes: Change[] = [];
+  const changes: LoggedChange[] = [];
   const mirrored: MirrorRow[] = [];
   const invitersDemoted: string[] = [];
   const read: NotificationKey[] = [];
@@ -525,6 +558,57 @@ function applyWorkspaceOps(
         }
         break; // already read: a no-op
       }
+      case "savedSearch.create": {
+        if (db.first("SELECT 1 AS x FROM saved_searches WHERE id = ?", op.savedSearchId)) {
+          throw new Reject("conflict", `${at}: saved search ${op.savedSearchId} already exists`);
+        }
+        const search: SavedSearch = { id: op.savedSearchId, ownerId: actor.userId, name: op.name, query: op.query, shared: op.shared, createdAt: now };
+        insertEntity(db, "saved_search", search);
+        changes.push(logInsert(db, tx.id, actor, "saved_search", search, now, search.shared ? undefined : { only: actor.userId }));
+        break;
+      }
+      case "savedSearch.update": {
+        const search = ownSavedSearch(db, at, op.savedSearchId, actor.userId);
+        const patch: Partial<SavedSearch> = {};
+        if (op.patch.name !== undefined) patch.name = op.patch.name;
+        if (op.patch.query !== undefined) patch.query = op.patch.query;
+        if (op.patch.shared !== undefined) patch.shared = op.patch.shared;
+        if (Object.keys(patch).length === 0) throw new Reject("invalid", `${at}: patch sets no field`);
+        updateRow(db, "saved_search", patch, op.savedSearchId);
+        const shared = patch.shared ?? search.shared;
+        const owner: Audience = { only: actor.userId };
+        const logged = (action: "update" | "delete", audience: Audience | undefined) =>
+          appendChange(
+            db,
+            { txId: tx.id, actor, entity: "saved_search", entityId: op.savedSearchId, projectId: null, action, data: action === "update" ? patch : {} },
+            now,
+            audience,
+          );
+        if (shared && !search.shared) {
+          // The members who gain it hold no row to update (a client applies an update only to a row it holds): the
+          // whole row goes to everyone as an insert, which every client upserts, the owner's copy included.
+          changes.push(logInsert(db, tx.id, actor, "saved_search", { ...search, ...patch }, now));
+        } else if (!shared && search.shared) {
+          // The owner keeps it; everyone else drops it.
+          changes.push(logged("update", owner), logged("delete", { except: actor.userId }));
+        } else {
+          changes.push(logged("update", shared ? undefined : owner));
+        }
+        break;
+      }
+      case "savedSearch.delete": {
+        const search = ownSavedSearch(db, at, op.savedSearchId, actor.userId);
+        db.all("DELETE FROM saved_searches WHERE id = ?", op.savedSearchId);
+        changes.push(
+          appendChange(
+            db,
+            { txId: tx.id, actor, entity: "saved_search", entityId: op.savedSearchId, projectId: null, action: "delete", data: {} },
+            now,
+            search.shared ? undefined : { only: actor.userId },
+          ),
+        );
+        break;
+      }
       default:
         throw new Reject("invalid", `${at}: not a workspace-scope op`);
     }
@@ -628,7 +712,7 @@ function applyProjectOps(
     new Set(inProject ? [actor.userId] : []),
   );
 
-  const changes: Change[] = [];
+  const changes: LoggedChange[] = [];
   const created: Created[] = [];
   const notify: NotifyEvent[] = [];
   const removedAttachments: RemovedAttachment[] = [];
@@ -907,7 +991,7 @@ function applyProjectOps(
 }
 
 /** `UPDATE <table> SET <fields> WHERE id = ?` for an entity keyed by `id`. */
-function updateRow<E extends "issue" | "label" | "comment" | "project">(db: CountingSql, entity: E, fields: Partial<EntityRows[E]>, id: string): void {
+function updateRow<E extends "issue" | "label" | "comment" | "project" | "saved_search">(db: CountingSql, entity: E, fields: Partial<EntityRows[E]>, id: string): void {
   const cols = entityToRow(entity, fields);
   db.all(
     `UPDATE ${ENTITY_TABLE[entity]} SET ${Object.keys(cols)
@@ -949,6 +1033,20 @@ function checkMember(db: CountingSql, at: string, userId: string, what = "user")
   if (!db.first("SELECT 1 AS x FROM members WHERE user_id = ?", userId)) {
     throw new Reject("invalid", `${at}: ${what} ${userId} is not a member`);
   }
+}
+
+/**
+ * The caller's own saved search, as stored. Someone else's private search reads as not found (that it exists is
+ * private too); someone else's shared one is forbidden.
+ */
+function ownSavedSearch(db: CountingSql, at: string, id: string, userId: string): SavedSearch {
+  const row = db.first<{ id: string; owner_id: string; name: string; query: string; shared: number; created_at: number }>(
+    "SELECT id, owner_id, name, query, shared, created_at FROM saved_searches WHERE id = ?",
+    id,
+  );
+  if (!row || (row.owner_id !== userId && row.shared !== 1)) throw new Reject("not_found", `${at}: saved search ${id} not found`);
+  if (row.owner_id !== userId) throw new Reject("forbidden", `${at}: only its owner changes a saved search`);
+  return { id: row.id, ownerId: row.owner_id, name: row.name, query: row.query, shared: row.shared === 1, createdAt: row.created_at };
 }
 
 /** Whether a role may invite (and so has links to revoke when it is taken away). */

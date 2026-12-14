@@ -11,6 +11,7 @@ import type {
   Member,
   Project,
   ProjectMember,
+  SavedSearch,
   WorkflowState,
 } from "@filigree/domain";
 import type { EntityName } from "@filigree/sync";
@@ -26,6 +27,7 @@ export type EntityRows = {
   comment: Comment;
   activity: Activity;
   attachment: Attachment;
+  saved_search: SavedSearch;
 };
 
 export type ColumnRow = Record<string, SqlStorageValue>;
@@ -41,6 +43,7 @@ export const ENTITY_TABLE = {
   comment: "comments",
   activity: "activity",
   attachment: "attachments",
+  saved_search: "saved_searches",
 } as const satisfies Record<EntityName, string>;
 
 /** field -> column, for every field of every entity. */
@@ -107,7 +110,11 @@ export const ENTITY_COLUMNS: { readonly [E in EntityName]: { readonly [F in keyo
     createdAt: "created_at",
     removedAt: "removed_at",
   },
+  saved_search: { id: "id", ownerId: "owner_id", name: "name", query: "query", shared: "shared", createdAt: "created_at" },
 };
+
+/** Boolean fields, stored as INTEGER 0 or 1 (SQLite has no boolean). */
+const BOOLEAN_FIELDS: { readonly [E in EntityName]?: readonly string[] } = { saved_search: ["shared"] };
 
 /** A full table row -> the domain entity. Throws on a missing column (schema drift). */
 export function rowToEntity<E extends EntityName>(entity: E, row: ColumnRow): EntityRows[E] {
@@ -117,6 +124,7 @@ export function rowToEntity<E extends EntityName>(entity: E, row: ColumnRow): En
     if (!(column in row)) throw new Error(`${entity} row has no column ${column}`);
     out[field] = row[column];
   }
+  for (const field of BOOLEAN_FIELDS[entity] ?? []) out[field] = out[field] === 1;
   return out as unknown as EntityRows[E];
 }
 
@@ -128,7 +136,7 @@ export function entityToRow<E extends EntityName>(entity: E, fields: Partial<Ent
     if (value === undefined) continue;
     const column = Object.hasOwn(columns, field) ? columns[field] : undefined;
     if (column === undefined) throw new Error(`${entity} has no field ${field}`);
-    out[column] = value as SqlStorageValue;
+    out[column] = typeof value === "boolean" ? Number(value) : (value as SqlStorageValue);
   }
   return out;
 }
@@ -151,15 +159,16 @@ export function entityId<E extends EntityName>(entity: E, row: EntityRows[E]): s
       return `${a.issueId}\u0000${a.createdAt}\u0000${a.id}`;
     }
     default:
-      return (row as Project | Issue | WorkflowState | Label | Comment | Attachment).id;
+      return (row as Project | Issue | WorkflowState | Label | Comment | Attachment | SavedSearch).id;
   }
 }
 
-/** `Change.projectId`: the row's project, a project's own id, null for a member or a label (workspace-wide). */
+/** `Change.projectId`: the row's project, a project's own id, null for a member, a label or a saved search (workspace-wide). */
 export function changeProjectId<E extends EntityName>(entity: E, row: EntityRows[E]): string | null {
   switch (entity) {
     case "member":
     case "label":
+    case "saved_search":
       return null;
     case "project":
       return (row as Project).id;

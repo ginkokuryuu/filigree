@@ -1028,7 +1028,7 @@ export class SyncClient {
 
   /**
    * An op's project: null for a workspace-scope op (`label.*`, `member.*`, `project.*`,
-   * `notification.markRead`), else the project of the issue, comment or attachment it writes.
+   * `notification.markRead`, `savedSearch.*`), else the project of the issue, comment or attachment it writes.
    */
   private projectOf(op: Op): string | null {
     if (OP_SCOPE[op.kind] === "workspace") return null;
@@ -1065,6 +1065,9 @@ export class SyncClient {
       case "project.archive":
       case "label.archive":
       case "notification.markRead":
+      case "savedSearch.create":
+      case "savedSearch.update":
+      case "savedSearch.delete":
         return null;
     }
   }

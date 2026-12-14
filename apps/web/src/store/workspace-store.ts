@@ -15,6 +15,7 @@ import {
   type Member,
   type Project,
   type ProjectMember,
+  type SavedSearch,
   type WorkflowState,
 } from "@filigree/domain";
 import type {
@@ -49,6 +50,7 @@ type VisibleRows = {
   comment: Comment;
   activity: Activity;
   attachment: Attachment;
+  saved_search: SavedSearch;
 };
 
 type Row = Record<string, unknown>;
@@ -84,8 +86,9 @@ const ENTITIES = [
   "comment",
   "activity",
   "attachment",
+  "saved_search",
 ] as const satisfies readonly EntityName[];
-/** Every entity but the workspace-wide `member` and `label`. */
+/** Every entity but the workspace-wide `member`, `label` and `saved_search`. */
 const PROJECT_ENTITIES: readonly EntityName[] = [
   "project",
   "project_member",
@@ -131,7 +134,7 @@ const linkId = (issueId: string, labelId: string): string => `${issueId}\u0000${
 
 /**
  * The project a row belongs to, as `Change.projectId` names it: a project's own id, the `projectId`
- * of another project entity, null for a workspace entity (a member, a label).
+ * of another project entity, null for a workspace entity (a member, a label, a saved search).
  */
 export function projectOfRow(entity: EntityName, row: Row): string | null {
   if (!PROJECT_ENTITIES.includes(entity)) return null;
@@ -176,6 +179,10 @@ function targetsOf(op: Op): [StoreEntity, string][] {
     case "attachment.add":
     case "attachment.remove":
       return [["attachment", op.attachmentId]];
+    case "savedSearch.create":
+    case "savedSearch.update":
+    case "savedSearch.delete":
+      return [["saved_search", op.savedSearchId]];
   }
 }
 
@@ -373,6 +380,13 @@ export class WorkspaceStore {
       if (issue !== undefined) rows.push(issue);
     }
     return rows.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+  /**
+   * The saved searches this user sees (Task 3.7): their own, and the ones other members share. The sidebar's Views
+   * list them, private ones first.
+   */
+  get savedSearches(): ReadonlyMap<string, SavedSearch> {
+    return this.visible.saved_search;
   }
   /** Keyed `${issueId}\u0000${labelId}`. Per issue, see `labelIds`. */
   get issueLabels(): ReadonlyMap<string, IssueLabel> {
@@ -1204,6 +1218,20 @@ export class WorkspaceStore {
       case "label.archive":
         if (row === undefined || (row.archivedAt != null) === op.archived) return row;
         return { ...row, archivedAt: op.archived ? p.at : null };
+      case "savedSearch.create": {
+        if (row !== undefined) return row;
+        const search: SavedSearch = { id: op.savedSearchId, ownerId: this.userId, name: op.name, query: op.query, shared: op.shared, createdAt: p.at };
+        return { ...search };
+      }
+      case "savedSearch.update": {
+        // Only the owner changes a saved search; the server rejects anyone else.
+        if (row === undefined || row.ownerId !== this.userId) return row;
+        const patch: Row = {};
+        for (const [field, value] of Object.entries(op.patch)) if (value !== undefined) patch[field] = value;
+        return { ...row, ...patch };
+      }
+      case "savedSearch.delete":
+        return row === undefined || row.ownerId !== this.userId ? row : undefined;
     }
   }
 

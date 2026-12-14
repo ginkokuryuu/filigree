@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
-import { ATTACHMENT_MAX_BYTES } from "@filigree/domain";
+import { ATTACHMENT_MAX_BYTES, QUERY_MAX_LENGTH } from "@filigree/domain";
 import {
   HTTP_ONLY_OPS,
   ISSUE_UPDATE_ALL_FIELDS_BUDGET,
@@ -18,6 +18,7 @@ import {
   decodeClientMessage,
   isOutdatedHello,
   notificationPage,
+  entityName,
   op,
   parseClientMessage,
   parseServerMessage,
@@ -229,6 +230,9 @@ describe("objects and budgets", () => {
       "project.create",
       "project.setMembers",
       "project.update",
+      "savedSearch.create",
+      "savedSearch.delete",
+      "savedSearch.update",
     ]);
     expect(Object.keys(OP_SCOPE).sort()).toEqual(kinds);
     expect(Object.keys(ROWS_WRITTEN_BUDGET).sort()).toEqual(kinds);
@@ -243,9 +247,12 @@ describe("objects and budgets", () => {
       "project.create",
       "project.setMembers",
       "project.update",
+      "savedSearch.create",
+      "savedSearch.delete",
+      "savedSearch.update",
     ]);
   });
-  it("budgets are decision 0003's Task 2.1 column with its Task 3.4 FTS rows, plus the measured ops of Tasks 2.2, 2.3, 2.4 and 3.8", () => {
+  it("budgets are decision 0003's Task 2.1 column with its Task 3.4 FTS rows, plus the measured ops of Tasks 2.2, 2.3, 2.4, 3.8 and 3.7", () => {
     expect(ROWS_WRITTEN_BUDGET).toEqual({
       "attachment.add": 4,
       "attachment.remove": 3,
@@ -268,6 +275,9 @@ describe("objects and budgets", () => {
       "issue.archive": 5,
       "project.archive": 3,
       "label.archive": 3,
+      "savedSearch.create": 3,
+      "savedSearch.update": 4,
+      "savedSearch.delete": 3,
     });
     expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(13);
     expect(ISSUE_UPDATE_SORT_ORDER_BUDGET).toBe(3);
@@ -655,6 +665,42 @@ describe("Task 3.8: soft delete and archive", () => {
   });
 
   it("the protocol version moved on for the new op kinds and issue fields", () => {
-    expect(PROTOCOL_VERSION).toBe(7);
+    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(7);
+  });
+});
+
+describe("Task 3.7: saved searches", () => {
+  const id = "0190c3b0-7f1e-7000-8000-000000000001";
+  const ops: Op[] = [
+    { kind: "savedSearch.create", savedSearchId: id, name: "My bugs", query: "assignee: me label: bug", shared: false },
+    { kind: "savedSearch.update", savedSearchId: id, patch: { shared: true } },
+    { kind: "savedSearch.update", savedSearchId: id, patch: { name: "Team bugs", query: "" } },
+    { kind: "savedSearch.delete", savedSearchId: id },
+  ];
+
+  it("round-trips the saved-search ops on the socket, in workspace scope", () => {
+    for (const o of ops) {
+      const m = { t: "tx", tx: tx({ projectId: null, ops: [o] }) };
+      expect(roundTrip(parseClientMessage, m)).toEqual(m);
+      expect(OP_SCOPE[o.kind]).toBe("workspace");
+    }
+    expect(entityName.options).toContain("saved_search");
+  });
+
+  it("rejects bad values: the query is capped at QUERY_MAX_LENGTH, the name at 100, the patch is strict", () => {
+    const create = (over: Record<string, unknown>) => op.safeParse({ kind: "savedSearch.create", savedSearchId: id, name: "n", query: "q", shared: false, ...over });
+    expect(create({}).success).toBe(true);
+    expect(create({ query: "x".repeat(QUERY_MAX_LENGTH) }).success).toBe(true);
+    expect(create({ query: "x".repeat(QUERY_MAX_LENGTH + 1) }).success).toBe(false);
+    expect(create({ name: "   " }).success).toBe(false);
+    expect(create({ name: "x".repeat(101) }).success).toBe(false);
+    expect(create({ savedSearchId: "not-a-uuid" }).success).toBe(false);
+    expect(create({ shared: "yes" }).success).toBe(false);
+    expect(op.safeParse({ kind: "savedSearch.update", savedSearchId: id, patch: {} }).success).toBe(false);
+    expect(op.safeParse({ kind: "savedSearch.update", savedSearchId: id, patch: { ownerId: "u2" } }).success).toBe(false);
+  });
+
+  it("the protocol version moved on for the saved-search entity and ops", () => {
+    expect(PROTOCOL_VERSION).toBe(8);
   });
 });

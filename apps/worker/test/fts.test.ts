@@ -95,7 +95,7 @@ async function remigrate(stub: Stub): Promise<FtsBackfill> {
     const sql = state.storage.sql;
     undoV9(sql);
     sql.exec("UPDATE meta SET value = '8' WHERE key = 'schema_version'");
-    expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 8, to: 9 });
+    expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 8, to: WORKSPACE_MIGRATIONS.at(-1)!.version });
     return readFtsBackfill(sql)!;
   });
 }

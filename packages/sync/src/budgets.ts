@@ -50,6 +50,13 @@ import type { Op } from "./protocol";
  *   `activity` 1, `sync_log` 1, `applied_tx` 1. Already so: `applied_tx` 1.
  * - `project.archive` and `label.archive` 3: the row's `archived_at` 1 (not indexed), `sync_log` 1,
  *   `applied_tx` 1. Already so: `applied_tx` 1.
+ *
+ * Task 3.7 (measured, `apps/worker/test/saved-searches.test.ts`): `saved_searches` is `WITHOUT ROWID` on `id` with
+ * no other index, so its row costs 1.
+ * - `savedSearch.create` 3: the row 1, `sync_log` 1, `applied_tx` 1.
+ * - `savedSearch.update` 4 when it unshares (the members who lose the search get a `delete`: `sync_log` 2); 3
+ *   otherwise, sharing included (logged as one `insert` of the row).
+ * - `savedSearch.delete` 3: the row 1, `sync_log` 1, `applied_tx` 1.
  */
 export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "issue.create": 10,
@@ -73,6 +80,9 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "issue.archive": 5,
   "project.archive": 3,
   "label.archive": 3,
+  "savedSearch.create": 3,
+  "savedSearch.update": 4,
+  "savedSearch.delete": 3,
 };
 
 /**

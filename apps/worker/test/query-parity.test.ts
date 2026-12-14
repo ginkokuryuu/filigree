@@ -272,7 +272,7 @@ describe("compiler parity", () => {
       const sql = state.storage.sql;
       undoV9(sql);
       sql.exec("UPDATE meta SET value = '8' WHERE key = 'schema_version'");
-      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 8, to: 9 });
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 8, to: WORKSPACE_MIGRATIONS.at(-1)!.version });
       expect(ftsBackfillBatch(state.storage, { maxRows: 10 }).indexed).toBe(10);
     });
     // Edits while it is half done: some on rows already indexed (the triggers), some on rows not reached yet

@@ -13,6 +13,8 @@ import {
   projectName,
   projectVisibility,
   role,
+  savedSearchName,
+  savedSearchQuery,
 } from "@filigree/domain";
 import { z } from "zod";
 import { PROTOCOL_VERSION, TX_MAX_BYTES } from "./constants";
@@ -69,6 +71,11 @@ export const projectPatch = z
     visibility: projectVisibility.optional(),
     color: projectColor.optional(),
   })
+  .refine(setsAField, { message: "patch must set at least one field" });
+
+/** At least one field. Unknown keys are rejected. */
+export const savedSearchPatch = z
+  .strictObject({ name: savedSearchName.optional(), query: savedSearchQuery.optional(), shared: z.boolean().optional() })
   .refine(setsAField, { message: "patch must set at least one field" });
 
 /** Most user ids one `project.setMembers` names. */
@@ -136,6 +143,12 @@ export const op = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("issue.archive"), issueId: id, archived: z.boolean() }),
   z.object({ kind: z.literal("project.archive"), projectId: id, archived: z.boolean() }),
   z.object({ kind: z.literal("label.archive"), labelId: id, archived: z.boolean() }),
+  // Task 3.7. Any member saves their own searches (a viewer too); only the owner updates or deletes one. Private
+  // unless `shared`: the object sends a private search's changes to its owner only (hub.ts).
+  z.object({ kind: z.literal("savedSearch.create"), savedSearchId: clientId, name: savedSearchName, query: savedSearchQuery, shared: z.boolean() }),
+  z.object({ kind: z.literal("savedSearch.update"), savedSearchId: id, patch: savedSearchPatch }),
+  // A hard delete of the caller's own row ("Deletes are soft" is about issues).
+  z.object({ kind: z.literal("savedSearch.delete"), savedSearchId: id }),
 ]);
 export type Op = z.infer<typeof op>;
 
@@ -189,15 +202,17 @@ export const entityName = z.enum([
   "comment",
   "activity",
   "attachment",
+  "saved_search",
 ]);
 export type EntityName = z.infer<typeof entityName>;
 
 /**
  * Entity identity (`entityId`, and the snapshot page key in 1.8): `id` for project, issue,
- * workflow_state, label, comment, attachment; `userId` for member; `${projectId}\u0000${userId}` for
+ * workflow_state, label, comment, attachment, saved_search; `userId` for member; `${projectId}\u0000${userId}` for
  * project_member; `${issueId}\u0000${labelId}` for issue_label; `${issueId}\u0000${createdAt}\u0000${id}`
  * for activity. `projectId` is the row's `project_id`; for a `project` change its own `id`; for
- * `member` and `label` (workspace-wide), null.
+ * `member`, `label` and `saved_search` (workspace-wide), null. A `saved_search` change reaches only its owner
+ * unless the search is shared (Task 3.7; the object filters fan-out, catch-up and the snapshot by it).
  *
  * `activity` is a snapshot-only entity: it is never logged, so no change carries it (decision 0003,
  * rule 9). `comment.create`, `issue.addLabel` and `issue.removeLabel` each log two changes: the

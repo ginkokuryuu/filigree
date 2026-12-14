@@ -392,8 +392,15 @@ export async function resetQuota(): Promise<void> {
   await evictDurableObject(stub);
 }
 
-/** Back to the shape before version 9 (Task 3.4): no FTS5 index, no triggers, no backfill state. */
+/** Back to the shape before version 10 (Task 3.7): no saved searches, no `sync_log.audience`. */
+export function undoV10(sql: SqlStorage): void {
+  sql.exec("DROP TABLE saved_searches");
+  sql.exec("ALTER TABLE sync_log DROP COLUMN audience");
+}
+
+/** Back to the shape before version 9 (Task 3.4): no FTS5 index, no triggers, no backfill state (and nothing of version 10). */
 export function undoV9(sql: SqlStorage): void {
+  undoV10(sql);
   for (const t of ["issues_fts_insert", "issues_fts_delete", "issues_fts_update"]) sql.exec(`DROP TRIGGER ${t}`);
   sql.exec("DROP TABLE issues_fts");
   sql.exec("DELETE FROM meta WHERE key = 'fts_backfill'");

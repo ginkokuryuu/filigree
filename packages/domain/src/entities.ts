@@ -160,6 +160,22 @@ export interface Comment {
   updatedAt: number;
 }
 
+/**
+ * A saved search (Task 3.7): a name and the query string exactly as its owner wrote it, listed under Views in the
+ * sidebar. Workspace-wide but private to its owner unless `shared`, when every member sees it; only the owner edits
+ * or deletes it (a hard delete: "Deletes are soft" is about issues).
+ */
+export interface SavedSearch {
+  id: string;
+  ownerId: string;
+  /** 1-100 characters after trimming (`savedSearchName`). */
+  name: string;
+  /** At most `QUERY_MAX_LENGTH` characters (`savedSearchQuery`), kept as typed; it may not parse (it is shown with its error). */
+  query: string;
+  shared: boolean;
+  createdAt: number;
+}
+
 /** The issue fields `activity` records, by domain field name. `labels` is the issue's label set. */
 export const ACTIVITY_FIELDS = ["stateId", "assigneeId", "priority", "title", "description", "labels", "deletedAt", "archivedAt"] as const;
 export type ActivityField = (typeof ACTIVITY_FIELDS)[number];

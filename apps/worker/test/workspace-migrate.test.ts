@@ -3,7 +3,7 @@ import { DEFAULT_WORKFLOW_STATES } from "@filigree/domain";
 import { describe, expect, it } from "vitest";
 import { migrate, readVersion, type Migration } from "../src/workspace/migrate";
 import { TABLE_PLACEMENT, WORKSPACE_MIGRATIONS } from "../src/workspace/schema";
-import { undoV9 } from "./helpers";
+import { undoV10, undoV9 } from "./helpers";
 
 const latest = WORKSPACE_MIGRATIONS.at(-1)!.version;
 let n = 0;
@@ -54,6 +54,7 @@ describe("workspace migrations", () => {
           "notifications",
           "attachments",
           "issues_fts",
+          "saved_searches",
         ]),
       );
       expect(tableNames(sql)).not.toContain("sqlite_sequence");
@@ -168,6 +169,23 @@ describe("workspace migrations", () => {
         { name: "attachments_issue" },
       ]);
       expect(TABLE_PLACEMENT.attachments).toBe("project");
+    });
+  });
+
+  it("an object at version 9 migrates to version 10: an empty saved_searches table, old log rows reach everyone", async () => {
+    await runInDurableObject(fresh(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      undoV10(sql);
+      sql.exec("UPDATE meta SET value = '9' WHERE key = 'schema_version'");
+      sql.exec("INSERT INTO sync_log (tx_id, actor, entity, entity_id, project_id, action, data, created_at) VALUES ('t', '{}', 'label', 'l1', NULL, 'insert', '{}', 0)");
+
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 9, to: latest });
+      expect(sql.exec("SELECT count(*) AS n FROM saved_searches").one()).toEqual({ n: 0 });
+      // WITHOUT ROWID and no index besides the key: one row written per change.
+      expect(sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name = 'saved_searches'").one().sql).toMatch(/WITHOUT ROWID/);
+      expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'saved_searches'").toArray()).toEqual([]);
+      expect(sql.exec("SELECT audience FROM sync_log WHERE tx_id = 't'").toArray()).toEqual([{ audience: null }]);
+      expect(TABLE_PLACEMENT.saved_searches).toBe("workspace");
     });
   });
 

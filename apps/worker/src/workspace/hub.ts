@@ -26,7 +26,7 @@ import type { Env } from "../env";
 import { txLog } from "../log";
 import { quotaStub } from "../quota/stub";
 import { markRoute, type Start, type TraceEnv } from "../route-mark";
-import { applyTransaction, type ApplyResult, type MirrorRow, type RemovedAttachment } from "./apply";
+import { applyTransaction, audienceColumn, reaches, type ApplyResult, type LoggedChange, type MirrorRow, type RemovedAttachment } from "./apply";
 import { unreadCount, visibleFilter, writeNotifications } from "./notify";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
@@ -64,8 +64,11 @@ export const CLOSE_INVALID_FRAME = 1007;
 export const CLOSE_SESSION_EXPIRED = 4401;
 export const CLOSE_NOT_A_MEMBER = 4403;
 
-/** One change serialised once, with its UTF-8 size, ready to be put in any number of messages. */
-type Encoded = { projectId: string | null; json: string; bytes: number };
+/**
+ * One change serialised once, with its UTF-8 size, ready to be put in any number of messages. `audience`: the
+ * `sync_log.audience` value (Task 3.7), never part of the JSON.
+ */
+type Encoded = { projectId: string | null; audience: string | null; json: string; bytes: number };
 
 type SyncLogRow = {
   sync_id: number;
@@ -76,6 +79,7 @@ type SyncLogRow = {
   project_id: string | null;
   action: string;
   data: string;
+  audience: string | null;
 };
 
 const encoder = new TextEncoder();
@@ -325,7 +329,7 @@ export class Hub {
    * broadcasts its changes. The transaction is committed whatever happens here, so an error is logged,
    * never thrown: the caller's `ack` and the broadcast still go out (final review A-M1).
    */
-  publish(txId: string, changes: Change[], mirrored: MirrorRow[]): void {
+  publish(txId: string, changes: LoggedChange[], mirrored: MirrorRow[]): void {
     if (mirrored.length > 0) {
       try {
         this.onMirrorChanged(mirrored);
@@ -449,7 +453,7 @@ export class Hub {
   /** Sends the catch-up batch after `after`; on reaching `current`, sends `caught-up` and starts fan-out. */
   private sendBatch(ws: WebSocket, att: SocketAttachment, after: number, current: number): void {
     const visible = att.visibleProjectIds === null ? null : new Set(att.visibleProjectIds);
-    const { items, upTo } = this.readBatch(after, current, visible);
+    const { items, upTo } = this.readBatch(after, current, visible, att.userId);
     const more = upTo < current;
     sendFrames(ws, changeFrames(items, { more, upTo }));
     if (!more) send(ws, { t: "caught-up", syncId: upTo });
@@ -465,12 +469,18 @@ export class Hub {
    * `CHANGES_MAX_BYTES`. Every row read counts toward that cap, visible or not, because the cap
    * bounds the CPU spent reading as well as the message. The row that reaches the cap is included
    * and the batch stops after it (so a single larger change is read and sent alone); `upTo` is then
-   * that row's `sync_id`. Split-decomposable (rule 2): rows are filtered one by one.
+   * that row's `sync_id`. Split-decomposable (rule 2): rows are filtered one by one, by project and by audience
+   * (a private saved search's changes reach `userId` only when they own it, Task 3.7).
    */
-  private readBatch(after: number, current: number, visible: ReadonlySet<string> | null): { items: Encoded[]; upTo: number } {
+  private readBatch(
+    after: number,
+    current: number,
+    visible: ReadonlySet<string> | null,
+    userId: string,
+  ): { items: Encoded[]; upTo: number } {
     const end = Math.min(after + CATCHUP_BATCH, current);
     const cursor = this.sql.exec<SyncLogRow>(
-      `SELECT sync_id, tx_id, actor, entity, entity_id, project_id, action, data
+      `SELECT sync_id, tx_id, actor, entity, entity_id, project_id, action, data, audience
        FROM sync_log WHERE sync_id > ? AND sync_id <= ? ORDER BY sync_id`,
       after,
       end,
@@ -480,16 +490,22 @@ export class Hub {
     for (const row of cursor) {
       const dataBytes = byteLength(row.data);
       read += dataBytes;
-      if (row.project_id === null || visible === null || visible.has(row.project_id)) items.push(encodeLogRow(row, dataBytes));
+      if ((row.project_id === null || visible === null || visible.has(row.project_id)) && reaches(row.audience, userId)) {
+        items.push(encodeLogRow(row, dataBytes));
+      }
       if (read >= CHANGES_MAX_BYTES) return { items, upTo: row.sync_id };
     }
     return { items, upTo: end };
   }
 
-  /** Sends `changes` to every caught-up socket that can see them (`projectId: null` = everyone). */
-  private broadcast(changes: Change[]): void {
+  /**
+   * Sends `changes` to every caught-up socket that can see them: `projectId: null` is everyone, less the users a
+   * change's audience leaves out (a private saved search's changes reach its owner only, Task 3.7).
+   */
+  private broadcast(changes: LoggedChange[]): void {
     if (changes.length === 0) return;
     const items = changes.map(encodeChange);
+    const restricted = items.some((c) => c.audience !== null);
     // Rule 5 (one scope per transaction): a socket usually sees all of a broadcast or none of it,
     // so the frames for the whole broadcast are built once and shared.
     let allFrames: string[] | null = null;
@@ -504,7 +520,10 @@ export class Hub {
       }
       // null: an owner or admin, who sees every project.
       const visible = att.visibleProjectIds === null ? null : new Set(att.visibleProjectIds);
-      const mine = visible === null ? items : items.filter((c) => c.projectId === null || visible.has(c.projectId));
+      const mine =
+        visible === null && !restricted
+          ? items
+          : items.filter((c) => (c.projectId === null || visible === null || visible.has(c.projectId)) && reaches(c.audience, att.userId));
       if (mine.length === items.length) sendFrames(ws, (allFrames ??= changeFrames(items, { more: false })));
       else if (mine.length > 0) sendFrames(ws, changeFrames(mine, { more: false }));
     }
@@ -601,12 +620,13 @@ function encodeLogRow(row: SyncLogRow, dataBytes: number): Encoded {
     `{"syncId":${row.sync_id},"txId":${JSON.stringify(row.tx_id)},"actor":${row.actor},` +
     `"entity":${JSON.stringify(row.entity)},"entityId":${JSON.stringify(row.entity_id)},` +
     `"projectId":${JSON.stringify(row.project_id)},"action":${JSON.stringify(row.action)},"data":`;
-  return { projectId: row.project_id, json: `${head}${row.data}}`, bytes: byteLength(head) + dataBytes + 1 };
+  return { projectId: row.project_id, audience: row.audience, json: `${head}${row.data}}`, bytes: byteLength(head) + dataBytes + 1 };
 }
 
-function encodeChange(c: Change): Encoded {
-  const json = JSON.stringify(c);
-  return { projectId: c.projectId, json, bytes: byteLength(json) };
+function encodeChange(c: LoggedChange): Encoded {
+  const { audience, ...change } = c;
+  const json = JSON.stringify(change satisfies Change);
+  return { projectId: c.projectId, audience: audienceColumn(audience), json, bytes: byteLength(json) };
 }
 
 function sendFrames(ws: WebSocket, frames: readonly string[]): void {

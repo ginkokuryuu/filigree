@@ -17,12 +17,14 @@ type EntityScan = {
   sql: string;
   bind: (afterId: string | null) => (string | number)[];
   key: (row: ColumnRow) => string;
-  /** null: seen by every member (`member` and `label`, the workspace-wide entities). */
+  /** null: seen by every member (`member`, `label` and `saved_search`, the workspace-wide entities; see `seenBy`). */
   project: ((row: ColumnRow) => string) | null;
   /** Workspace entities are sent only by an object whose `meta.role` is `"workspace"` (decision 0004). */
   workspaceEntity: boolean;
   /** Rows left out though visible (a removed attachment); they still count as scanned. */
   skip?: (row: ColumnRow) => boolean;
+  /** Whether `userId` may see the row, beyond its project (a private saved search: its owner only); scanned either way. */
+  seenBy?: (row: ColumnRow, userId: string) => boolean;
 };
 
 const columnsOf = (entity: EntityName): string => Object.values(ENTITY_COLUMNS[entity]).join(", ");
@@ -79,6 +81,8 @@ const SCANS: readonly EntityScan[] = [
   byKey("activity", ["issue_id", "created_at", "id"], byProjectId, ["created_at"]),
   // Task 2.3. A removed attachment is left out: clients that saw it got the `removedAt` update.
   { ...byKey("attachment", ["id"], byProjectId), skip: (row) => row.removed_at !== null },
+  // Task 3.7. Its owner's, or everyone's when shared.
+  { ...byKey("saved_search", ["id"], null), seenBy: (row, userId) => row.owner_id === userId || row.shared === 1 },
 ];
 
 /** Each entity's page statement, exported for the query-plan test. */
@@ -181,7 +185,11 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
     // Row by row, so the byte cap stops the read itself.
     for (const row of result) {
       const projectId = scan.project?.(row);
-      if ((projectId === undefined || visible === null || visible.has(projectId)) && scan.skip?.(row) !== true) {
+      if (
+        (projectId === undefined || visible === null || visible.has(projectId)) &&
+        scan.skip?.(row) !== true &&
+        scan.seenBy?.(row, userId) !== false
+      ) {
         const json = JSON.stringify(rowToEntity(scan.entity, row));
         const size = byteLength(json) + (included > 0 ? 1 : 0);
         if (included > 0 && bytes + size > CHANGES_MAX_BYTES) {

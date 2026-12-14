@@ -41,6 +41,17 @@ export const role = z.enum(ROLES);
 /** The roles an invite link can grant: an owner is only ever made by another owner (`member.setRole`). */
 export const inviteRole = z.enum(["admin", "member", "viewer"]);
 
+/**
+ * The longest search query, in UTF-16 code units (Task 3.6): a longer one is a parse error (`parseQuery` in
+ * @filigree/query, which re-exports this), and a saved search's query is capped at the same length.
+ */
+export const QUERY_MAX_LENGTH = 1000;
+
+/** A saved search's name: 1-100 characters after trimming. */
+export const savedSearchName = z.string().trim().min(1).max(100);
+/** A saved search's query string, kept as typed (even one that does not parse): at most `QUERY_MAX_LENGTH` characters. */
+export const savedSearchQuery = z.string().max(QUERY_MAX_LENGTH);
+
 /** C0 and C1 control characters and DEL. */
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;

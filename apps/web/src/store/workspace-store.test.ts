@@ -832,7 +832,7 @@ describe("workspace store", () => {
     expect(store.issues.size).toBe(0);
     expect(store.pendingTransactions()).toEqual([tx1]);
     expect(await outboxInDb()).toEqual([tx1]);
-    expect(STORE_SCHEMA_VERSION).toBe(6);
+    expect(STORE_SCHEMA_VERSION).toBe(7);
 
     // The resnapshot it now needs; the next start keeps what it loads.
     store.loadSnapshotPage(fullSnapshot());
@@ -1248,5 +1248,48 @@ describe("Task 3.8: soft delete, trash and restore", () => {
     expect(store.issues.get("i1")?.archivedAt).toBeNull();
     // Archiving is not deleting.
     expect(trash(store)).toEqual([]);
+  });
+});
+
+describe("saved searches (Task 3.7)", () => {
+  const search = { id: "ss1", ownerId: ME, name: "My bugs", query: "assignee: me label: bug", shared: false, createdAt: 5 };
+  const ssChange = (over: Partial<Change> & Pick<Change, "syncId" | "action" | "data">): Change =>
+    change({ entity: "saved_search", entityId: "ss1", projectId: null, ...over });
+
+  it("a create shows at once, an update and a delete apply, and the server's rows win", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    store.applyLocal({ id: "tx-c", projectId: null, ops: [{ kind: "savedSearch.create", savedSearchId: "ss1", name: "My bugs", query: search.query, shared: false }] });
+    expect(store.savedSearches.get("ss1")).toMatchObject({ id: "ss1", ownerId: ME, name: "My bugs", query: search.query, shared: false });
+    store.confirm(ack("tx-c", 11));
+    store.applyChanges(W, [ssChange({ syncId: 11, txId: "tx-c", action: "insert", data: { ...search } })]);
+    expect(store.savedSearches.get("ss1")).toEqual(search);
+
+    store.applyLocal({ id: "tx-u", projectId: null, ops: [{ kind: "savedSearch.update", savedSearchId: "ss1", patch: { name: "Bugs", shared: true } }] });
+    expect(store.savedSearches.get("ss1")).toMatchObject({ name: "Bugs", shared: true });
+    store.rollback("tx-u");
+    expect(store.savedSearches.get("ss1")).toEqual(search);
+
+    store.applyLocal({ id: "tx-d", projectId: null, ops: [{ kind: "savedSearch.delete", savedSearchId: "ss1" }] });
+    expect(store.savedSearches.has("ss1")).toBe(false);
+    store.rollback("tx-d");
+    expect(store.savedSearches.has("ss1")).toBe(true);
+  });
+
+  it("another member's shared search arrives as an insert and leaves with a delete when unshared", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    const theirs = { ...search, ownerId: "u2", shared: true };
+    store.applyChanges(W, [ssChange({ syncId: 11, action: "insert", data: theirs })]);
+    expect(store.savedSearches.get("ss1")).toEqual(theirs);
+    // Only its owner edits it: an optimistic edit of someone else's search changes nothing.
+    store.applyLocal({ id: "tx-x", projectId: null, ops: [{ kind: "savedSearch.update", savedSearchId: "ss1", patch: { name: "Mine" } }] });
+    expect(store.savedSearches.get("ss1")?.name).toBe("My bugs");
+    store.rollback("tx-x");
+    store.applyChanges(W, [ssChange({ syncId: 12, action: "delete", data: {} })]);
+    expect(store.savedSearches.has("ss1")).toBe(false);
+    // An update for a row this store does not hold is not applied (a client applies an update only to a row it holds).
+    store.applyChanges(W, [ssChange({ syncId: 13, action: "update", data: { name: "Ghost" } })]);
+    expect(store.savedSearches.has("ss1")).toBe(false);
   });
 });
