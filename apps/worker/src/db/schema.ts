@@ -13,7 +13,7 @@ export const user = sqliteTable("user", {
   image: text("image"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
-  // The uploaded avatar (Task 2.3), in R2 at `avatars/<id>`: its upload time, which is the `v` of its URL,
+  // The uploaded avatar (Task 2.3), in R2 at `avatars/<id>/<version>`: its upload time, which is the `v` of its URL,
   // and its size in bytes (what a new upload frees in the quota object). Both null when there is none.
   avatarVersion: integer("avatar_version"),
   avatarSize: integer("avatar_size"),

@@ -96,7 +96,7 @@ export async function storeFile(c: FileContext, key: string, file: IncomingFile,
 
 /**
  * Returns a reservation's bytes, logging a failure (the daily reconcile corrects the count). `avatar`: a
- * failed avatar upload's user and lock, whose avatar the quota object then records as gone and unlocks
+ * failed avatar upload's user and lock: the quota object gives back the size of the avatar it replaced and unlocks
  * (if that upload still owns the lock).
  */
 export function releaser(env: Env, bytes: number, avatar?: AvatarLock): () => Promise<void> {

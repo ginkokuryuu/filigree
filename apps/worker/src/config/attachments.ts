@@ -74,7 +74,16 @@ export function attachmentKey(workspaceId: string, attachmentId: string): string
   return `${workspaceId}/att/${attachmentId}`;
 }
 
-/** A user's uploaded avatar's R2 key (one per user, overwritten by a new upload). */
-export function avatarKey(userId: string): string {
+/**
+ * The R2 key of a user's uploaded avatar, version `version` (`user.avatar_version`, the `v` of its URL). Each
+ * version has its own key, so a failed or stale upload deletes only its own object, never the current avatar
+ * (final review 2026-12-14); a replacement deletes the previous version's key once D1 records the new one.
+ */
+export function avatarKey(userId: string, version: number): string {
+  return `avatars/${userId}/${version}`;
+}
+
+/** The one key per user that avatars used before versions had keys; read as a fallback, deleted on replacement. */
+export function legacyAvatarKey(userId: string): string {
   return `avatars/${userId}`;
 }

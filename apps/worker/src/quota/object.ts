@@ -6,10 +6,12 @@
 //   minus those released, which the daily reconcile reads.
 // - `user_uploads`: uploads per user in the current hour, reset in place when the hour changes, so the
 //   table never grows past the number of uploaders. `WITHOUT ROWID` (no autoindex): 1 row written each.
-//   It also holds the user's avatar: the size of the object at `avatars/<userId>` (`avatar_bytes`) and the
-//   lock of an avatar upload in flight (`avatar_pending_until`, owned by `avatar_lock`, a token only that
-//   upload holds), so a replacement frees exactly the bytes R2 replaces and concurrent uploads never free
-//   them twice. The daily reconcile corrects `avatar_bytes` from the sizes it lists.
+//   It also holds the user's avatar: the size of the current avatar's object (`avatar_bytes`), the lock of an
+//   avatar upload in flight (`avatar_pending_until`, owned by `avatar_lock`, a token only that upload holds),
+//   and the size the upload in flight replaces (`avatar_prev_bytes`), so a replacement frees exactly the bytes
+//   of the object it deletes, a failed one gives them back, and concurrent uploads never free them twice. Each
+//   avatar version has its own key (`avatars/<userId>/<version>`, config/attachments.ts). The daily reconcile
+//   corrects `avatar_bytes` from the sizes it lists.
 // - `sweep` (one row): the daily reconcile's schedule and its progress through `FILES.list`, with the
 //   pages listed so far (each a Class A operation, counted in `class_a_month` when the sweep ends).
 //
@@ -88,6 +90,14 @@ export const QUOTA_MIGRATIONS: readonly Migration[] = [
     up: (sql) => {
       sql.exec("ALTER TABLE user_uploads ADD COLUMN avatar_lock TEXT");
       sql.exec("ALTER TABLE user_uploads ADD COLUMN avatar_at INTEGER NOT NULL DEFAULT 0");
+    },
+  },
+  {
+    // Final review fix (2026-12-14): avatars get a key per version, so a failed replacement keeps the old
+    // avatar. The size the upload in flight replaces, given back if it fails.
+    version: 4,
+    up: (sql) => {
+      sql.exec("ALTER TABLE user_uploads ADD COLUMN avatar_prev_bytes INTEGER NOT NULL DEFAULT 0");
     },
   },
 ];
@@ -194,6 +204,7 @@ export function reserveUpload(
   const stored = Math.max(0, u.storedBytes - freed) + bytes;
   if (bytes > 0 && stored > limits.storageCapBytes) return refuse("storage");
   const avatarBytes = avatar ? bytes : (user?.avatar_bytes ?? 0);
+  const prevBytes = avatar ? freed : 0;
   const pendingUntil = avatar ? now + AVATAR_LOCK_MS : (user?.avatar_pending_until ?? 0);
   const lock = avatar ? crypto.randomUUID() : null;
   const rowsWritten = storage.transactionSync(
@@ -206,11 +217,13 @@ export function reserveUpload(
         uploadsDay: u.uploadsDay + 1,
       }) +
       sql.exec(
-        `INSERT INTO user_uploads (user_id, hour, count, avatar_bytes, avatar_pending_until, avatar_lock, avatar_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO user_uploads (user_id, hour, count, avatar_bytes, avatar_pending_until, avatar_lock, avatar_at, avatar_prev_bytes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id) DO UPDATE SET hour = excluded.hour, count = excluded.count,
            avatar_bytes = excluded.avatar_bytes, avatar_pending_until = excluded.avatar_pending_until,
            avatar_lock = CASE WHEN ? THEN excluded.avatar_lock ELSE avatar_lock END,
-           avatar_at = CASE WHEN ? THEN excluded.avatar_at ELSE avatar_at END`,
+           avatar_at = CASE WHEN ? THEN excluded.avatar_at ELSE avatar_at END,
+           avatar_prev_bytes = CASE WHEN ? THEN excluded.avatar_prev_bytes ELSE avatar_prev_bytes END`,
         userId,
         hour,
         userCount + 1,
@@ -218,6 +231,8 @@ export function reserveUpload(
         pendingUntil,
         lock,
         avatar ? now : 0,
+        prevBytes,
+        avatar ? 1 : 0,
         avatar ? 1 : 0,
         avatar ? 1 : 0,
       ).rowsWritten,
@@ -228,22 +243,30 @@ export function reserveUpload(
 /**
  * Returns a reservation's bytes after a failed put or add. Only the bytes: the upload still counts
  * against the rate limits and the month (a failed put may still have been a Class A operation, and
- * failing must not dodge a limit). 1 row. With `avatar`, a failed avatar upload whose key the route
- * deleted: if it still owns the lock, the user has no avatar left (`avatar_bytes` 0; the old size was
- * freed by the reservation) and the lock goes: 1 more row. An upload whose lock lapsed and was taken by a
- * newer one changes nothing of the newer one's.
+ * failing must not dodge a limit). 1 row. With `avatar`, a failed avatar upload, which deleted only its own
+ * version's key: if it still owns the lock, the previous avatar is still there, so the size its reservation
+ * freed (`avatar_prev_bytes`) is counted again and is the avatar's size once more, and the lock goes: 1 more
+ * row. An upload whose lock lapsed and was taken by a newer one changes nothing of the newer one's.
  */
 export function releaseUpload(storage: DurableObjectStorage, bytes: number, avatar?: AvatarLock): number {
   const sql = storage.sql;
   return storage.transactionSync(() => {
+    // The previous avatar's size when this upload still owns the lock (freed at its reservation); else null.
+    const owned =
+      avatar === undefined
+        ? undefined
+        : sql
+            .exec<{ prev: number }>("SELECT avatar_prev_bytes AS prev FROM user_uploads WHERE user_id = ? AND avatar_lock = ?", avatar.userId, avatar.lock)
+            .toArray()[0];
     let rows = sql.exec(
-      "UPDATE usage SET stored_bytes = max(0, stored_bytes - ?), reserved_total = max(0, reserved_total - ?) WHERE id = 1",
+      "UPDATE usage SET stored_bytes = max(0, stored_bytes - ? + ?), reserved_total = max(0, reserved_total - ?) WHERE id = 1",
       bytes,
+      owned?.prev ?? 0,
       bytes,
     ).rowsWritten;
-    if (avatar !== undefined) {
+    if (avatar !== undefined && owned !== undefined) {
       rows += sql.exec(
-        "UPDATE user_uploads SET avatar_bytes = 0, avatar_pending_until = 0, avatar_lock = NULL WHERE user_id = ? AND avatar_lock = ?",
+        "UPDATE user_uploads SET avatar_bytes = avatar_prev_bytes, avatar_prev_bytes = 0, avatar_pending_until = 0, avatar_lock = NULL WHERE user_id = ? AND avatar_lock = ?",
         avatar.userId,
         avatar.lock,
       ).rowsWritten;
@@ -258,7 +281,7 @@ export function releaseUpload(storage: DurableObjectStorage, bytes: number, avat
  */
 export function avatarStored(sql: SqlStorage, userId: string, lock: string): number {
   return sql.exec(
-    "UPDATE user_uploads SET avatar_pending_until = 0, avatar_lock = NULL WHERE user_id = ? AND avatar_lock = ?",
+    "UPDATE user_uploads SET avatar_pending_until = 0, avatar_lock = NULL, avatar_prev_bytes = 0 WHERE user_id = ? AND avatar_lock = ?",
     userId,
     lock,
   ).rowsWritten;
@@ -269,17 +292,25 @@ const AVATAR_PREFIX = "avatars/";
 /**
  * The reconcile's avatar correction for one list page: each listed avatar's recorded size becomes the size
  * R2 holds, unless an upload of it is in flight or was reserved after the list began (`listedAt`). Writes
- * a row only where the size was wrong.
+ * a row only where the size was wrong. Keys are `avatars/<userId>/<version>` (or `avatars/<userId>` from
+ * before versions); a user with several keys on the page (an old version whose delete failed) is corrected
+ * to the last one listed, the newest: versions are upload times of one length, and keys list in order.
  */
 function correctAvatars(sql: SqlStorage, objects: readonly { key: string; size: number }[], listedAt: number): number {
-  let rows = 0;
+  const sizes = new Map<string, number>();
   for (const o of objects) {
     if (!o.key.startsWith(AVATAR_PREFIX)) continue;
+    const rest = o.key.slice(AVATAR_PREFIX.length);
+    const slash = rest.indexOf("/");
+    sizes.set(slash < 0 ? rest : rest.slice(0, slash), o.size);
+  }
+  let rows = 0;
+  for (const [userId, size] of sizes) {
     rows += sql.exec(
       `UPDATE user_uploads SET avatar_bytes = ? WHERE user_id = ? AND avatar_bytes <> ? AND avatar_pending_until <= ? AND avatar_at < ?`,
-      o.size,
-      o.key.slice(AVATAR_PREFIX.length),
-      o.size,
+      size,
+      userId,
+      size,
       listedAt,
       listedAt,
     ).rowsWritten;

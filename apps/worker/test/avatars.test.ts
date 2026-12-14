@@ -36,6 +36,13 @@ const get = async (path: string, cookie: string, over: EnvOverrides = {}) =>
   app.fetch(new Request(`${ORIGIN}${path}`, { headers: { cookie } }), envWith(over));
 
 type Me = { user: { id: string; image: string | null; providerImage: string | null }; features: { attachments: boolean } };
+/** The user's avatar objects in R2, by key: one per version (`avatars/<userId>/<version>`). */
+async function objectsOf(userId: string): Promise<Record<string, number>> {
+  const listed = await env.FILES!.list({ prefix: `avatars/${userId}` });
+  return Object.fromEntries(listed.objects.map((o) => [o.key, o.size]));
+}
+const versionOf = (url: string) => Number(new URL(url, ORIGIN).searchParams.get("v"));
+
 const me = async (cookie: string, over: EnvOverrides = {}) => (await (await get("/api/me", cookie, over)).json()) as Me;
 const usage = () => runInDurableObject(quotaStub(env), (_i, state) => readUsage(state.storage.sql, Date.now()));
 
@@ -87,9 +94,9 @@ describe("avatars", () => {
     expect(old.status).toBe(200);
     expect(old.headers.get("content-type")).toBe("image/jpeg");
     expect((await me(cookie)).user.image).toBe(second);
-    // Stored bytes moved by the new size minus the old: one object, 500 bytes.
+    // Stored bytes moved by the new size minus the old: the old version's object was deleted, one is left.
     expect((await usage()).storedBytes).toBe(500);
-    expect((await env.FILES!.head(`avatars/${owner}`))?.size).toBe(500);
+    expect(await objectsOf(owner)).toEqual({ [`avatars/${owner}/${versionOf(second)}`]: 500 });
   });
 
   it("concurrent avatar uploads leave stored bytes equal to the size of the one remaining object", async () => {
@@ -119,19 +126,21 @@ describe("avatars", () => {
       expect(await r.json()).toEqual({ error: "avatar_upload_in_progress" });
     }
     open();
-    expect((await first).status).toBe(200);
-    expect((await env.FILES!.head(`avatars/${owner}`))!.size).toBe(100);
+    const won = await first;
+    expect(won.status).toBe(200);
+    const { image } = (await won.json()) as { image: string };
+    expect(await objectsOf(owner)).toEqual({ [`avatars/${owner}/${versionOf(image)}`]: 100 });
     expect((await usage()).storedBytes).toBe(100);
     // Unlocked: sequential replacements stay exact.
     await uploadAvatar(cookie, sampleFile(SIGNATURES.gif, 777));
     expect((await usage()).storedBytes).toBe(777);
   });
 
-  it("a failed avatar put leaves no avatar and no bytes counted, and unlocks", async () => {
+  it("a failed replacement keeps the current avatar, its bytes counted, and unlocks", async () => {
     const owner = uid("owner");
     await createWorkspace(owner);
     const cookie = (await signIn(owner)).cookie;
-    await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 600));
+    const current = await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 600));
     const real = env.FILES!;
     const failing = {
       put: async (key: string, value: ReadableStream) => {
@@ -143,12 +152,29 @@ describe("avatars", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await putAvatar(cookie, sampleFile(SIGNATURES.png, 300), { FILES: failing })).status).toBe(502);
     expect(spy).toHaveBeenCalled();
-    expect(await env.FILES!.head(`avatars/${owner}`)).toBeNull();
-    expect((await usage()).storedBytes).toBe(0);
-    expect((await me(cookie)).user.image).toBeNull();
-    // Not locked: the next upload goes through and counts from zero.
-    await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 250));
+    // Only the failed upload's own key went: the current avatar is still served, and still counted.
+    expect(await objectsOf(owner)).toEqual({ [`avatars/${owner}/${versionOf(current)}`]: 600 });
+    expect((await usage()).storedBytes).toBe(600);
+    expect((await me(cookie)).user.image).toBe(current);
+    expect((await get(current, cookie)).status).toBe(200);
+    // Not locked: the next upload replaces it exactly.
+    const next = await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 250));
     expect((await usage()).storedBytes).toBe(250);
+    expect(await objectsOf(owner)).toEqual({ [`avatars/${owner}/${versionOf(next)}`]: 250 });
+  });
+
+  it("an avatar stored before versions had keys is still served, and its key goes on replacement", async () => {
+    const owner = uid("owner");
+    await createWorkspace(owner);
+    const cookie = (await signIn(owner)).cookie;
+    const bytes = sampleFile(SIGNATURES.png, 321);
+    await env.FILES!.put(`avatars/${owner}`, bytes, { httpMetadata: { contentType: "image/png" } });
+    await env.DB.prepare("UPDATE user SET avatar_version = 42, avatar_size = 321 WHERE id = ?").bind(owner).run();
+    const old = await get(`/api/avatars/${owner}?v=42`, cookie);
+    expect(old.status).toBe(200);
+    expect(new Uint8Array(await old.arrayBuffer())).toEqual(bytes);
+    const next = await uploadAvatar(cookie, sampleFile(SIGNATURES.png, 200));
+    expect(await objectsOf(owner)).toEqual({ [`avatars/${owner}/${versionOf(next)}`]: 200 });
   });
 
   it("avatar reads are counted, and at the cap answer 503", async () => {

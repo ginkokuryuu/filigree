@@ -115,7 +115,8 @@ describe("counters", () => {
       // Replacing 200 bytes with 50.
       const second = reserveUpload(s, "u1", 50, BIG, now, true);
       out.push(second.ok, stored());
-      // That upload fails: its key was deleted, so no avatar is left and nothing more is freed later.
+      // That upload fails: only its own version's key was deleted, so the 200-byte avatar is still there,
+      // counted again, and its size is the one a later replacement frees.
       releaseUpload(s, 50, { userId: "u1", lock: lockOf(second) });
       out.push(stored(), readAvatar(s.sql, "u1", now));
       // A lock whose outcome never came lapses.
@@ -132,8 +133,8 @@ describe("counters", () => {
       200,
       true,
       50,
-      0,
-      { bytes: 0, locked: false },
+      200,
+      { bytes: 200, locked: false },
       true,
       80,
     ]);
@@ -168,7 +169,8 @@ describe("counters", () => {
 
   it("the reconcile corrects each listed avatar's recorded size from R2, skipping one in flight", async () => {
     // u1's upload died before its put landed: 900 recorded, 400 still in R2. u2's upload is in flight.
-    await env.FILES!.put("avatars/u1", new Uint8Array(400));
+    // u1's avatar is at a versioned key; u2's at the key from before versions.
+    await env.FILES!.put("avatars/u1/1765000000000", new Uint8Array(400));
     await env.FILES!.put("avatars/u2", new Uint8Array(250));
     await inQuota((_i, state) => {
       const before = Date.now() - AVATAR_LOCK_MS - 1000;
@@ -188,6 +190,19 @@ describe("counters", () => {
     // The sweep counted u2 as the 250 R2 held (its upload was in flight: a bounded under-count, decision
     // 0006); u1 now frees its real 400.
     expect((await usage()).storedBytes).toBe(400 + 250 - 400 + 100);
+  });
+
+  it("the reconcile takes a user's newest avatar version when an older one was left behind", async () => {
+    // An older version whose delete failed, and the current one.
+    await env.FILES!.put("avatars/u5/1765000000000", new Uint8Array(700));
+    await env.FILES!.put("avatars/u5/1765000009999", new Uint8Array(150));
+    await inQuota((_i, state) => {
+      const before = Date.now() - AVATAR_LOCK_MS - 1000;
+      const r = reserveUpload(state.storage, "u5", 999, BIG, before, true);
+      avatarStored(state.storage.sql, "u5", r.ok ? r.lock! : "");
+    });
+    await inQuota((_i, state) => sweepPage(state.storage, env.FILES!, Date.now()));
+    expect(await inQuota((_i, state) => readAvatar(state.storage.sql, "u5", Date.now()))).toEqual({ bytes: 150, locked: false });
   });
 
   it("rows written stay in budget (the quota object's rows per upload, release, removal and flush)", async () => {
