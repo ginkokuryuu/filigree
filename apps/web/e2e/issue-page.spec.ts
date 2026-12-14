@@ -385,9 +385,63 @@ test("paste into the comment uploads once", async ({ team }) => {
   expect(posts).toBe(1);
 });
 
+test("a file dropped on the comment box uploads once and is referenced", async ({ team }) => {
+  const { a } = team;
+  await openNewIssue(team, "Drop a screenshot", [a]);
+  let posts = 0;
+  await a.page.route("**/attachments", async (route) => {
+    if (route.request().method() === "POST") posts++;
+    await route.continue();
+  });
+  const box = composer(a.page);
+  await box.evaluate((el, bytes) => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array(bytes)], "dropped.png", { type: "image/png" }));
+    el.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+  }, [...PNG]);
+  await expect(box).toHaveValue(/^!\[dropped\.png\]\(\/api\/w\/[^/]+\/files\/[^)]+\)\n$/, { timeout: 10_000 });
+  await expect(attachments(a.page).getByRole("listitem")).toHaveCount(1);
+  expect(posts).toBe(1);
+});
+
+test("the viewer steps between attachments with the arrow keys", async ({ team }) => {
+  const { a } = team;
+  await openNewIssue(team, "Step through files", [a]);
+  const input = attachments(a.page).locator('input[type="file"]');
+  await input.setInputFiles({ name: "first.png", mimeType: "image/png", buffer: PNG });
+  await expect(attachments(a.page).getByRole("img", { name: "first.png" })).toBeVisible({ timeout: 10_000 });
+  await input.setInputFiles({ name: "second.png", mimeType: "image/png", buffer: PNG });
+  await expect(attachments(a.page).getByRole("img", { name: "second.png" })).toBeVisible({ timeout: 10_000 });
+  await attachments(a.page).getByRole("img", { name: "first.png" }).click();
+  await expect(a.page.getByRole("dialog", { name: "first.png" })).toBeVisible();
+  await a.page.keyboard.press("ArrowRight");
+  await expect(a.page.getByRole("dialog", { name: "second.png" })).toBeVisible();
+  await a.page.keyboard.press("ArrowLeft");
+  await expect(a.page.getByRole("dialog", { name: "first.png" })).toBeVisible();
+});
+
+test("the viewer header fits a phone", async ({ team }) => {
+  const { a } = team;
+  await openNewIssue(team, "Viewer on a phone", [a]);
+  await attachments(a.page).locator('input[type="file"]').setInputFiles({ name: "a-fairly-long-screenshot-name.png", mimeType: "image/png", buffer: PNG });
+  await expect(attachments(a.page).getByRole("img", { name: "a-fairly-long-screenshot-name.png" })).toBeVisible({ timeout: 10_000 });
+  // Narrowed once the page is open: the phone layout has its own navigation, which is not under test here.
+  await a.page.setViewportSize({ width: 375, height: 700 });
+  await attachments(a.page).getByRole("img", { name: "a-fairly-long-screenshot-name.png" }).click();
+  const viewer = a.page.getByRole("dialog", { name: "a-fairly-long-screenshot-name.png" });
+  await expect(viewer).toBeVisible();
+  const close = await viewer.getByRole("button", { name: "Close" }).boundingBox();
+  const dialog = await viewer.boundingBox();
+  expect(close!.x).toBeGreaterThanOrEqual(dialog!.x);
+  expect(close!.x + close!.width).toBeLessThanOrEqual(dialog!.x + dialog!.width);
+  expect(close!.x + close!.width).toBeLessThanOrEqual(375);
+  const title = await viewer.getByRole("heading", { name: "a-fairly-long-screenshot-name.png" }).boundingBox();
+  expect(title!.width).toBeGreaterThan(100);
+});
+
 test("attach files button in the comment box", async ({ team }) => {
   const { a } = team;
   await openNewIssue(team, "Attach from the comment", [a]);
-  await a.page.getByLabel("Attach files to comment").setInputFiles({ name: "clip.png", mimeType: "image/png", buffer: PNG });
+  await a.page.getByLabel("Attach files to the comment").setInputFiles({ name: "clip.png", mimeType: "image/png", buffer: PNG });
   await expect(composer(a.page)).toHaveValue(/^!\[clip\.png\]\(\/api\/w\/[^/]+\/files\/[^)]+\)\n$/, { timeout: 10_000 });
 });
