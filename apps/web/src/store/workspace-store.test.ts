@@ -702,6 +702,32 @@ describe("workspace store", () => {
     expect(store.labelIds.size).toBe(0);
   });
 
+  it("a change the snapshot already holds as the server's activity row derives no second line", async () => {
+    const { store } = await newStore();
+    const actor = JSON.stringify({ userId: "u2", via: null });
+    // An edit and a label add committed after i1's issue page but before its activity pages: the snapshot
+    // holds the old issue row and links, and the server's rows for both changes (random ids).
+    const stateRow: Activity = { id: crypto.randomUUID(), issueId: "i1", projectId: "p1", actor, field: "stateId", fromValue: JSON.stringify("s2"), toValue: JSON.stringify("s3"), createdAt: 50 };
+    const labelRow: Activity = { id: crypto.randomUUID(), issueId: "i1", projectId: "p1", actor, field: "labels", fromValue: "[]", toValue: JSON.stringify(["l2"]), createdAt: 60 };
+    const snap = fullSnapshot();
+    snap.entities.push({ entity: "label", rows: [{ ...bug }, { ...docs }] }, { entity: "activity", rows: [{ ...stateRow }, { ...labelRow }] });
+    store.loadSnapshotPage(snap);
+    // The catch-up from page 1's syncId brings the same changes.
+    store.applyChanges(W, [
+      change({ syncId: 11, action: "update", data: { stateId: "s3", updatedAt: 50 } }),
+      change({ syncId: 12, action: "update", data: { updatedAt: 60 } }),
+      change({ syncId: 13, action: "insert", entity: "issue_label", entityId: "i1 l2", data: { issueId: "i1", labelId: "l2", projectId: "p1" } }),
+      // A later change the snapshot does not hold still gets its line.
+      change({ syncId: 14, action: "update", data: { stateId: "s2", updatedAt: 70 } }),
+    ]);
+    const lines = store.activityOf("i1").sort((a, b) => a.createdAt - b.createdAt);
+    expect(lines.map((l) => [l.id, l.field, l.createdAt])).toEqual([
+      [stateRow.id, "stateId", 50],
+      [labelRow.id, "labels", 60],
+      ["14:stateId", "stateId", 70],
+    ]);
+  });
+
   it("the store derives no line and keeps updatedAt for a sortOrder-only patch", async () => {
     const { store } = await newStore();
     store.loadSnapshotPage(fullSnapshot());

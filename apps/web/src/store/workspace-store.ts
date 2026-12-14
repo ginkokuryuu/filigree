@@ -107,6 +107,8 @@ const entitySets = (): EntitySets =>
 
 /** The issue fields `activity` records from an issue `update` change; `labels` comes from label links. */
 const FIELD_LINES: readonly ActivityField[] = ["stateId", "assigneeId", "priority", "title", "description"];
+/** The id of a line the store derived from a change (`<syncId>:<field>`), never a server row's UUID. */
+const DERIVED_LINE_ID = /^\d+:/;
 
 /** Entity identity (1.2): see `Change` in @filigree/sync. */
 function identityOf(entity: EntityName, row: Row): string {
@@ -802,9 +804,45 @@ export class WorkspaceStore {
     pass.touch(entity, id);
   }
 
-  /** One derived activity line (a confirmed row of `object`, so a resnapshot drops it with the rest). */
+  /**
+   * One derived activity line (a confirmed row of `object`, so a resnapshot drops it with the rest), unless the
+   * issue already holds the server's row for the same change. Snapshot pages are not one read: an edit that
+   * commits after its issue's page but before the activity pages arrives in the snapshot as the server's row
+   * and again in the catch-up as a change, which would derive a second line (final review 2026-12-14). The
+   * server's `created_at` is the transaction's time, which is also the change's `updatedAt`, so the same field,
+   * time, actor and values are the same change.
+   */
   private putLine(pass: Pass, object: ObjectName, line: Activity): void {
+    if (this.hasServerLine(line)) return;
     this.putRow(pass, object, "activity", identityOf("activity", line as unknown as Row), line as unknown as Row);
+  }
+
+  private hasServerLine(line: Activity): boolean {
+    const ids = this.byIssue.activity.get(line.issueId);
+    if (ids === undefined) return false;
+    const actorOf = (json: string) => {
+      try {
+        return (JSON.parse(json) as { userId?: unknown }).userId;
+      } catch {
+        return undefined;
+      }
+    };
+    for (const id of ids) {
+      const row = this.confirmed.activity.get(id)?.row as Activity | undefined;
+      if (
+        row !== undefined &&
+        // The server's rows only (a UUID); a derived line's id is `<syncId>:<field>`.
+        !DERIVED_LINE_ID.test(row.id) &&
+        row.field === line.field &&
+        row.createdAt === line.createdAt &&
+        row.fromValue === line.fromValue &&
+        row.toValue === line.toValue &&
+        actorOf(row.actor) === actorOf(line.actor)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** The lines of an issue `update` change: one per field whose value it changes. */
