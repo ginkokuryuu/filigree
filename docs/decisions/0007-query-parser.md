@@ -1,6 +1,6 @@
 # 0007: Query parser
 
-Status: decided 2026-12-14 (spike), controller ruling; user may override. Evidence: `spikes/query-parser/` (code, and raw results in `spikes/query-parser/results/`).
+Status: decided 2026-12-14 (spike + controller ruling); plan edits applied in commit `docs(plan): phase 3 pre-flight rulings and decision 0007`; user may override. Evidence: `spikes/query-parser/` (code, and raw results in `spikes/query-parser/results/`).
 
 ## Question
 
