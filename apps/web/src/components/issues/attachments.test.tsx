@@ -7,7 +7,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMe } from "@/lib/session";
 import { WorkspaceRuntimeProvider, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
-import { AttachmentDropZone, IssueAttachments } from "./attachments";
+import { AttachmentDropZone, IssueAttachments, REMOVE_UNDO_MS } from "./attachments";
+
+/** The "Attachment removed · Undo" toasts shown, with their Undo. */
+const undoToasts: { message: string; undo: () => void }[] = [];
+vi.mock("sonner", async (importOriginal) => {
+  const real = await importOriginal<typeof import("sonner")>();
+  const shown = Object.assign(
+    (message: string, opts?: { action?: { onClick: () => void } }) => {
+      if (opts?.action) undoToasts.push({ message, undo: () => opts.action!.onClick() });
+      return undoToasts.length;
+    },
+    real.toast,
+  );
+  return { ...real, toast: shown };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -75,6 +89,7 @@ function paste(files: File[], types = ["Files"], target: Element = host.querySel
 }
 
 beforeEach(() => {
+  undoToasts.length = 0;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -115,7 +130,7 @@ describe("attachments", () => {
     expect(error).toHaveBeenCalledWith("That file is over 10 MB. Choose a smaller one.");
   });
 
-  it("shows images inline, plays video, links other files, and removes through attachment.remove", () => {
+  it("shows images inline, plays video, links other files, and removes through attachment.remove after Undo's window", () => {
     session(true);
     render([
       file({ id: "a1", name: "shot.png", contentType: "image/png" }),
@@ -129,9 +144,41 @@ describe("attachments", () => {
     expect(host.textContent).toContain("3.0 MB");
     expect(host.textContent).toContain("Ana Ruiz");
 
+    vi.useFakeTimers();
     const remove = host.querySelector<HTMLButtonElement>('button[aria-label="Remove spec.pdf"]')!;
     act(() => remove.click());
+    // Hidden at once; nothing sent until the window ends.
+    expect(host.textContent).not.toContain("spec.pdf");
+    expect(mutate).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(REMOVE_UNDO_MS - 1));
+    expect(mutate).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(1));
     expect(mutate).toHaveBeenCalledWith([{ kind: "attachment.remove", attachmentId: "a3" }]);
+    vi.useRealTimers();
+  });
+
+  it("Undo shows the file again and sends nothing", () => {
+    session(true);
+    vi.useFakeTimers();
+    render([file({ id: "a4", name: "keep.pdf", contentType: "application/pdf" })]);
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Remove keep.pdf"]')!.click());
+    expect(host.textContent).not.toContain("keep.pdf");
+    expect(undoToasts).toHaveLength(1);
+    expect(undoToasts[0]!.message).toBe("Attachment removed");
+    act(() => undoToasts[0]!.undo());
+    expect(host.textContent).toContain("keep.pdf");
+    act(() => void vi.advanceTimersByTime(REMOVE_UNDO_MS * 2));
+    expect(mutate).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it("leaving the issue sends a pending removal at once", () => {
+    session(true);
+    render([file({ id: "a5", name: "gone.pdf", contentType: "application/pdf" })]);
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Remove gone.pdf"]')!.click());
+    expect(mutate).not.toHaveBeenCalled();
+    act(() => root.render(<p>Another page</p>));
+    expect(mutate).toHaveBeenCalledWith([{ kind: "attachment.remove", attachmentId: "a5" }]);
   });
 
   it("a finished upload's row goes once its attachment arrives, and a removal never brings it back", async () => {

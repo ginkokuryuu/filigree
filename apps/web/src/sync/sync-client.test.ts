@@ -302,6 +302,10 @@ describe("sync client", () => {
       ]),
     );
     expect(client.loadProgress).toEqual({ pages: 0, done: false });
+    // Before the first connection it is connecting, never offline (no "Offline" flash on open), and it has not
+    // been live, so the footer reads "Connecting", not "Reconnecting".
+    expect(client.status).toBe("connecting");
+    expect(client.hasBeenLive).toBe(false);
 
     await client.start();
 

@@ -194,7 +194,11 @@ interface Backfill {
 export type NotificationsState = "idle" | "loading" | "failed" | "done";
 
 export class SyncClient {
-  private currentStatus: SyncStatus = "offline";
+  // `connecting` from the start (final review 2026-12-14): until the first connection, nothing says "Offline",
+  // which the client has not found out yet. `stop()` sets `offline`.
+  private currentStatus: SyncStatus = "connecting";
+  /** Whether this client has been `live` once, so a later `connecting` is a reconnection. */
+  private wasLive = false;
   private progress: LoadProgress = { pages: 0, done: false };
   private notificationState: NotificationsState = "idle";
   private loadingOlderNotifications = false;
@@ -263,6 +267,11 @@ export class SyncClient {
   /** Observable. */
   get status(): SyncStatus {
     return this.currentStatus;
+  }
+
+  /** Whether the client has been live once (it changes only with `status`, which is observable). */
+  get hasBeenLive(): boolean {
+    return this.wasLive;
   }
 
   /** Observable: first-load progress, for the sync status (a `large` snapshot is about 160 pages). */
@@ -1073,6 +1082,7 @@ export class SyncClient {
   }
 
   private setStatus(status: SyncStatus): void {
+    if (status === "live") this.wasLive = true;
     if (this.currentStatus !== status) runInAction(() => (this.currentStatus = status));
   }
 

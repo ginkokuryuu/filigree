@@ -165,7 +165,8 @@ describe("session and local data", () => {
     // ...but nothing syncs while the server has not answered,
     expect(net.snapshotRequests).toEqual([]);
     expect(net.sockets).toEqual([]);
-    expect(runtime.client.status).toBe("offline");
+    // (`connecting` from the start: the footer never says "Offline" before the first connection.)
+    expect(runtime.client.status).toBe("connecting");
 
     // nor when it fails (here a 503, which is retried later).
     answer(new Response(null, { status: 503 }));
