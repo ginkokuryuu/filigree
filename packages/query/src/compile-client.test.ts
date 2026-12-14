@@ -74,6 +74,13 @@ describe("tokenize", () => {
     expect(tokenize("ΣΟΦΙΑ Москва")).toEqual(["σοφια", "москва"]);
     expect(tokenize("\u{10400}")).toEqual(["\u{10428}"]);
   });
+
+  it("tokenizes a 200,000-character unspaced run without throwing", () => {
+    const run = "É".repeat(200_000); // non-ASCII, so every codepoint is folded
+    const tokens = tokenize(run);
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]).toBe("e".repeat(200_000));
+  });
 });
 
 describe("compileToPredicate", () => {

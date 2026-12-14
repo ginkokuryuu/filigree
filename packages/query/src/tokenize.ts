@@ -12,7 +12,8 @@
 // - A codepoint the old tables do not list (category 0, e.g. most emoji after Unicode 6.1, U+1F774 onwards)
 //   counts as a token character, because unicode61 always sets category 0 in its token-category mask.
 // - Case folding covers only the BMP plus Deseret (U+10400..U+10427).
-// - Diacritics fold with SQLite's table (`remove_diacritics 2` includes ø -> o and ł -> l, which NFD leaves).
+// - Diacritics fold with SQLite's table, not NFD: it keeps ø and ł (as NFD does), but also keeps the Greek
+//   tonos and Cyrillic й/ё, which NFD would strip, and folds ς -> σ and ſ -> s (checked against SQLite 3.54.0).
 // - A combining mark in U+0300..U+0331 (the table's diacritics) inside a token is dropped; at the start of a
 //   token it is a separator. A lone surrogate is a separator (SQLite receives it as U+FFFD).
 
@@ -160,15 +161,24 @@ function fold(c: number): number {
   return c;
 }
 
+/** Codepoints per String.fromCodePoint call: spreading a whole token would overflow the stack on a long one. */
+const CHUNK = 4096;
+
 function foldToken(text: string, start: number, end: number): string {
+  let out = "";
   const cps: number[] = [];
   for (let i = start; i < end; ) {
     const cp = text.codePointAt(i)!;
     i += cp > 0xffff ? 2 : 1;
     const f = fold(cp);
-    if (f !== 0) cps.push(f);
+    if (f === 0) continue;
+    cps.push(f);
+    if (cps.length === CHUNK) {
+      out += String.fromCodePoint(...cps);
+      cps.length = 0;
+    }
   }
-  return String.fromCodePoint(...cps);
+  return out + String.fromCodePoint(...cps);
 }
 
 /**
