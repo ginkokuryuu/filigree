@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileFacetSql, compileToSql, hasFreeText, SEARCH_MAX_OFFSET } from "./compile-sql";
+import { compileFacetSql, compileToSql, hasFreeText, SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE, searchPaging } from "./compile-sql";
 import { parseQuery } from "./parse";
 import { memberNameIndex, resolveQuery, type ResolveContext, type ResolvedQuery } from "./resolve";
 
@@ -222,6 +222,31 @@ describe("compileToSql", () => {
     expect(() => compileToSql(resolve("x"), { ...opts, projectIds: [] })).toThrow(RangeError);
     expect(() => compileToSql(resolve("x"), { ...opts, limit: 0 })).toThrow(RangeError);
   });
+
+  it("searchPaging is the paging rule compileToSql applies", () => {
+    expect(SEARCH_PAGE_SIZE).toBe(50);
+    // Free text anywhere pages by offset, with or without the rank join; none pages by keyset.
+    for (const q of ["login", "-login", "login or state: open", "WEB-12", "state: open login"]) {
+      expect(searchPaging(resolve(q)), q).toBe("offset");
+      expect(() => sqlOf(q, { offset: 50 }), q).not.toThrow();
+      expect(() => sqlOf(q, { after: { updatedAt: 1, id: "x" } }), q).toThrow(RangeError);
+    }
+    // A term with no tokens is no free text.
+    for (const q of ["", "state: open", "-label: bug", "!!!", "state: open !!!"]) {
+      expect(searchPaging(resolve(q)), q).toBe("keyset");
+      expect(() => sqlOf(q, { after: { updatedAt: 1, id: "x" } }), q).not.toThrow();
+      expect(() => sqlOf(q, { offset: 50 }), q).toThrow(RangeError);
+    }
+  });
+
+  it("withRank selects the bm25 rank of a ranked query only", () => {
+    expect(sqlOf("login", { withRank: true }).sql).toMatch(/^SELECT i\.\*, f\.rank AS search_rank FROM issues i\n/);
+    expect(sqlOf("login").sql).toMatch(/^SELECT i\.\* FROM issues i\n/);
+    // No join, no rank: the column is left out.
+    expect(sqlOf("-login", { withRank: true }).sql).toMatch(/^SELECT i\.\* FROM issues i\n/);
+    expect(sqlOf("state: open", { withRank: true }).sql).toMatch(/^SELECT i\.\* FROM issues i\n/);
+    expect(sqlOf("login", { withRank: true }).params).toEqual(sqlOf("login").params);
+  });
 });
 
 describe("compileFacetSql", () => {
@@ -238,12 +263,12 @@ describe("compileFacetSql", () => {
         "  AND i.archived_at IS NULL",
         "  AND i.state_id = ?",
         "  AND f.issues_fts MATCH ?",
-        "GROUP BY i.state_id",
+        "GROUP BY +i.state_id",
       ].join("\n"),
     );
     expect(state.params).toEqual(base.params);
-    expect(compileFacetSql(q, "assignee", opts).sql).toMatch(/^SELECT i\.assignee_id AS value[\s\S]*GROUP BY i\.assignee_id$/);
-    expect(compileFacetSql(q, "priority", opts).sql).toMatch(/GROUP BY i\.priority$/);
+    expect(compileFacetSql(q, "assignee", opts).sql).toMatch(/^SELECT i\.assignee_id AS value[\s\S]*GROUP BY \+i\.assignee_id$/);
+    expect(compileFacetSql(q, "priority", opts).sql).toMatch(/GROUP BY \+i\.priority$/);
     const label = compileFacetSql(resolve("state: open"), "label", { ...opts, includeArchived: true });
     expect(label.sql).toBe(
       [
@@ -252,7 +277,7 @@ describe("compileFacetSql", () => {
         "WHERE i.project_id IN (?, ?)",
         "  AND i.deleted_at IS NULL",
         "  AND i.state_id = ?",
-        "GROUP BY il.label_id",
+        "GROUP BY +il.label_id",
       ].join("\n"),
     );
   });

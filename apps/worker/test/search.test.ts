@@ -1,0 +1,407 @@
+// Task 3.6: the search API and facets. `GET /api/w/:id/search` and `GET /api/w/:id/facets` go through
+// `cross-project.ts` (`searchAcrossProjects`, `facetsAcrossProjects`) to the object's `search` and `facets` RPCs,
+// which resolve the query against the object's own tables, keep to the projects the actor can see and run the
+// Task 3.4 SQL. Structured queries page by keyset, free text by offset up to the 500-result cap.
+import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { parseQuery, SEARCH_PAGE_SIZE, type FacetField, type QueryNode } from "@filigree/query";
+import { PROTOCOL_HEADER, PROTOCOL_VERSION, type Actor, type Op, type Transaction } from "@filigree/sync";
+import { describe, expect, it } from "vitest";
+import {
+  decodeSearchCursor,
+  encodeSearchCursor,
+  facetsAcrossProjects,
+  mergeFacetCounts,
+  mergeSearchPages,
+  searchAcrossProjects,
+  workspaceStub,
+  type SearchPage,
+} from "../src/workspace/cross-project";
+import { migrate } from "../src/workspace/migrate";
+import { WORKSPACE_MIGRATIONS } from "../src/workspace/schema";
+import type { FacetCount, HostCursor, HostSearchPage, SearchIssue } from "../src/workspace/search";
+import { addMember, addProject, createWorkspace, okSubmit, ORIGIN, signIn, undoV9, type Stub } from "./helpers";
+
+const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+const as = (userId: string): Actor => ({ userId, via: null });
+const tx = (projectId: string, ...ops: Op[]): Transaction => ({ id: crypto.randomUUID(), projectId, ops });
+
+type Ws = { owner: string; cookie: string; workspaceId: string; projectId: string; stub: Stub };
+
+async function setup(): Promise<Ws> {
+  const owner = uid("owner");
+  const { workspaceId, projectId } = await createWorkspace(owner);
+  const { cookie } = await signIn(owner);
+  return { owner, cookie, workspaceId, projectId, stub: workspaceStub(env, workspaceId) };
+}
+
+type NewIssue = {
+  title: string;
+  description?: string;
+  updatedAt?: number;
+  projectId?: string;
+  archived?: boolean;
+  labels?: string[];
+};
+
+/**
+ * Issues written straight into the object's tables (the v9 triggers index them), numbered on from the project's
+ * highest, in the project's Todo state. Returns their ids in order.
+ */
+async function insertIssues(ws: Ws, issues: NewIssue[]): Promise<string[]> {
+  return runInDurableObject(ws.stub, (_i, state) => {
+    const sql = state.storage.sql;
+    return issues.map((it) => {
+      const projectId = it.projectId ?? ws.projectId;
+      const number = sql.exec<{ n: number }>("SELECT COALESCE(MAX(number), 0) + 1 AS n FROM issues WHERE project_id = ?", projectId).one().n;
+      const stateId = sql.exec<{ id: string }>("SELECT id FROM workflow_states WHERE project_id = ? ORDER BY name = 'Todo' DESC, position LIMIT 1", projectId).one().id;
+      const id = crypto.randomUUID();
+      const at = it.updatedAt ?? 1_000;
+      sql.exec(
+        `INSERT INTO issues (id, project_id, number, title, description, state_id, assignee_id, creator_id, created_at, updated_at, priority, archived_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 0, ?)`,
+        id,
+        projectId,
+        number,
+        it.title,
+        it.description ?? "",
+        stateId,
+        ws.owner,
+        at,
+        at,
+        it.archived ? at : null,
+      );
+      for (const labelId of it.labels ?? []) sql.exec("INSERT INTO issue_labels (issue_id, label_id, project_id) VALUES (?, ?, ?)", id, labelId, projectId);
+      return id;
+    });
+  });
+}
+
+async function insertLabel(ws: Ws, name: string): Promise<string> {
+  const id = crypto.randomUUID();
+  await runInDurableObject(ws.stub, (_i, state) => {
+    state.storage.sql.exec("INSERT INTO labels (id, name, color, archived_at) VALUES (?, ?, 'blue', NULL)", id, name);
+  });
+  return id;
+}
+
+function ast(q: string): QueryNode {
+  const parsed = parseQuery(q);
+  if (!parsed.ok) throw new Error(`${q}: ${parsed.error.message}`);
+  return parsed.ast;
+}
+
+/** A GET as the web app sends it: the session cookie and the protocol header. */
+function get(ws: Ws, path: string, params: Record<string, string>, cookie: string | null = ws.cookie): Promise<Response> {
+  const url = new URL(`${ORIGIN}/api/w/${ws.workspaceId}/${path}`);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  const headers: Record<string, string> = { [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) };
+  if (cookie !== null) headers.cookie = cookie;
+  return exports.default.fetch(new Request(url, { headers }));
+}
+
+async function searchPage(ws: Ws, q: string, cursor?: string, cookie?: string): Promise<SearchPage> {
+  const res = await get(ws, "search", { q, ...(cursor === undefined ? {} : { cursor }) }, cookie);
+  expect(res.status, await res.clone().text()).toBe(200);
+  return res.json();
+}
+
+/** Every page of a search through the route: the issues of each page and the last page's `capped`. */
+async function allPages(ws: Ws, q: string, cookie?: string): Promise<{ pages: SearchIssue[][]; capped: boolean }> {
+  const pages: SearchIssue[][] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await searchPage(ws, q, cursor, cookie);
+    pages.push(page.issues);
+    if (page.nextCursor === null) return { pages, capped: page.capped };
+    expect(page.capped).toBe(false);
+    cursor = page.nextCursor;
+    expect(pages.length).toBeLessThan(20);
+  }
+}
+
+const ids = (issues: readonly { id: string }[]) => issues.map((i) => i.id);
+
+/** Remigrates the object from v8, as a deploy finds it: the index is empty and the backfill pending. */
+async function remigrate(stub: Stub): Promise<void> {
+  await runInDurableObject(stub, (_i, state) => {
+    const sql = state.storage.sql;
+    undoV9(sql);
+    sql.exec("UPDATE meta SET value = '8' WHERE key = 'schema_version'");
+    migrate(state.storage, WORKSPACE_MIGRATIONS);
+  });
+}
+
+describe("search API", () => {
+  it("structured queries page by keyset, newest first, with each issue's key", async () => {
+    const ws = await setup();
+    // 120 issues, updated at 60 distinct times (so ties are broken by id).
+    const made = await insertIssues(ws, Array.from({ length: 120 }, (_, i) => ({ title: `Issue ${i}`, updatedAt: 10_000 + (i % 60) })));
+    const { pages, capped } = await allPages(ws, "state: Todo");
+    expect(pages.map((p) => p.length)).toEqual([50, 50, 20]);
+    expect(capped).toBe(false);
+    const all = pages.flat();
+    expect(new Set(ids(all)).size).toBe(120);
+    expect(new Set(ids(all))).toEqual(new Set(made));
+    const sorted = [...all].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    expect(ids(all)).toEqual(ids(sorted));
+    for (const issue of all) expect(issue.key).toBe(`WEB-${issue.number}`);
+    expect(all[0]).toMatchObject({ projectId: ws.projectId, deletedAt: null, archivedAt: null });
+
+    // An edit between pages moves the issue to the front; the keyset neither repeats nor skips the others.
+    const first = await searchPage(ws, "state: Todo");
+    const moved = first.issues[10]!;
+    await runInDurableObject(ws.stub, (_i, state) => {
+      state.storage.sql.exec("UPDATE issues SET updated_at = 99999 WHERE id = ?", moved.id);
+    });
+    const second = await searchPage(ws, "state: Todo", first.nextCursor!);
+    expect(ids(second.issues)).not.toContain(moved.id);
+    expect(ids(second.issues).some((id) => ids(first.issues).includes(id))).toBe(false);
+  });
+
+  it("free-text queries page by offset and stop at the 500-result cap", async () => {
+    const ws = await setup();
+    await insertIssues(ws, Array.from({ length: 120 }, (_, i) => ({ title: `Widget ${i}`, description: i % 3 === 0 ? "widget widget" : "" })));
+    await insertIssues(ws, Array.from({ length: 10 }, (_, i) => ({ title: `Gadget ${i}` })));
+    const { pages, capped } = await allPages(ws, "widget");
+    expect(pages.map((p) => p.length)).toEqual([50, 50, 20]);
+    expect(capped).toBe(false);
+    expect(new Set(ids(pages.flat())).size).toBe(120);
+    // Ranked: the issues that say "widget" three times come first.
+    expect(pages[0]!.slice(0, 40).every((i) => Number(i.title.split(" ")[1]) % 3 === 0)).toBe(true);
+    // Free text only under `not` (no rank) still pages by offset, newest first.
+    const negated = await allPages(ws, "-widget");
+    expect(negated.pages.map((p) => p.length)).toEqual([10]);
+
+    // 520 matches: 10 pages of 50, then `capped` and no cursor.
+    const big = await setup();
+    await insertIssues(big, Array.from({ length: 520 }, (_, i) => ({ title: `Sprocket ${i}`, updatedAt: i })));
+    const capping = await allPages(big, "sprocket");
+    expect(capping.pages).toHaveLength(10);
+    expect(capping.pages.every((p) => p.length === SEARCH_PAGE_SIZE)).toBe(true);
+    expect(new Set(ids(capping.pages.flat())).size).toBe(500);
+    expect(capping.capped).toBe(true);
+  });
+
+  it("only visible projects are searched", async () => {
+    const ws = await setup();
+    const stranger = uid("member");
+    const insider = uid("member");
+    const strangerCookie = await addMember(ws.workspaceId, stranger);
+    const insiderCookie = await addMember(ws.workspaceId, insider);
+    const secret = await addProject(ws.workspaceId, "SECRET", "private", [insider]);
+    const [open] = await insertIssues(ws, [{ title: "Shared widget" }]);
+    const [hidden] = await insertIssues(ws, [{ title: "Hidden widget", projectId: secret }]);
+    for (const q of ["widget", "", "state: Todo"]) {
+      expect(ids((await searchPage(ws, q, undefined, strangerCookie)).issues), q).toEqual([open]);
+      expect(new Set(ids((await searchPage(ws, q, undefined, insiderCookie)).issues)), q).toEqual(new Set([open, hidden]));
+      expect(new Set(ids((await searchPage(ws, q)).issues)), q).toEqual(new Set([open, hidden])); // the owner
+    }
+    const hiddenIssue = (await searchPage(ws, "hidden", undefined, insiderCookie)).issues[0]!;
+    expect(hiddenIssue.key).toBe("SECRET-1");
+    // Facets too.
+    const facets = await facetsAcrossProjects(env, ws.workspaceId, as(stranger), ast(""), { projectIds: null, field: "priority" });
+    expect(facets).toEqual({ counts: [{ id: "0", count: 1 }] });
+  });
+
+  it("a project the actor cannot see gives no results, not an error", async () => {
+    const ws = await setup();
+    const stranger = uid("member");
+    const strangerCookie = await addMember(ws.workspaceId, stranger);
+    const secret = await addProject(ws.workspaceId, "SECRET", "private", []);
+    await insertIssues(ws, [{ title: "Hidden widget", projectId: secret }, { title: "Open widget" }]);
+    const actor = as(stranger);
+    // An explicit list naming it is intersected away: an empty result.
+    for (const q of ["", "widget", "state: Todo"]) {
+      expect(await searchAcrossProjects(env, ws.workspaceId, actor, ast(q), { projectIds: [secret], cursor: null })).toEqual({ issues: [], nextCursor: null, capped: false });
+      expect(await facetsAcrossProjects(env, ws.workspaceId, actor, ast(q), { projectIds: [secret], field: "state" })).toEqual({ counts: [] });
+    }
+    // Named in the query: the same answer as a project that does not exist (200, empty).
+    for (const q of ["project: SECRET", "SECRET-1", "project: NOPE"]) {
+      const res = await get(ws, "search", { q }, strangerCookie);
+      expect(res.status, q).toBe(200);
+      expect(((await res.json()) as SearchPage).issues, q).toEqual([]);
+    }
+    const facets = await get(ws, "facets", { q: "project: SECRET", field: "state" }, strangerCookie);
+    expect(facets.status).toBe(200);
+    expect(await facets.json()).toEqual({ counts: [] });
+  });
+
+  it("a parse error answers 400 with its offset", async () => {
+    const ws = await setup();
+    for (const path of ["search", "facets"]) {
+      const res = await get(ws, path, { q: "state: Todo (login", field: "state" });
+      expect(res.status, path).toBe(400);
+      const body = (await res.json()) as { error: { message: string; offset: number } };
+      expect(body.error.message, path).toEqual(expect.any(String));
+      expect(body.error.offset, path).toBe(18); // the end, where the ")" is missing
+    }
+  });
+
+  it("a bad cursor answers 400", async () => {
+    const ws = await setup();
+    await insertIssues(ws, Array.from({ length: 60 }, (_, i) => ({ title: `Widget ${i}`, updatedAt: i })));
+    const keyset = (await searchPage(ws, "")).nextCursor!;
+    const offset = (await searchPage(ws, "widget")).nextCursor!;
+    const object = Object.keys(decodeSearchCursor(keyset)!)[0]!;
+    const forged = (payload: unknown) => btoa(JSON.stringify(payload)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const bad: [string, string][] = [
+      ["", "garbage"],
+      ["", "!!!"],
+      ["", forged({ v: 2, h: { [object]: null } })], // another version
+      ["", forged({ v: 1, h: { [object]: { o: 51.5 } } })],
+      ["", forged({ v: 1, h: { [object]: { o: 500 } } })], // past the cap
+      ["", forged({ v: 1, h: { [object]: { u: "x", i: "y" } } })],
+      ["", forged({ v: 1, h: { "workspace:someone-else": null } })], // a host this workspace does not have
+      ["", forged({ v: 1, h: { [object]: { u: 1, i: "a" }, other: { o: 0 } } })], // mixed kinds
+      ["", "x".repeat(5_000)],
+      ["widget", keyset], // a keyset cursor for a free-text query
+      ["", offset], // an offset cursor for a structured one
+    ];
+    for (const [q, cursor] of bad) {
+      const res = await get(ws, "search", { q, cursor });
+      expect(res.status, `${q} ${cursor.slice(0, 40)}`).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_cursor" });
+    }
+    // The good ones still work, and an encoded cursor round-trips.
+    expect((await searchPage(ws, "", keyset)).issues).toHaveLength(10);
+    expect((await searchPage(ws, "widget", offset)).issues).toHaveLength(10);
+    expect(encodeSearchCursor(decodeSearchCursor(keyset)!)).toBe(keyset);
+  });
+
+  it("deleted issue leaves server search", async () => {
+    const ws = await setup();
+    const issueId = crypto.randomUUID();
+    const archivedId = crypto.randomUUID();
+    await okSubmit(
+      ws.stub,
+      as(ws.owner),
+      tx(
+        ws.projectId,
+        { kind: "issue.create", issueId, projectId: ws.projectId, title: "Doomed widget" },
+        { kind: "issue.create", issueId: archivedId, projectId: ws.projectId, title: "Archived widget" },
+      ),
+    );
+    await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, { kind: "issue.archive", issueId: archivedId, archived: true }));
+    // Archived issues are included: this is the "Include archived" path.
+    for (const q of ["widget", "", "state: Todo"]) expect(new Set(ids((await searchPage(ws, q)).issues)), q).toEqual(new Set([issueId, archivedId]));
+    await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, { kind: "issue.delete", issueId }));
+    for (const q of ["widget", "doomed", "", "state: Todo", "WEB-1"]) expect(ids((await searchPage(ws, q)).issues), q).not.toContain(issueId);
+    expect(ids((await searchPage(ws, "widget")).issues)).toEqual([archivedId]);
+    const facets = (await (await get(ws, "facets", { q: "", field: "state" })).json()) as { counts: FacetCount[] };
+    expect(facets.counts.reduce((n, c) => n + c.count, 0)).toBe(1);
+  });
+
+  it("free-text server search during the backfill answers index_building", async () => {
+    const ws = await setup();
+    await insertIssues(ws, Array.from({ length: 20 }, (_, i) => ({ title: `Gamma ${i}` })));
+    await remigrate(ws.stub);
+    for (const q of ["gamma", "-gamma", "WEB-3", "state: Todo gamma"]) {
+      for (const path of ["search", "facets"]) {
+        const res = await get(ws, path, { q, field: "state" });
+        expect(res.status, `${path} ${q}`).toBe(503);
+        expect(await res.json(), `${path} ${q}`).toEqual({ error: "index_building", progress: 0 });
+      }
+    }
+    // A structured query still answers.
+    expect((await searchPage(ws, "state: Todo")).issues).toHaveLength(20);
+    expect((await searchPage(ws, "")).issues).toHaveLength(20);
+    expect((await get(ws, "facets", { q: "state: Todo", field: "assignee" })).status).toBe(200);
+  });
+
+  it("facets count an issue under both of its labels and count none", async () => {
+    const ws = await setup();
+    const bug = await insertLabel(ws, "Bug");
+    const ui = await insertLabel(ws, "UI");
+    await insertIssues(ws, [
+      { title: "Two labels", labels: [bug, ui] },
+      { title: "One label", labels: [bug] },
+      { title: "No labels" },
+      { title: "Archived, no labels", archived: true },
+    ]);
+    const facets = async (q: string, field: string) => {
+      const res = await get(ws, "facets", { q, field });
+      expect(res.status, `${field} ${q}`).toBe(200);
+      return ((await res.json()) as { counts: FacetCount[] }).counts;
+    };
+    // Most first, then by id.
+    expect(await facets("", "label")).toEqual([
+      { id: bug, count: 2 },
+      { id: "none", count: 2 },
+      { id: ui, count: 1 },
+    ].sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : 1)));
+    expect(await facets("", "assignee")).toEqual([{ id: "none", count: 4 }]);
+    expect(await facets("", "priority")).toEqual([{ id: "0", count: 4 }]);
+    expect(await facets("no", "label")).toEqual([{ id: "none", count: 2 }]);
+    expect(await facets("label: bug", "label")).toEqual([{ id: bug, count: 2 }, { id: ui, count: 1 }]);
+    const states = await facets("", "state");
+    expect(states).toHaveLength(1);
+    expect(states[0]!.count).toBe(4);
+    // An unknown field is a 400.
+    for (const field of ["", "title", "project"]) {
+      const res = await get(ws, "facets", { q: "", field });
+      expect(res.status, field).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_field" });
+    }
+  });
+
+  it("search and facets are split-equivalent", async () => {
+    const ws = await setup();
+    const api = await addProject(ws.workspaceId, "API", "workspace");
+    const bug = await insertLabel(ws, "Bug");
+    const words = ["widget", "gadget", "sprocket widget", "widget widget gadget"];
+    for (const projectId of [ws.projectId, api]) {
+      await insertIssues(
+        ws,
+        Array.from({ length: 70 }, (_, i) => ({
+          projectId,
+          title: `${words[i % words.length]} ${i}`,
+          description: i % 5 === 0 ? "widget" : "",
+          updatedAt: 1_000 + ((i * 7) % 45),
+          archived: i % 11 === 0,
+          labels: i % 3 === 0 ? [bug] : [],
+        })),
+      );
+    }
+    const both = [ws.projectId, api];
+    const actor = as(ws.owner);
+    for (const q of ["", "widget", "-widget", "gadget or label: bug", "state: Todo", "label: bug widget", "WEB-3", "API-1*", "widget sprocket"]) {
+      // Every page through cross-project.ts for {WEB, API} ...
+      const together: string[][] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await searchAcrossProjects(env, ws.workspaceId, actor, ast(q), { projectIds: both, cursor });
+        if ("error" in page) throw new Error(`${q}: ${page.error}`);
+        together.push(ids(page.issues));
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+      // ... equals the merge of the pages for {WEB} and for {API}, as if each were its own host.
+      const apart: string[][] = [];
+      let next: Record<string, HostCursor | null> = { web: null, api: null };
+      const projectOf: Record<string, string> = { web: ws.projectId, api };
+      while (Object.keys(next).length > 0) {
+        const hosts: { object: string; from: HostCursor | null; page: HostSearchPage }[] = [];
+        for (const [object, from] of Object.entries(next)) {
+          const page = await ws.stub.search(actor, ast(q), { projectIds: [projectOf[object]!], cursor: from });
+          if ("error" in page) throw new Error(`${q}: ${page.error}`);
+          hosts.push({ object, from, page: page as HostSearchPage });
+        }
+        const merged = mergeSearchPages(hosts);
+        apart.push(ids(merged.issues));
+        next = merged.next;
+      }
+      expect(apart, q).toEqual(together);
+      expect(together.flat().length, q).toBeGreaterThan(0);
+
+      for (const field of ["state", "assignee", "priority", "label"] as FacetField[]) {
+        const whole = await facetsAcrossProjects(env, ws.workspaceId, actor, ast(q), { projectIds: both, field });
+        const parts = await Promise.all(both.map((p) => facetsAcrossProjects(env, ws.workspaceId, actor, ast(q), { projectIds: [p], field })));
+        const lists = parts.map((p) => {
+          if ("error" in p) throw new Error(`${q}: ${p.error}`);
+          return p.counts;
+        });
+        expect(whole, `${q} ${field}`).toEqual({ counts: mergeFacetCounts(lists) });
+      }
+    }
+  });
+});

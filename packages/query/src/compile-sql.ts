@@ -10,8 +10,14 @@
 import { compileTerm, type CompiledTerm } from "./compile-client";
 import { EPOCH_MAX, EPOCH_MIN, type IssueKeyAlt, type ResolvedQuery } from "./resolve";
 
+/** Issues per search page (Global Constraints: search pages are `LIMIT 50`). The server passes exactly this. */
+export const SEARCH_PAGE_SIZE = 50;
+
 /** The last offset a free-text search may ask for: 10 pages of 50 (bm25 re-ranks the whole match set per page). */
 export const SEARCH_MAX_OFFSET = 450;
+
+/** How a search pages: by `offset` (at most SEARCH_MAX_OFFSET) or by the `after` keyset. See `searchPaging`. */
+export type SearchPaging = "keyset" | "offset";
 
 export type SqlOptions = {
   /** The host's projects visible to this search (Task 3.6). Must not be empty: the caller runs nothing then. */
@@ -27,6 +33,11 @@ export type SearchSqlOptions = SqlOptions & {
   after?: { updatedAt: number; id: string };
   /** Queries with free text only; at most SEARCH_MAX_OFFSET. */
   offset?: number;
+  /**
+   * Also select the bm25 rank as `search_rank` (lower is better) when the query ranks through the `issues_fts`
+   * join; a query without the join has no rank and selects no such column. For merging ranked pages (Task 3.6).
+   */
+  withRank?: boolean;
 };
 
 export type FacetField = "state" | "assignee" | "priority" | "label";
@@ -187,6 +198,15 @@ export function hasFreeText(q: ResolvedQuery): boolean {
   }
 }
 
+/**
+ * The one paging rule (Task 3.6's cursors follow it): a query with free text anywhere (`hasFreeText`) pages by
+ * offset, whether or not it ranks through the join (text only under `not`/`or`, or only a key, sorts by
+ * `updated_at` but still pages by offset); a query without free text pages by keyset.
+ */
+export function searchPaging(q: ResolvedQuery): SearchPaging {
+  return hasFreeText(q) ? "offset" : "keyset";
+}
+
 type Where = { from: string; clauses: Frag[]; ranked: boolean };
 
 function whereOf(q: ResolvedQuery, opts: SqlOptions): Where {
@@ -223,7 +243,7 @@ const render = (clauses: Frag[]): Frag => ({
  */
 export function compileToSql(q: ResolvedQuery, opts: SearchSqlOptions): { sql: string; params: unknown[] } {
   if (!Number.isSafeInteger(opts.limit) || opts.limit < 1) throw new RangeError(`limit must be a positive integer, got ${opts.limit}`);
-  const free = hasFreeText(q);
+  const free = searchPaging(q) === "offset";
   if (opts.offset !== undefined) {
     if (!free) throw new RangeError("offset is for queries with free text; use after");
     if (!Number.isSafeInteger(opts.offset) || opts.offset < 0 || opts.offset > SEARCH_MAX_OFFSET) {
@@ -239,7 +259,8 @@ export function compileToSql(q: ResolvedQuery, opts: SearchSqlOptions): { sql: s
   const where = render(clauses);
   const order = ranked ? "ORDER BY f.rank, i.id" : "ORDER BY i.updated_at DESC, i.id";
   const page = opts.offset !== undefined && opts.offset > 0 ? `LIMIT ${opts.limit} OFFSET ${opts.offset}` : `LIMIT ${opts.limit}`;
-  return { sql: [`SELECT i.* ${from}`, where.sql, order, page].join("\n"), params: where.params };
+  const select = ranked && opts.withRank === true ? "SELECT i.*, f.rank AS search_rank" : "SELECT i.*";
+  return { sql: [`${select} ${from}`, where.sql, order, page].join("\n"), params: where.params };
 }
 
 const FACET_COLUMN: Record<FacetField, string> = {
@@ -252,11 +273,16 @@ const FACET_COLUMN: Record<FacetField, string> = {
 /**
  * Counts per value of `field` over the same WHERE (`value`, `count` rows). NULL is the "none" bucket
  * (unassigned, no labels); an issue with two labels counts under both. Bounded by the match set, so no offset.
+ *
+ * `GROUP BY +col`: the unary plus keeps SQLite from walking an index ordered by the column just to skip the
+ * GROUP BY sort (`issues_project_state_assignee` for `state`, `issues_assignee_state` for `assignee`), which reads
+ * every issue row in index order, at random. Measured on 5,000 issues (Task 3.6): the state facet of every issue
+ * took 33-36 ms that way, 4-5 ms with the plus (rows read in rowid order, then a small sort).
  */
 export function compileFacetSql(q: ResolvedQuery, field: FacetField, opts: SqlOptions): { sql: string; params: unknown[] } {
   const { from, clauses } = whereOf(q, opts);
   const col = FACET_COLUMN[field];
   const joins = field === "label" ? `${from}\nLEFT JOIN issue_labels il ON il.issue_id = i.id` : from;
   const where = render(clauses);
-  return { sql: [`SELECT ${col} AS value, COUNT(*) AS count ${joins}`, where.sql, `GROUP BY ${col}`].join("\n"), params: where.params };
+  return { sql: [`SELECT ${col} AS value, COUNT(*) AS count ${joins}`, where.sql, `GROUP BY +${col}`].join("\n"), params: where.params };
 }

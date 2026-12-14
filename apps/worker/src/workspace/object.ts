@@ -1,4 +1,5 @@
 import { can, canSeeProject, defaultProjectColor, isValidProjectKey, type AttachmentType, type Member, type Project, type Role } from "@filigree/domain";
+import type { QueryNode } from "@filigree/query";
 import { creatorStillInvites, revokeInvitesBy } from "../db/invites";
 import { describeZodError, transaction, type Actor, type NotificationPage, type RejectCode, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
@@ -12,6 +13,16 @@ import { ACTOR_HEADER, armAtOrBefore, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
 import { listNotifications } from "./notify";
 import { WORKSPACE_MIGRATIONS } from "./schema";
+import {
+  facetsHost,
+  searchHost,
+  type FacetCount,
+  type FacetRefusal,
+  type HostFacetOptions,
+  type HostSearchOptions,
+  type HostSearchPage,
+  type SearchRefusal,
+} from "./search";
 import { snapshotResponse } from "./snapshot";
 
 export type InitOptions = {
@@ -196,6 +207,27 @@ export class WorkspaceObject extends DurableObject<Env> {
     if (role === null) return { error: "forbidden" };
     const page = listNotifications(this.ctx.storage.sql, userId, role, cursor, Date.now());
     return page === "bad_cursor" ? { error: "bad_cursor" } : page;
+  }
+
+  /**
+   * One page of a search on this host (Task 3.6, through `searchAcrossProjects`): the projects asked for
+   * (`null`: all) intersected with the ones the actor can see, names resolved with this object's tables,
+   * exactly `SEARCH_PAGE_SIZE` at most. `forbidden` for a non-member; `bad_cursor` for a cursor that does not fit
+   * the query; `index_building` for free text while the FTS5 backfill runs. Reads only.
+   */
+  async search(actor: Actor, ast: QueryNode, opts: HostSearchOptions): Promise<HostSearchPage | SearchRefusal> {
+    markRoute(this.env, "rpc search", isolateStart.next());
+    const role = this.roleOf(actor.userId);
+    if (role === null) return { error: "forbidden" };
+    return searchHost(this.ctx.storage.sql, actor, role, ast, opts);
+  }
+
+  /** The search's counts per value of `field` on this host (Task 3.6, through `facetsAcrossProjects`). Reads only. */
+  async facets(actor: Actor, ast: QueryNode, opts: HostFacetOptions): Promise<{ counts: FacetCount[] } | FacetRefusal> {
+    markRoute(this.env, "rpc facets", isolateStart.next());
+    const role = this.roleOf(actor.userId);
+    if (role === null) return { error: "forbidden" };
+    return facetsHost(this.ctx.storage.sql, actor, role, ast, opts);
   }
 
   /**

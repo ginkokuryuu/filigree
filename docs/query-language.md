@@ -120,8 +120,11 @@ each rule below says what both do.
   top-level AND join `issues_fts f` and rank by `f.rank, i.id`; a term under `not` or `or`, or one carrying a key,
   is `i.rowid [NOT] IN (SELECT rowid FROM issues_fts WHERE issues_fts MATCH ?)`. A key alternative is
   `(i.project_id = ? AND CAST(i.number AS TEXT) = ?)` (prefix: `LIKE '<digits>%'`).
-- Pages: with free text, `OFFSET` up to `SEARCH_MAX_OFFSET` (450, 10 pages of 50); without, a keyset on
-  `(updated_at DESC, id)`.
+- Pages of `SEARCH_PAGE_SIZE` (50): with free text anywhere, `OFFSET` up to `SEARCH_MAX_OFFSET` (450, 10 pages of
+  50); without, a keyset on `(updated_at DESC, id)`. `searchPaging(q)` is that rule, and the search API's cursors
+  (Task 3.6) follow it. `withRank` also selects `f.rank AS search_rank` when the query ranks.
+- Facets group by `+col`: the unary plus keeps SQLite from reading every issue through an index ordered by the
+  column just to skip the GROUP BY sort.
 - Known gap: FTS5 truncates a token longer than 32,768 bytes on index and query alike and `tokenize` does not, so
   a single word over 32 KB can match differently on the server and the client. Task 3.5 leaves it out of the parity
   test (`apps/worker/test/query-parity.test.ts`), which checks every other rule here on both compilers.

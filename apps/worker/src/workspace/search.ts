@@ -1,0 +1,178 @@
+// Task 3.6: server search and facets in one host object (the `search` and `facets` RPCs). The Worker sends the
+// parsed AST, never the string or resolved IDs: visibility lives here, so each host intersects the projects
+// asked for with the ones the actor can see and resolves names with its own tables (`projects`, `members`,
+// `workflow_states`, `labels`; after a split, from its mirrors). Then the Task 3.4 SQL runs over those projects.
+// Merging hosts, and the opaque cursor, are cross-project.ts's.
+//
+// Split-decomposable (decision 0004 rule 2): every statement reads the projects asked for through an explicit
+// `project_id` list, and the resolution reads workspace tables by name and this host's own projects.
+import { formatIssueKey, labelNameKey, type Issue, type Role } from "@filigree/domain";
+import {
+  compileFacetSql,
+  compileToSql,
+  hasFreeText,
+  memberNameIndex,
+  resolveQuery,
+  SEARCH_MAX_OFFSET,
+  SEARCH_PAGE_SIZE,
+  searchPaging,
+  type FacetField,
+  type QueryNode,
+  type ResolveContext,
+  type ResolvedQuery,
+  type SearchPaging,
+} from "@filigree/query";
+import type { Actor } from "@filigree/sync";
+import { assertFtsReady, IndexBuildingError } from "./fts-backfill";
+import { rowToEntity, type ColumnRow } from "./rows";
+import { visibleProjectIds } from "./visibility";
+
+/** An issue as search returns it: with its key, built by its host from the project key. */
+export type SearchIssue = Issue & { key: string };
+
+/** One host's position in a search: after a row (keyset, structured queries) or an offset (free text). */
+export type HostCursor = { kind: "keyset"; updatedAt: number; id: string } | { kind: "offset"; offset: number };
+
+/**
+ * One host's page: at most SEARCH_PAGE_SIZE issues in the host's order, their bm25 ranks when the query ranks
+ * (else null), the paging mode (`searchPaging`) and whether the page is full (more may follow).
+ */
+export type HostSearchPage = { mode: SearchPaging; issues: SearchIssue[]; ranks: number[] | null; full: boolean };
+
+/**
+ * Why a host answers no page: the actor is not a member, the cursor does not fit the query, or the query has
+ * free text while the FTS5 backfill runs (`progress` 0–1). A project the actor cannot see is never a refusal.
+ */
+export type SearchRefusal = { error: "forbidden" } | { error: "bad_cursor" } | { error: "index_building"; progress: number };
+
+export type HostSearchOptions = { projectIds: readonly string[] | null; cursor: HostCursor | null };
+export type HostFacetOptions = { projectIds: readonly string[] | null; field: FacetField };
+/** Facets also refuse a field they cannot count. */
+export type FacetRefusal = SearchRefusal | { error: "bad_field" };
+
+/** One facet bucket: a state, assignee or label id, a priority number as text, or `none` (unassigned, no labels). */
+export type FacetCount = { id: string; count: number };
+export const FACET_NONE = "none";
+export const FACET_FIELDS: readonly FacetField[] = ["state", "assignee", "priority", "label"];
+
+/** Search pages include archived issues (the "Include archived" path); deleted ones never (Task 3.8). */
+const INCLUDE_ARCHIVED = true;
+
+/** Most project ids a caller may name; a workspace has far fewer. */
+const PROJECT_IDS_MAX = 1_000;
+
+type Prepared = { resolved: ResolvedQuery; projectIds: string[]; keys: Map<string, string> };
+
+/**
+ * The query resolved against this host's tables and the projects to run it over: those asked for (`null`: all)
+ * that the actor can see. Names resolve against the projects the actor can see, whatever was asked for, so a
+ * private project's key reads as plain text, exactly as on a client that never held it.
+ */
+function prepare(sql: SqlStorage, actor: Actor, role: Role, ast: QueryNode, asked: readonly string[] | null): Prepared {
+  const projects = sql.exec<{ id: string; key: string; visibility: "workspace" | "private" }>("SELECT id, key, visibility FROM projects ORDER BY id").toArray();
+  const visible = visibleProjectIds(sql, actor.userId, role, projects);
+  const keys = new Map(projects.filter((p) => visible.includes(p.id)).map((p) => [p.id, p.key]));
+  const statesByName = new Map<string, string[]>();
+  const states = sql
+    .exec<{ id: string; name: string }>("SELECT id, name FROM workflow_states WHERE project_id IN (SELECT value FROM json_each(?))", JSON.stringify(visible))
+    .toArray();
+  for (const s of states) {
+    const name = s.name.toLowerCase();
+    statesByName.set(name, [...(statesByName.get(name) ?? []), s.id]);
+  }
+  const ctx: ResolveContext = {
+    me: actor.userId,
+    now: Date.now(),
+    projectsByKey: new Map([...keys].map(([id, key]) => [key, id])),
+    membersByName: memberNameIndex(sql.exec<{ user_id: string; name: string }>("SELECT user_id, name FROM members").toArray().map((m) => ({ id: m.user_id, name: m.name }))),
+    statesByName,
+    labelsByName: new Map(sql.exec<{ id: string; name: string }>("SELECT id, name FROM labels").toArray().map((l) => [labelNameKey(l.name), l.id])),
+  };
+  const wanted = asked === null ? null : new Set(asked);
+  return { resolved: resolveQuery(ast, ctx), projectIds: wanted === null ? visible : visible.filter((id) => wanted.has(id)), keys };
+}
+
+/** `index_building` while the backfill runs, for a query with free text; null when it may run. */
+function ftsRefusal(sql: SqlStorage, resolved: ResolvedQuery): SearchRefusal | null {
+  if (!hasFreeText(resolved)) return null;
+  try {
+    assertFtsReady(sql);
+    return null;
+  } catch (e) {
+    if (e instanceof IndexBuildingError) return { error: "index_building", progress: e.progress };
+    throw e;
+  }
+}
+
+/** The projects asked for: null, or a list of ids. Anything else is a bug in the caller (our own Worker code). */
+function checkProjectIds(v: unknown): void {
+  if (v === null || (Array.isArray(v) && v.length <= PROJECT_IDS_MAX && v.every((id) => typeof id === "string"))) return;
+  throw new TypeError(`projectIds must be null or at most ${PROJECT_IDS_MAX} project ids`);
+}
+
+/** A cursor as cross-project.ts builds it; anything else (a caller's mistake) is `bad_cursor`. */
+export function isHostCursor(v: unknown): v is HostCursor {
+  if (typeof v !== "object" || v === null) return false;
+  const c = v as Record<string, unknown>;
+  if (c.kind === "keyset") return Number.isSafeInteger(c.updatedAt) && typeof c.id === "string" && c.id.length > 0 && c.id.length <= 64;
+  if (c.kind === "offset") return Number.isSafeInteger(c.offset) && (c.offset as number) >= 0 && (c.offset as number) <= SEARCH_MAX_OFFSET;
+  return false;
+}
+
+/**
+ * One page of the search on this host: issues the actor can see in the projects asked for, deleted ones never,
+ * archived ones included, exactly SEARCH_PAGE_SIZE at most (the caller cannot change it). Structured queries
+ * newest first after a keyset; free text by rank (or newest first when it does not rank) at an offset.
+ */
+export function searchHost(sql: SqlStorage, actor: Actor, role: Role, ast: QueryNode, opts: HostSearchOptions): HostSearchPage | SearchRefusal {
+  const cursor = opts.cursor;
+  checkProjectIds(opts.projectIds);
+  if (cursor !== null && !isHostCursor(cursor)) return { error: "bad_cursor" };
+  const { resolved, projectIds, keys } = prepare(sql, actor, role, ast, opts.projectIds);
+  const mode = searchPaging(resolved);
+  if (cursor !== null && cursor.kind !== mode) return { error: "bad_cursor" };
+  if (projectIds.length === 0) return { mode, issues: [], ranks: null, full: false };
+  const refusal = ftsRefusal(sql, resolved);
+  if (refusal !== null) return refusal;
+  const { sql: query, params } = compileToSql(resolved, {
+    projectIds,
+    includeArchived: INCLUDE_ARCHIVED,
+    limit: SEARCH_PAGE_SIZE,
+    withRank: true,
+    ...(cursor?.kind === "keyset" ? { after: { updatedAt: cursor.updatedAt, id: cursor.id } } : {}),
+    ...(cursor?.kind === "offset" ? { offset: cursor.offset } : {}),
+  });
+  const rows = sql.exec<ColumnRow>(query, ...params).toArray();
+  const ranked = rows.length > 0 && "search_rank" in rows[0]!;
+  return {
+    mode,
+    issues: rows.map((r) => {
+      const issue = rowToEntity("issue", r);
+      return { ...issue, key: formatIssueKey(keys.get(issue.projectId) ?? "", issue.number) };
+    }),
+    ranks: ranked ? rows.map((r) => r.search_rank as number) : null,
+    full: rows.length === SEARCH_PAGE_SIZE,
+  };
+}
+
+/**
+ * The match set's counts per value of `field` on this host, over the same issues `searchHost` pages through:
+ * `none` for an unassigned issue or one without labels, an issue with two labels under both, a priority as its
+ * number. Most first, then by id.
+ */
+export function facetsHost(sql: SqlStorage, actor: Actor, role: Role, ast: QueryNode, opts: HostFacetOptions): { counts: FacetCount[] } | FacetRefusal {
+  checkProjectIds(opts.projectIds);
+  if (!FACET_FIELDS.includes(opts.field)) return { error: "bad_field" };
+  const { resolved, projectIds } = prepare(sql, actor, role, ast, opts.projectIds);
+  if (projectIds.length === 0) return { counts: [] };
+  const refusal = ftsRefusal(sql, resolved);
+  if (refusal !== null) return refusal;
+  const { sql: query, params } = compileFacetSql(resolved, opts.field, { projectIds, includeArchived: INCLUDE_ARCHIVED });
+  const rows = sql.exec<{ value: string | number | null; count: number }>(query, ...params).toArray();
+  return { counts: sortCounts(rows.map((r) => ({ id: r.value === null ? FACET_NONE : String(r.value), count: r.count }))) };
+}
+
+/** Most first, then by id: the one order of facet counts, on a host and merged. */
+export function sortCounts(counts: FacetCount[]): FacetCount[] {
+  return counts.sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}

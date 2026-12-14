@@ -31,6 +31,14 @@
 //      10 ms rule alone. A 429 `user_uploads_per_hour` or `deployment_uploads_per_day` skips the rest of the
 //      attachment load with a warning (4 a push, the warm-up's included, leave room for 7 pushes an hour and 75
 //      a day); any other failure fails the run.
+//    - server search (Task 3.6): the 20 `SEARCHES` (`GET /api/w/:id/search`), 14 structured and 6 with free text,
+//      among them `imp*`, which matches about 20 % of the loadtest issues (bm25 ranks the whole match set: the
+//      worst case), with a second page of one structured and one free-text query; then the 4 `FACETS`
+//      (`GET /api/w/:id/facets`). Each is one Worker and one object invocation (`rpc search`, `rpc facets`).
+//      While the object's FTS5 backfill runs (Task 3.4), free text answers 503 `index_building`: such a request
+//      is tried `INDEX_TRIES` times, `INDEX_WAIT_MS` apart, then reported as "skipped: index building
+//      (progress p)" on stderr, and the run goes on. Structured queries must always answer; anything else fails
+//      the run. Search writes no rows.
 //
 // Prints `{"since":"<iso>","until":"<iso>","invocations":<n>,"workerInvocations":<n>,"objectInvocations":<n>,
 // "routeCounts":{"<route>":<n>,…}}` on stdout. `since` and `until` bound the measured load for
@@ -96,7 +104,47 @@ const ROUTE = {
   addMember: "rpc addMember",
   removeMember: "DELETE /api/w/:workspaceId/members/:userId",
   checkRemoval: "rpc checkRemoval",
+  search: "GET /api/w/:workspaceId/search",
+  objectSearch: "rpc search",
+  facets: "GET /api/w/:workspaceId/facets",
+  objectFacets: "rpc facets",
 } as const;
+
+/**
+ * The measured searches (Task 3.6), 20 requests: `pages` 2 asks for the second page too. `free`: the query has
+ * free text, so it may meet `index_building` while the FTS5 backfill runs. The loadtest workspace has one
+ * project (WEB), the default states, 40 members and no labels.
+ */
+const SEARCHES: { q: string; free: boolean; pages?: 2 }[] = [
+  { q: "", free: false, pages: 2 },
+  { q: "state: Todo", free: false },
+  { q: 'state: "In Progress", Done', free: false },
+  { q: "assignee: empty", free: false },
+  { q: "-assignee: empty priority: urgent, high", free: false },
+  { q: "priority: low -state: Canceled", free: false },
+  { q: "created: >2026-06-01", free: false },
+  { q: "updated: 2026-03-01..2026-04-30", free: false },
+  { q: "label: empty", free: false },
+  { q: "-label: empty", free: false }, // no issue matches: every row is read
+  { q: "(state: Todo or priority: urgent) -assignee: empty", free: false },
+  { q: "reporter: me", free: false },
+  { q: "assignee: me state: Todo, Backlog", free: false },
+  { q: "imp*", free: true, pages: 2 }, // about 20 % of the issues (implement, import, improve)
+  { q: "support", free: true },
+  { q: "WEB-42", free: true },
+  { q: "-cache", free: true },
+  { q: "login bug", free: true },
+];
+/** The measured facets calls (Task 3.6). */
+const FACETS: { q: string; field: "state" | "assignee" | "priority" | "label"; free: boolean }[] = [
+  { q: "", field: "state", free: false },
+  { q: "priority: urgent", field: "assignee", free: false },
+  { q: "", field: "label", free: false },
+  { q: "imp*", field: "priority", free: true },
+];
+/** Tries of a free-text search that meets `index_building`, `INDEX_WAIT_MS` apart, before it is skipped. */
+const INDEX_TRIES = 3;
+const INDEX_WAIT_MS = 2_000;
 const SESSION_COOKIE = "__Host-filigree_session";
 const WAIT_MS = 30_000;
 /** The dev user who accepts the invite link and is removed again (created by `POST /api/dev/session` if missing). */
@@ -206,6 +254,63 @@ async function invites(ownerToken: string, inviteeToken: string, what: string): 
     },
   });
   if (!result.ok) fail(`invite flow (${what}) failed: ${result.message}`);
+}
+
+/**
+ * One search or facets request (Task 3.6), counted with its object invocation. A free-text request that meets
+ * 503 `index_building` is tried `INDEX_TRIES` times, then skipped (null) with a line on stderr; any other
+ * failure, or `index_building` for a structured query, fails the run.
+ */
+async function searchRequest(kind: "search" | "facets", params: Record<string, string>, token: string, free: boolean): Promise<unknown> {
+  const [route, objectRoute] = kind === "search" ? [ROUTE.search, ROUTE.objectSearch] : [ROUTE.facets, ROUTE.objectFacets];
+  const path = `/api/w/${workspaceId}/${kind}?${new URLSearchParams(params).toString()}`;
+  for (let attempt = 1; ; attempt++) {
+    count(route);
+    count(objectRoute);
+    const res = await send("GET", path, { token });
+    if (res.ok) return res.json();
+    const text = await res.text();
+    let refusal: { error?: unknown; progress?: unknown } = {};
+    try {
+      refusal = JSON.parse(text) as typeof refusal;
+    } catch {
+      // not JSON: fails below
+    }
+    if (res.status === 503 && refusal.error === "index_building" && free) {
+      if (attempt < INDEX_TRIES) {
+        await new Promise((resolve) => setTimeout(resolve, INDEX_WAIT_MS));
+        continue;
+      }
+      console.error(`${kind} ${JSON.stringify(params)}: skipped: index building (progress ${String(refusal.progress)})`);
+      return null;
+    }
+    fail(redactTokens(`GET ${path} → ${res.status} ${text.slice(0, 500)}`));
+  }
+}
+
+/** The measured searches and facets (Task 3.6). Returns how many requests answered and how many were skipped. */
+async function searchLoad(token: string): Promise<{ answered: number; skipped: number }> {
+  let answered = 0;
+  let skipped = 0;
+  for (const { q, free, pages } of SEARCHES) {
+    let cursor: string | null = null;
+    for (let page = 1; page <= (pages ?? 1); page++) {
+      const params: Record<string, string> = cursor === null ? { q } : { q, cursor };
+      const result = (await searchRequest("search", params, token, free)) as { nextCursor: string | null } | null;
+      if (result === null) {
+        skipped++;
+        break;
+      }
+      answered++;
+      cursor = result.nextCursor;
+      if (cursor === null) break;
+    }
+  }
+  for (const { q, field, free } of FACETS) {
+    if ((await searchRequest("facets", { q, field }, token, free)) === null) skipped++;
+    else answered++;
+  }
+  return { answered, skipped };
 }
 
 type IssueRef = { id: string; projectId: string; assigneeId: string | null };
@@ -426,6 +531,9 @@ if (!warmUpIssue) fail("the workspace's first snapshot page has no issues: was i
 const warmUpFiles = attachmentsOn ? await attachmentLoad(mainToken, warmUpIssue, `${stamp} warm-up`, 1, 1) : [];
 await syncSession(mainToken, first, [warmUpIssue], `${stamp} warm-up`, warmUpFiles);
 await invites(mainToken, inviteeToken, "warm-up");
+// One structured search and one facets call (never `index_building`).
+await searchRequest("search", { q: "state: Todo" }, mainToken, false);
+await searchRequest("facets", { q: "", field: "state" }, mainToken, false);
 console.error("warm-up: done");
 
 // 3. Measured load, after a quiet gap: check-cpu-budget.ts widens the window by its clock-skew margin, which
@@ -449,6 +557,8 @@ for (const token of signOutTokens) await call(ROUTE.signOut, "/api/auth/sign-out
 console.error(`me: ${ME_REQUESTS}, sign-out: ${SIGN_OUTS}`);
 await invites(mainToken, inviteeToken, "measured");
 console.error("invite: created, accepted, invitee removed");
+const searched = await searchLoad(mainToken);
+console.error(`search: ${searched.answered} answered, ${searched.skipped} skipped (index building)`);
 const uploaded = attachmentsOn ? await attachmentLoad(mainToken, walk.issues[0]!, stamp) : [];
 if (!attachmentsOn) console.error("attachments: off (no R2)");
 // The bulk edit: the next BULK_TX_MAX_ISSUES issues of the first one's project, all reassigned to a member who
