@@ -84,7 +84,32 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "savedSearch.create": 3,
   "savedSearch.update": 4,
   "savedSearch.delete": 3,
+  // An issue with no children; each child adds up to `ISSUE_MOVE_PER_CHILD` (Task 3.10).
+  "issue.move": 9,
 };
+
+/**
+ * Task 3.10 (measured, `apps/worker/test/mcp.test.ts`): rows written by an `issue.move` of an issue with no comment,
+ * label link, attachment or activity row: the counter 1, the issue 5 (its row and the index entries its new `project_id`,
+ * `number`, `state_id` and `updated_at` change), `sync_log` 2 (the insert under the target
+ * and the delete under the source), `applied_tx` 1.
+ */
+export const ISSUE_MOVE_BASE = 9;
+/**
+ * Most rows one child of a moved issue adds (measured): a comment, label link or attachment 3 (its row's `project_id`
+ * 1, not in any index, and its insert and delete in `sync_log` 2); an `activity` row 1 (rewritten, never logged).
+ */
+export const ISSUE_MOVE_PER_CHILD = 3;
+/**
+ * The most children (comments, label links, attachments and activity rows together) an `issue.move` takes; a larger
+ * one is refused with `invalid` until Task 4.3's Workflow path moves it in steps. Measured in the workers pool as the whole
+ * commit event (parse, apply, the broadcast of 2 changes per logged child to three sockets;
+ * `apps/worker/test/move-cpu.timing.ts`, every child a comment, label link or attachment, the costly kind), 8th of 9
+ * runs: 100 children 5-6 ms, 150 children 6-7 ms, 200 children (the proposed cap) 7-8 ms, over the 7 ms design line.
+ * As for `BULK_TX_MAX_ISSUES`, the cap keeps a margin for a slower Cloudflare CPU. Rows written: at most
+ * `ISSUE_MOVE_BASE + ISSUE_MOVE_PER_CHILD × 100` = 309.
+ */
+export const ISSUE_MOVE_MAX_CHILDREN = 100;
 
 /**
  * Rows written per notification row, on top of the notifying edit's own transaction (written after its

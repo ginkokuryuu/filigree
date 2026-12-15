@@ -28,11 +28,14 @@ export type AgentGrantMetadata = { workspaceId: string; clientName: string };
 
 /**
  * The scopes a request is granted: those it asks for that Filigree has, in `OAUTH_SCOPES` order. A request that
- * names none of them (MCP clients often send no `scope`) gets all three, which the consent page shows.
+ * names no scope at all (MCP clients often send no `scope`) gets all three, which the consent page shows; one that
+ * names only scopes Filigree does not have gets `read` alone (Task 3.10, review M3: never widened past what it asked).
  */
 export function grantedScopes(requested: readonly string[]): Scope[] {
-  const asked = OAUTH_SCOPES.filter((s) => requested.includes(s));
-  return asked.length > 0 ? asked : [...OAUTH_SCOPES];
+  const named = requested.filter((s) => s !== "");
+  if (named.length === 0) return [...OAUTH_SCOPES];
+  const asked = OAUTH_SCOPES.filter((s) => named.includes(s));
+  return asked.length > 0 ? asked : ["read"];
 }
 
 /** Grants listed per page. */

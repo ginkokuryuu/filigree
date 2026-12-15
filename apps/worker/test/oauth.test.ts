@@ -1,17 +1,19 @@
 // Task 3.9: the OAuth server MCP agents sign in through. The default export wraps the Hono app in
 // @cloudflare/workers-oauth-provider 1.x (one provider per request origin, oauth/provider.ts); /authorize is our
-// consent page (oauth/consent.tsx), /api/agents lists and revokes grants (oauth/grants.ts), and a stub /mcp
-// (mcp/stub.ts) answers with the token's AgentProps until Task 3.10. KV is on the Free plan (1,000 writes,
+// consent page (oauth/consent.tsx), /api/agents lists and revokes grants (oauth/grants.ts), and /mcp (Task 3.10, mcp/server.ts)
+// serves the tools with the token's props. KV is on the Free plan (1,000 writes,
 // deletes and lists a day each), so the KV operations of each flow are counted against the brief's figures.
 import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/env";
+import { grantedScopes } from "../src/oauth/grants";
 import { dcrPerDay, REGISTRATIONS_PER_IP_HOUR } from "../src/oauth/registration";
 import { quotaStub } from "../src/quota/stub";
 import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
 import { countingD1, createWorkspace, signIn } from "./helpers";
+import { mcpRequest, readAnswer, toolAnswer } from "./mcp-client";
 import { cookieHeader, installProviderMock, setPendingProfile, startSignIn } from "./oauth-mock";
 
 const BASE = "https://filigree.test";
@@ -143,14 +145,13 @@ async function connect(opts: { origin?: string; userId?: string; scope?: string 
   return { origin, userId, cookie, workspaceId, clientId, tokens, grantId };
 }
 
-const mcp = (accessToken: string, origin = BASE) =>
-  call(
-    new Request(`${origin}/mcp`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
-      body: "{}",
-    }),
-  );
+/** One MCP request with a bearer token (`tools/list` by default; Task 3.10's server replaced 3.9's stub). */
+const mcp = (accessToken: string, origin = BASE, method = "tools/list", params: Record<string, unknown> = {}) =>
+  call(mcpRequest(origin, method, params, { authorization: `Bearer ${accessToken}` }));
+
+/** A tool call with a bearer token: its answer. */
+const mcpTool = async (accessToken: string, name: string, args: Record<string, unknown> = {}) =>
+  toolAnswer(await readAnswer(await mcp(accessToken, BASE, "tools/call", { name, arguments: args })));
 
 const today = () => new Date().toISOString().slice(0, 10);
 const setRegistrations = (count: number, day = today()) =>
@@ -336,9 +337,13 @@ describe("/authorize", () => {
 
   it("a valid token reaches /mcp with its AgentProps", async () => {
     const a = await connect();
-    const res = await mcp(a.tokens.access_token);
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ userId: a.userId, workspaceId: a.workspaceId, scopes: ["read", "write"], clientName: "Claude Code" });
+    expect((await mcp(a.tokens.access_token)).status).toBe(200);
+    // The props reached the tools: the user's workspace and its first project; the scopes are the grant's.
+    const projects = await mcpTool(a.tokens.access_token, "list_projects");
+    expect(projects.isError, projects.text).toBe(false);
+    expect((projects.json as { items: { key: string }[] }).items.map((p) => p.key)).toEqual(["WEB"]);
+    expect((await mcpTool(a.tokens.access_token, "create_label", { name: "From an agent" })).isError).toBe(false);
+    expect((await mcpTool(a.tokens.access_token, "archive_label", { label: "From an agent" })).text).toMatch(/"delete" scope/);
     expect(a.tokens.scope).toBe("read write");
     // Without a token: a challenge pointing at the resource metadata.
     const anonymous = await call(new Request(`${BASE}/mcp`, { method: "POST" }));
@@ -348,7 +353,21 @@ describe("/authorize", () => {
 
   it("a request without scopes is granted read, write and delete, as the consent page says", async () => {
     const a = await connect({ scope: "" });
-    expect(((await (await mcp(a.tokens.access_token)).json()) as { scopes: string[] }).scopes).toEqual(["read", "write", "delete"]);
+    expect(a.tokens.scope).toBe("read write delete");
+    expect((await mcpTool(a.tokens.access_token, "create_label", { name: "Doomed" })).isError).toBe(false);
+    expect((await mcpTool(a.tokens.access_token, "archive_label", { label: "Doomed" })).isError).toBe(false);
+  });
+
+  it("a request naming only scopes Filigree does not have is granted read alone (review M3)", async () => {
+    const a = await connect({ scope: "profile email" });
+    expect(a.tokens.scope).toBe("read");
+    expect((await mcpTool(a.tokens.access_token, "create_label", { name: "Nope" })).text).toMatch(/"write" scope/);
+    // A known scope among unknown ones is granted as asked.
+    expect((await connect({ scope: "profile write" })).tokens.scope).toBe("write");
+    expect(grantedScopes([])).toEqual(["read", "write", "delete"]);
+    expect(grantedScopes(["", ""])).toEqual(["read", "write", "delete"]);
+    expect(grantedScopes(["admin"])).toEqual(["read"]);
+    expect(grantedScopes(["delete", "admin", "read"])).toEqual(["read", "delete"]);
   });
 
   describe("authorize without a session comes back to the consent page after sign-in", () => {

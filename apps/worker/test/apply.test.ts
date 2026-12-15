@@ -388,7 +388,7 @@ describe("apply", () => {
     expect(await dump(stub, workspaceTables)).toEqual(before);
   });
 
-  it("replaying sync_log rebuilds issues, comments and label links", async () => {
+  it("replaying sync_log rebuilds issues, comments and label links, moves included", async () => {
     const { stub, projectId, states } = await setup();
     const other = await addProject(stub, "API");
     await addMember(stub, "u-m", "member");
@@ -422,8 +422,21 @@ describe("apply", () => {
       [other.projectId, []],
     ]);
     let rejected = 0;
+    let moves = 0;
     for (let i = 0; i < 120; i++) {
       const p = pick(projects);
+      // Task 3.10: now and then a move to the other project, alone in a workspace transaction (decision 0004).
+      if (rand() < 0.1 && issuesBy.get(p.projectId)!.length > 0) {
+        const to = projects.find((q) => q.projectId !== p.projectId)!;
+        const issueId = pick(issuesBy.get(p.projectId)!);
+        const r = await submit(stub, as(pick([OWNER, "u-m"])), tx(null, { kind: "issue.move", issueId, toProjectId: to.projectId, stateId: pick(to.states) }));
+        if (r.ok) {
+          issuesBy.set(p.projectId, issuesBy.get(p.projectId)!.filter((id) => id !== issueId));
+          issuesBy.get(to.projectId)!.push(issueId);
+          moves++;
+        } else rejected++;
+        continue;
+      }
       const actor = pick([OWNER, "u-m"]);
       const ops: Op[] = [];
       const fresh: string[] = [];
@@ -473,6 +486,7 @@ describe("apply", () => {
       } else rejected++;
     }
     expect(rejected).toBeGreaterThan(0);
+    expect(moves).toBeGreaterThan(3);
 
     await runInDurableObject(stub, async (_instance, state) => {
       const sql = state.storage.sql;

@@ -1068,6 +1068,7 @@ export class SyncClient {
       case "savedSearch.create":
       case "savedSearch.update":
       case "savedSearch.delete":
+      case "issue.move":
         return null;
     }
   }

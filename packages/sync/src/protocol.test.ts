@@ -7,12 +7,14 @@ import {
   ISSUE_UPDATE_SORT_ORDER_BUDGET,
   NOTIFICATION_ROW_BUDGET,
   OP_SCOPE,
+  OP_TAGS,
   PROJECT_MEMBER_DELETE_BUDGET,
   PROJECT_MEMBER_INSERT_BUDGET,
   PROTOCOL_VERSION,
   ROWS_WRITTEN_BUDGET,
   TX_MAX_BYTES,
   TX_MAX_OPS,
+  change as changeSchema,
   countsTowardTxMax,
   describeZodError,
   decodeClientMessage,
@@ -217,6 +219,7 @@ describe("objects and budgets", () => {
       "issue.archive",
       "issue.create",
       "issue.delete",
+      "issue.move",
       "issue.removeLabel",
       "issue.restore",
       "issue.update",
@@ -237,6 +240,7 @@ describe("objects and budgets", () => {
     expect(Object.keys(OP_SCOPE).sort()).toEqual(kinds);
     expect(Object.keys(ROWS_WRITTEN_BUDGET).sort()).toEqual(kinds);
     expect(Object.entries(OP_SCOPE).filter(([, s]) => s === "workspace").map(([k]) => k).sort()).toEqual([
+      "issue.move",
       "label.archive",
       "label.create",
       "label.update",
@@ -252,7 +256,7 @@ describe("objects and budgets", () => {
       "savedSearch.update",
     ]);
   });
-  it("budgets are decision 0003's Task 2.1 column with its Task 3.4 FTS rows, plus the measured ops of Tasks 2.2, 2.3, 2.4, 3.8 and 3.7", () => {
+  it("budgets are decision 0003's Task 2.1 column with its Task 3.4 FTS rows, plus the measured ops of Tasks 2.2, 2.3, 2.4, 3.8, 3.7 and 3.10", () => {
     expect(ROWS_WRITTEN_BUDGET).toEqual({
       "attachment.add": 4,
       "attachment.remove": 3,
@@ -278,6 +282,7 @@ describe("objects and budgets", () => {
       "savedSearch.create": 3,
       "savedSearch.update": 4,
       "savedSearch.delete": 3,
+      "issue.move": 9,
     });
     expect(ISSUE_UPDATE_ALL_FIELDS_BUDGET).toBe(13);
     expect(ISSUE_UPDATE_SORT_ORDER_BUDGET).toBe(3);
@@ -701,6 +706,37 @@ describe("Task 3.7: saved searches", () => {
   });
 
   it("the protocol version moved on for the saved-search entity and ops", () => {
-    expect(PROTOCOL_VERSION).toBe(8);
+    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(8);
+  });
+});
+
+describe("Task 3.10: issue.move and the op tags", () => {
+  const move: Op = { kind: "issue.move", issueId: "i1", toProjectId: "p2", stateId: "s1" };
+
+  it("round-trips issue.move in a workspace transaction, and refuses it in a project one", () => {
+    const m = { t: "tx", tx: tx({ projectId: null, ops: [move] }) };
+    expect(roundTrip(parseClientMessage, m)).toEqual(m);
+    expect(transaction.safeParse(tx({ projectId: "p1", ops: [move] })).success).toBe(false);
+    expect(op.safeParse({ ...move, stateId: undefined }).success).toBe(false);
+  });
+
+  it("tags every op kind; the delete scope covers the Trash and archive ops", () => {
+    expect(Object.keys(OP_TAGS).sort()).toEqual(Object.keys(OP_SCOPE).sort());
+    expect(
+      Object.entries(OP_TAGS)
+        .filter(([, t]) => t === "destructive")
+        .map(([k]) => k)
+        .sort(),
+    ).toEqual(["attachment.remove", "issue.archive", "issue.delete", "issue.restore", "label.archive", "member.remove", "project.archive", "savedSearch.delete"]);
+    expect(OP_TAGS["issue.move"]).toBe("write");
+  });
+
+  it("a change's data holds JSON scalars only", () => {
+    expect(changeSchema.safeParse({ syncId: 1, txId: "t", actor: { userId: "u", via: null }, entity: "issue", entityId: "i", projectId: "p", action: "update", data: { title: "x", sortOrder: 1.5, archivedAt: null, shared: true } }).success).toBe(true);
+    expect(changeSchema.safeParse({ syncId: 1, txId: "t", actor: { userId: "u", via: null }, entity: "issue", entityId: "i", projectId: "p", action: "update", data: { labels: ["a"] } }).success).toBe(false);
+  });
+
+  it("the protocol version moved on for issue.move", () => {
+    expect(PROTOCOL_VERSION).toBe(9);
   });
 });

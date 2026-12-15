@@ -16,3 +16,6 @@ seed.json
 apps/web/.impeccable/hook.cache.json
 # apps/web/.impeccable/review/ has no self-ignore file (the root .impeccable/review/ does), so list it here.
 apps/web/.impeccable/review/
+
+# The scripted MCP agent's token cache (scripts/load-staging.ts --agent-cache; CI keeps it encrypted)
+.mcp-agent/

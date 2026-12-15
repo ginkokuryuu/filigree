@@ -6,7 +6,7 @@
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import type { AuthRequest } from "@cloudflare/workers-oauth-provider";
-import { OAUTH_SCOPES } from "./grants";
+import { grantedScopes } from "./grants";
 
 export const AUTHORIZE_COOKIE = "__Host-filigree_authorize";
 const AUTHORIZE_TTL_S = 10 * 60;
@@ -34,7 +34,7 @@ function httpUrl(s: string | null | undefined): string | null {
   }
 }
 
-/** The request's fields when each has a valid shape; null otherwise. Scopes keep only those Filigree has. */
+/** The request's fields when each has a valid shape; null otherwise. Scopes are those it would be granted. */
 export function checkCarried(r: Partial<Record<keyof CarriedRequest, unknown>>): CarriedRequest | null {
   const { clientId, redirectUri, scope, state, codeChallenge, resource } = r;
   if (typeof clientId !== "string" || !CLIENT_ID.test(clientId)) return null;
@@ -42,7 +42,10 @@ export function checkCarried(r: Partial<Record<keyof CarriedRequest, unknown>>):
   if (typeof state !== "string" || !STATE.test(state)) return null;
   if (typeof codeChallenge !== "string" || !CODE_CHALLENGE.test(codeChallenge)) return null;
   if (resource !== undefined && (typeof resource !== "string" || httpUrl(resource) === null)) return null;
-  const scopes = Array.isArray(scope) ? OAUTH_SCOPES.filter((s) => scope.includes(s)) : [];
+  // As granted (`grantedScopes`), so the way back through sign-in never widens a request that named only unknown
+  // scopes; a request that named none stays so, and the consent page grants its default.
+  const named = Array.isArray(scope) ? scope.filter((s): s is string => typeof s === "string" && s !== "") : [];
+  const scopes = named.length === 0 ? [] : grantedScopes(named);
   return { clientId, redirectUri, scope: scopes, state, codeChallenge, ...(resource === undefined ? {} : { resource }) };
 }
 

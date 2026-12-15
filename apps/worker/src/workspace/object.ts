@@ -1,16 +1,36 @@
 import { can, canSeeProject, defaultProjectColor, isValidProjectKey, type AttachmentType, type Member, type Project, type Role } from "@filigree/domain";
 import type { QueryNode } from "@filigree/query";
 import { creatorStillInvites, revokeInvitesBy } from "../db/invites";
-import { describeZodError, transaction, type Actor, type NotificationPage, type RejectCode, type Transaction } from "@filigree/sync";
+import { describeZodError, transaction, TX_MAX_BYTES, type Actor, type NotificationPage, type RejectCode, type Transaction } from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { txLog } from "../log";
+import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, AgentRateLimiter, recentAgentCalls, type CallKind } from "../mcp/rate-limit";
 import { IsolateStart, markRoute } from "../route-mark";
 import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ftsBackfillNext, ftsBackfillStep } from "./fts-backfill";
 import { ACTOR_HEADER, armAtOrBefore, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
+import {
+  issueByKey,
+  LIST_CURSOR_MAX,
+  listLabelsFor,
+  listMembersFor,
+  listProjectsFor,
+  listStatesFor,
+  lookup,
+  type IssueByKeyOptions,
+  type IssueDetail,
+  type LabelRef,
+  type ListPage,
+  type Lookup,
+  type MemberView,
+  type ProjectView,
+  type ReadRefusal,
+  type Resolved,
+  type StateView,
+} from "./reads";
 import { listNotifications } from "./notify";
 import { WORKSPACE_MIGRATIONS } from "./schema";
 import {
@@ -49,6 +69,27 @@ const DEV_SYNC_LOG_COLUMNS = "SELECT sync_id, tx_id, entity, entity_id, action F
 const DEV_SYNC_LOG_BY_TX = `${DEV_SYNC_LOG_COLUMNS} WHERE tx_id = ? ORDER BY sync_id LIMIT ?`;
 const DEV_SYNC_LOG_BY_ENTITY = `${DEV_SYNC_LOG_COLUMNS} WHERE entity_id = ? ORDER BY sync_id LIMIT ?`;
 
+/** `submit`'s options (Task 3.10): `limit` charges the call to the actor's agent rate limit. */
+export type SubmitOptions = { limit?: CallKind };
+
+/** What a read RPC answers a caller who is not (or no longer) a member. */
+const NOT_A_MEMBER: ReadRefusal = { error: "not_found", message: "workspace not found, or you are no longer a member of it" };
+
+/** A list cursor as the read RPCs take it: a bounded string, else from the start. */
+const listCursor = (c: unknown): string | null => (typeof c === "string" && c.length > 0 && c.length <= LIST_CURSOR_MAX ? c : null);
+
+/** UTF-8 bytes of `value` as JSON, or null when it is not JSON (`submit`, against `TX_MAX_BYTES`). */
+function jsonBytes(value: unknown): number | null {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    return null;
+  }
+  if (json === undefined) return null;
+  return new TextEncoder().encode(json).byteLength;
+}
+
 /**
  * Cold for the first invocation this object isolate handles, warm after (route-mark.ts). Every entry point
  * below marks, so that first invocation is the one tagged cold, whatever kind it is.
@@ -69,6 +110,8 @@ async function runJob(name: string, job: () => number | null | Promise<number | 
 
 export class WorkspaceObject extends DurableObject<Env> {
   private readonly hub: Hub;
+  /** Agent rate limits (decision 0008): in memory, rebuilt per actor from the tail of `sync_log` after a wake. */
+  private readonly limiter = new AgentRateLimiter((actor, since) => recentAgentCalls(this.ctx.storage.sql, actor, since));
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -124,13 +167,24 @@ export class WorkspaceObject extends DurableObject<Env> {
   }
 
   /**
-   * Applies one transaction (RPC; also MCP in Phase 3) and fans it out to open sockets, through the
-   * same serialized path as a socket `tx`. The transaction is validated here, at the object's boundary.
+   * Applies one transaction (RPC; the HTTP routes and the MCP tools) and fans it out to open sockets, through the
+   * same serialized path as a socket `tx`. The transaction is validated here, at the object's boundary, and held to
+   * `TX_MAX_BYTES` as a socket frame is. `opts.limit` (the MCP tools, Task 3.10): charge this call to the actor's
+   * agent rate limit (decision 0008) as a write or a delete; over it, `rate_limited` and nothing is applied. A tool
+   * call that sends several transactions charges its first only.
    */
-  async submit(actor: Actor, tx: Transaction): Promise<ApplyResult> {
+  async submit(actor: Actor, tx: Transaction, opts: SubmitOptions = {}): Promise<ApplyResult> {
     markRoute(this.env, "rpc submit", isolateStart.next(), typeof tx?.id === "string" ? tx.id : undefined);
+    const bytes = jsonBytes(tx);
+    if (bytes === null || bytes > TX_MAX_BYTES) {
+      return { ok: false, code: "invalid", message: bytes === null ? "transaction is not JSON" : `transaction is ${bytes} bytes; at most ${TX_MAX_BYTES} are allowed` };
+    }
     const parsed = transaction.safeParse(tx);
     if (!parsed.success) return { ok: false, code: "invalid", message: describeZodError(parsed.error) };
+    if (opts.limit !== undefined && !this.limiter.take(actor, opts.limit, Date.now())) {
+      const per = opts.limit === "delete" ? AGENT_DELETES_PER_MINUTE : AGENT_WRITES_PER_MINUTE;
+      return { ok: false, code: "rate_limited", message: `at most ${per} ${opts.limit} tool calls a minute per agent: wait and try again` };
+    }
     return this.hub.commit(actor, parsed.data);
   }
 
@@ -228,6 +282,55 @@ export class WorkspaceObject extends DurableObject<Env> {
     const role = this.roleOf(actor.userId);
     if (role === null) return { error: "forbidden" };
     return facetsHost(this.ctx.storage.sql, actor, role, ast, opts);
+  }
+
+  // ---- MCP reads (Task 3.10). Each re-checks membership now: a grant outlives a removed member, whose agent then
+  // reads `not_found`, as for an issue in a project it cannot see (forbidden would reveal that the project exists).
+
+  /** One issue by key with its labels and a page of comments and of activity (`reads.ts`). Reads only. */
+  async issueByKey(userId: string, key: string, opts: IssueByKeyOptions = {}): Promise<IssueDetail | ReadRefusal> {
+    markRoute(this.env, "rpc issueByKey", isolateStart.next());
+    const role = this.roleOf(userId);
+    if (role === null) return NOT_A_MEMBER;
+    return issueByKey(this.ctx.storage.sql, userId, role, String(key), opts);
+  }
+
+  /** The names a write tool resolves before it builds a transaction (`reads.ts`). Reads only. */
+  async lookup(userId: string, q: Lookup): Promise<Resolved | ReadRefusal> {
+    markRoute(this.env, "rpc lookup", isolateStart.next());
+    const role = this.roleOf(userId);
+    if (role === null) return NOT_A_MEMBER;
+    return lookup(this.ctx.storage.sql, userId, role, q);
+  }
+
+  /** One page of the projects `userId` sees, by key, after `cursor`. */
+  async listProjects(userId: string, cursor: string | null): Promise<ListPage<ProjectView> | ReadRefusal> {
+    markRoute(this.env, "rpc listProjects", isolateStart.next());
+    const role = this.roleOf(userId);
+    if (role === null) return NOT_A_MEMBER;
+    return listProjectsFor(this.ctx.storage.sql, userId, role, listCursor(cursor));
+  }
+
+  /** One page of the workspace's labels, by name, after `cursor`. */
+  async listLabels(userId: string, cursor: string | null): Promise<ListPage<LabelRef> | ReadRefusal> {
+    markRoute(this.env, "rpc listLabels", isolateStart.next());
+    if (this.roleOf(userId) === null) return NOT_A_MEMBER;
+    return listLabelsFor(this.ctx.storage.sql, listCursor(cursor));
+  }
+
+  /** One page of the workspace's members, by user id, after `cursor`. */
+  async listMembers(userId: string, cursor: string | null): Promise<ListPage<MemberView> | ReadRefusal> {
+    markRoute(this.env, "rpc listMembers", isolateStart.next());
+    if (this.roleOf(userId) === null) return NOT_A_MEMBER;
+    return listMembersFor(this.ctx.storage.sql, listCursor(cursor));
+  }
+
+  /** One page of the workflow states of `projectKey` (null: every project `userId` sees), after `cursor`. */
+  async listWorkflowStates(userId: string, projectKey: string | null, cursor: string | null): Promise<ListPage<StateView> | ReadRefusal> {
+    markRoute(this.env, "rpc listWorkflowStates", isolateStart.next());
+    const role = this.roleOf(userId);
+    if (role === null) return NOT_A_MEMBER;
+    return listStatesFor(this.ctx.storage.sql, userId, role, projectKey === null ? null : String(projectKey), listCursor(cursor));
   }
 
   /**

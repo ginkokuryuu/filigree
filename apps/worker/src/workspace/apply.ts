@@ -27,6 +27,7 @@ import {
 } from "@filigree/domain";
 import {
   countsTowardTxMax,
+  ISSUE_MOVE_MAX_CHILDREN,
   OP_SCOPE,
   TX_MAX_OPS,
   type Actor,
@@ -38,8 +39,9 @@ import {
   type SyncId,
   type Transaction,
 } from "@filigree/sync";
+import { createHash } from "node:crypto";
 import type { NotifyEvent } from "./notify";
-import { ENTITY_TABLE, changeProjectId, entityId, entityToRow, type EntityRows } from "./rows";
+import { ENTITY_TABLE, changeProjectId, entityId, entityToRow, rowToEntity, type ColumnRow, type EntityRows } from "./rows";
 
 export type MirrorRow = {
   table: "members" | "projects" | "project_members" | "labels";
@@ -109,8 +111,20 @@ export type ApplyOptions = {
 };
 
 type Created = { issueId: string; key: string };
-/** What `applied_tx.result` holds, so a resent transaction gets the same ack. */
-type StoredResult = { created: Created[] };
+/**
+ * What `applied_tx.result` holds, so a resent transaction gets the same ack. `h` (Task 3.10): the transaction's
+ * `txHash`, so a reused id with another actor or body is answered `conflict`, never another transaction's ack. Rows
+ * stored before it have none and replay as before.
+ */
+type StoredResult = { created: Created[]; h?: string };
+
+/**
+ * SHA-256 (hex) of what a transaction id stands for: the actor, the scope and the ops, as parsed. Synchronous
+ * (`node:crypto`, nodejs_compat), since apply runs inside `transactionSync`.
+ */
+export function txHash(actor: Actor, tx: Transaction): string {
+  return createHash("sha256").update(JSON.stringify([actor.userId, actor.via, tx.projectId, tx.ops])).digest("hex");
+}
 
 class Reject extends Error {
   constructor(
@@ -217,13 +231,18 @@ export function applyTransaction(
     return storage.transactionSync((): ApplyResult => {
       const db = new CountingSql(storage.sql);
 
-      // (1) A resent transaction gets its stored result and writes nothing.
+      // (1) A resent transaction gets its stored result and writes nothing; the same id with another actor or body is
+      // a conflict (Task 3.10: a reused id must never be answered with another transaction's ack).
+      const hash = txHash(actor, tx);
       const applied = db.first<{ sync_id: number; result: string }>(
         "SELECT sync_id, result FROM applied_tx WHERE tx_id = ?",
         tx.id,
       );
       if (applied) {
         const stored = JSON.parse(applied.result) as StoredResult;
+        if (stored.h !== undefined && stored.h !== hash) {
+          throw new Reject("conflict", `transaction ${tx.id} was already applied with another actor or body: send a new transaction id`);
+        }
         return {
           ok: true,
           syncId: applied.sync_id,
@@ -265,7 +284,7 @@ export function applyTransaction(
         changes.length > 0
           ? changes[changes.length - 1]!.syncId
           : db.first<{ s: number }>("SELECT COALESCE(MAX(sync_id), 0) AS s FROM sync_log")!.s;
-      const result: StoredResult = { created };
+      const result: StoredResult = { created, h: hash };
       db.all(
         "INSERT INTO applied_tx (tx_id, project_id, sync_id, result, created_at) VALUES (?, ?, ?, ?, ?)",
         tx.id,
@@ -326,6 +345,8 @@ const OP_ACTION: Record<Op["kind"], Action | null> = {
   "savedSearch.create": null,
   "savedSearch.update": null,
   "savedSearch.delete": null,
+  // Plus seeing both projects, checked in apply (`moveIssue`).
+  "issue.move": "issue.write",
 };
 
 /** Whether `role` may apply an op of this kind. */
@@ -361,7 +382,9 @@ const OLD_VALUE: { [F in (typeof PATCH_FIELDS)[number]]: (row: IssueFieldsRow) =
 
 /**
  * Workspace-scope apply (rule 6): writes workspace tables only, and ends by reporting the mirrored rows
- * it wrote to `onMirrorChanged`. Ops run in order, so a later op sees an earlier op's writes.
+ * it wrote to `onMirrorChanged`. Ops run in order, so a later op sees an earlier op's writes. The one exception is
+ * `issue.move` (Task 3.10), alone in its transaction, which writes the project tables of the two projects it joins:
+ * with one host that is one atomic apply; after a split, Task 4.3's `moveIssue` runs it across two objects.
  */
 function applyWorkspaceOps(
   db: CountingSql,
@@ -375,6 +398,10 @@ function applyWorkspaceOps(
   const mirrored: MirrorRow[] = [];
   const invitersDemoted: string[] = [];
   const read: NotificationKey[] = [];
+
+  if (tx.ops.length > 1 && tx.ops.some((o) => o.kind === "issue.move")) {
+    throw new Reject("invalid", "issue.move must be alone in its transaction");
+  }
 
   tx.ops.forEach((op, i) => {
     const at = `ops[${i}] ${op.kind}`;
@@ -611,12 +638,128 @@ function applyWorkspaceOps(
         );
         break;
       }
+      case "issue.move": {
+        changes.push(...moveIssue(db, at, actor, role, tx.id, op, now));
+        break;
+      }
       default:
         throw new Reject("invalid", `${at}: not a workspace-scope op`);
     }
   });
   if (mirrored.length > 0) onMirrorChanged(mirrored);
   return { changes, created: [], invitersDemoted, notify: [], read, removedAttachments: [] };
+}
+
+/** Whether `projectId` exists (null when it does not) and `actor` (with `role`) sees it: its row and their own membership, by key. */
+function seesProject(db: CountingSql, actor: Actor, role: Role, projectId: string): boolean | null {
+  const project = db.first<{ visibility: "workspace" | "private" }>("SELECT visibility FROM projects WHERE id = ?", projectId);
+  if (!project) return null;
+  const member =
+    project.visibility === "private" && db.first("SELECT 1 AS x FROM project_members WHERE project_id = ? AND user_id = ?", projectId, actor.userId) !== undefined;
+  return canSeeProject({ userId: actor.userId, role }, project, new Set(member ? [actor.userId] : []));
+}
+
+/** The children `issue.move` rewrites: every row of these tables that carries the issue's id. */
+const MOVED_CHILDREN = [
+  { table: "comments", entity: "comment" },
+  { table: "issue_labels", entity: "issue_label" },
+  { table: "attachments", entity: "attachment" },
+  { table: "activity", entity: null },
+] as const;
+
+/**
+ * `issue.move` (Task 3.10, decision 0004), in one object: the issue keeps its id and takes the target's next number
+ * and the given state; its comments, label links, attachments and activity rows change `project_id`. Logged as an
+ * `insert` of the issue and of each logged child under the target project, then their `delete`s under the source
+ * project (rule 9: a delete under P means the row left P; rule 10 lets a client that sees both keep the inserted rows).
+ * `activity` is not logged (rule 9), only rewritten. Refused: an issue in the Trash, one already in the target, a
+ * project the actor cannot see (`forbidden`, as project-scope apply answers), a state of another project, and an
+ * issue with more than `ISSUE_MOVE_MAX_CHILDREN` children (`invalid`; Task 4.3's Workflow path lifts the cap).
+ */
+function moveIssue(
+  db: CountingSql,
+  at: string,
+  actor: Actor,
+  role: Role,
+  txId: string,
+  op: Extract<Op, { kind: "issue.move" }>,
+  now: number,
+): LoggedChange[] {
+  const issue = db.first<{ project_id: string; deleted_at: number | null }>("SELECT project_id, deleted_at FROM issues WHERE id = ?", op.issueId);
+  if (!issue) throw new Reject("not_found", `${at}: issue ${op.issueId} not found`);
+  const from = issue.project_id;
+  if (seesProject(db, actor, role, from) !== true) throw new Reject("forbidden", `${at}: not allowed`);
+  const target = seesProject(db, actor, role, op.toProjectId);
+  if (target === null) throw new Reject("not_found", `${at}: project ${op.toProjectId} not found`);
+  if (!target) throw new Reject("forbidden", `${at}: not allowed`);
+  if (issue.deleted_at !== null) throw new Reject("invalid", `${at}: issue ${op.issueId} is in the Trash: restore it before moving it`);
+  if (from === op.toProjectId) throw new Reject("invalid", `${at}: issue ${op.issueId} is already in that project`);
+  checkState(db, at, op.stateId, op.toProjectId);
+  // Each count reads one index range by issue (the tables' issue_id keys or indexes).
+  const children = MOVED_CHILDREN.reduce(
+    (sum, { table }) => sum + db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table} WHERE issue_id = ?`, op.issueId)!.n,
+    0,
+  );
+  if (children > ISSUE_MOVE_MAX_CHILDREN) {
+    throw new Reject(
+      "invalid",
+      `${at}: issue ${op.issueId} has ${children} comments, labels, attachments and activity entries; a move takes at most ${ISSUE_MOVE_MAX_CHILDREN}`,
+    );
+  }
+  const counter = db.first<{ issue_counter: number }>(
+    "UPDATE counters SET issue_counter = issue_counter + 1 WHERE project_id = ? RETURNING issue_counter",
+    op.toProjectId,
+  );
+  if (!counter) throw new Error(`project ${op.toProjectId} has no counters row`);
+  const moved = db.first<ColumnRow>(
+    "UPDATE issues SET project_id = ?, number = ?, state_id = ?, updated_at = ? WHERE id = ? RETURNING *",
+    op.toProjectId,
+    counter.issue_counter,
+    op.stateId,
+    now,
+    op.issueId,
+  )!;
+  const inserts: Omit<Change, "syncId">[] = [];
+  const deletes: Omit<Change, "syncId">[] = [];
+  const log = <E extends EntityName>(entity: E, row: EntityRows[E]): void => {
+    const id = entityId(entity, row);
+    inserts.push({ txId, actor, entity, entityId: id, projectId: op.toProjectId, action: "insert", data: { ...row } });
+    deletes.push({ txId, actor, entity, entityId: id, projectId: from, action: "delete", data: {} });
+  };
+  log("issue", rowToEntity("issue", moved));
+  for (const { table, entity } of MOVED_CHILDREN) {
+    if (entity === null) {
+      db.all(`UPDATE ${table} SET project_id = ? WHERE issue_id = ?`, op.toProjectId, op.issueId);
+      continue;
+    }
+    for (const row of db.all<ColumnRow>(`UPDATE ${table} SET project_id = ? WHERE issue_id = ? RETURNING *`, op.toProjectId, op.issueId)) {
+      log(entity, rowToEntity(entity, row));
+    }
+  }
+  // One statement for every change: a move logs up to 2 × (ISSUE_MOVE_MAX_CHILDREN + 1) of them.
+  return appendChanges(db, txId, actor, [...inserts, ...deletes], now);
+}
+
+/**
+ * Appends `changes` (all of transaction `txId`, by `actor`, with no audience) to `sync_log` in one statement, in order,
+ * with consecutive sync ids after the log's end: `appendChange` row by row costs a statement each, which a move of an
+ * issue with many children cannot afford (Task 3.10). `data` is stored exactly as `JSON.stringify` writes it.
+ */
+export function appendChanges(db: CountingSql, txId: string, actor: Actor, changes: Omit<Change, "syncId">[], now: number): LoggedChange[] {
+  if (changes.length === 0) return [];
+  const end = db.first<{ s: number }>("SELECT COALESCE(MAX(sync_id), 0) AS s FROM sync_log")!.s;
+  db.all(
+    `INSERT INTO sync_log (sync_id, tx_id, actor, entity, entity_id, project_id, action, data, created_at, audience)
+     SELECT ? + key + 1, ?, ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
+            json_extract(value, '$[3]'), json_extract(value, '$[4]'), ?, NULL
+     FROM json_each(?) ORDER BY key`,
+    end,
+    txId,
+    JSON.stringify(actor),
+    now,
+    JSON.stringify(changes.map((c) => [c.entity, c.entityId, c.projectId, c.action, JSON.stringify(c.data)])),
+  );
+  return changes.map((c, i) => ({ syncId: end + i + 1, ...c }));
 }
 
 /**

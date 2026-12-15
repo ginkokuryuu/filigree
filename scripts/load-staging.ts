@@ -39,9 +39,18 @@
 //      is tried `INDEX_TRIES` times, `INDEX_WAIT_MS` apart, then reported as "skipped: index building
 //      (progress p)" on stderr, and the run goes on. Structured queries must always answer; anything else fails
 //      the run. Search writes no rows.
+//    - the scripted MCP agent (Task 3.10, scripts/mcp-agent.ts), when `--agent-cache <file>` names its cache (CI keeps
+//      it encrypted with `MCP_AGENT_CACHE_KEY`; without the secret CI passes no cache and the agent load is skipped):
+//      a `POST /token` refresh when its access token needed none in the setup and the day's KV writes allow it, one
+//      `tools/list`, then 20 `tools/call` through `POST /mcp`: 8 `search_issues` (3 with free text, which may meet
+//      `index_building` and are then retried and skipped as above), 6 `get_issue` and 6 `update_issue` title edits.
+//      Its registration, grant and any refresh its expired token needs run in the setup, before the warm-ups; the
+//      warm-up makes one call of each kind. The agent spends at most 10 KV writes a UTC day (registration 1, an
+//      authorization 3, refreshes 2 each); when its access token has expired and the day's writes are spent, its load
+//      is skipped and the output says so (`agent`). Approved with the owner's dev session, for `read` and `write` only.
 //
 // Prints `{"since":"<iso>","until":"<iso>","invocations":<n>,"workerInvocations":<n>,"objectInvocations":<n>,
-// "routeCounts":{"<route>":<n>,…}}` on stdout. `since` and `until` bound the measured load for
+// "routeCounts":{"<route>":<n>,…},"agent":"ran: …" | "skipped: …"}` on stdout. `since` and `until` bound the measured load for
 // `check-cpu-budget.ts`; `since` is taken `QUIET_GAP_MS` (5 s) after the warm-ups end, more than the check's
 // clock-skew margin, so widening the window never takes in a warm-up. `workerInvocations` and
 // `objectInvocations` are the Worker and the Durable Object invocations the measured load caused (socket close
@@ -59,13 +68,31 @@
 // at most 1 download flush: about 41; the invite flow: in D1 the link, its use and the membership row, then the
 // membership delete (4), in the object the member and its change, then `member.remove`'s 3 (about 5), twice
 // (warm-up and measured). Each run leaves two used-up links in D1 `invites` and four changes in the object's
-// log; the member rows do not grow.
+// log; the member rows do not grow. The MCP agent: 7 title edits (warm-up and measured, about 7 object rows each), and
+// at most 10 KV writes a day.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { BULK_TX_MAX_ISSUES } from "../packages/sync/src/budgets.ts";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../packages/sync/src/constants.ts";
 import { PRESETS } from "../tools/seed/src/generate.ts";
 import { P99_MIN_INVOCATIONS } from "./cpu-gate.ts";
 import { inviteFlow, redactTokens, type Step } from "./invite-flow.ts";
+import {
+  AGENT_CLIENT_NAME,
+  AGENT_KV_WRITES_PER_DAY,
+  AGENT_REDIRECT,
+  KV_WRITES,
+  mcpHeaders,
+  parseCache,
+  pkce,
+  planAgent,
+  readRpc,
+  spend,
+  spentToday,
+  storeTokens,
+  toolText,
+  type AgentCache,
+} from "./mcp-agent.ts";
 
 const EDITS = 50;
 const ME_REQUESTS = 110;
@@ -108,6 +135,11 @@ const ROUTE = {
   objectSearch: "rpc search",
   facets: "GET /api/w/:workspaceId/facets",
   objectFacets: "rpc facets",
+  // The scripted MCP agent (Task 3.10): the provider marks /mcp and /token itself (oauth/provider.ts).
+  mcp: "POST /mcp",
+  token: "POST /token",
+  issueByKey: "rpc issueByKey",
+  lookup: "rpc lookup",
 } as const;
 
 /**
@@ -155,6 +187,8 @@ const { values } = parseArgs({
     url: { type: "string" },
     workspace: { type: "string" },
     user: { type: "string" },
+    // The scripted MCP agent's cache (JSON; CI keeps it encrypted between runs). Without it the agent load is skipped.
+    "agent-cache": { type: "string" },
   },
 });
 
@@ -313,6 +347,200 @@ async function searchLoad(token: string): Promise<{ answered: number; skipped: n
   return { answered, skipped };
 }
 
+
+// ---- the scripted MCP agent (Task 3.10) ----------------------------------------------------------------------------
+
+/** The agent's state for this run: its cache, and why it is skipped (null: it runs). */
+type Agent = { cache: AgentCache; skip: string | null; refreshInWindow: boolean };
+
+/** The agent's searches in the measured load (`free`: may meet `index_building` while the FTS5 backfill runs). */
+const AGENT_SEARCHES: { query: string; free: boolean }[] = [
+  { query: "", free: false },
+  { query: "state: Todo", free: false },
+  { query: "assignee: me", free: false },
+  { query: "priority: urgent, high -state: Done", free: false },
+  { query: "updated: >now-7d", free: false },
+  { query: "imp*", free: true },
+  { query: "support", free: true },
+  { query: "login bug", free: true },
+];
+const AGENT_READS = 6;
+const AGENT_EDITS = 6;
+
+function readAgentCache(path: string): AgentCache {
+  return parseCache(existsSync(path) ? readFileSync(path, "utf8") : null);
+}
+
+function writeAgentCache(path: string, cache: AgentCache): void {
+  writeFileSync(path, JSON.stringify(cache), { mode: 0o600 });
+}
+
+/** One OAuth request of the agent's setup (not counted: the setup runs before the measured window). */
+async function oauthPost(path: string, body: URLSearchParams | Record<string, unknown>, headers: Record<string, string> = {}): Promise<Response> {
+  const form = body instanceof URLSearchParams;
+  return fetch(`${origin}${path}`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", ...headers },
+    body: form ? body.toString() : JSON.stringify(body),
+  });
+}
+
+/**
+ * The agent's setup (before the warm-ups): registers and authorizes it when its cache has no usable client or grant,
+ * and refreshes its access token when that has expired, within the day's KV budget (`planAgent`). Saves the cache
+ * after each step, so a failure later never loses a spent write. A failure here skips the agent load (with a line on
+ * stderr) rather than failing the run.
+ */
+async function agentSetup(path: string, ownerToken: string): Promise<Agent> {
+  const cache = readAgentCache(path);
+  const plan = planAgent(cache, Date.now(), workspaceId);
+  if ("skip" in plan) return { cache, skip: plan.skip, refreshInWindow: false };
+  try {
+    for (const step of plan.steps) {
+      const now = Date.now();
+      if (step === "register") {
+        const res = await oauthPost("/register", {
+          redirect_uris: [AGENT_REDIRECT],
+          client_name: AGENT_CLIENT_NAME,
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+        });
+        if (res.status !== 201) throw new Error(`register → ${res.status} ${(await res.text()).slice(0, 200)}`);
+        const clientId = ((await res.json()) as { client_id: string }).client_id;
+        Object.assign(cache, { clientId, accessToken: null, refreshToken: null, workspaceId: null });
+        spend(cache, now, "register");
+      } else if (step === "authorize") {
+        const { verifier, challenge } = await pkce();
+        const q = new URLSearchParams({
+          response_type: "code",
+          client_id: cache.clientId!,
+          redirect_uri: AGENT_REDIRECT,
+          state: "load",
+          // Never `delete`: the agent's grant reads and edits only.
+          scope: "read write",
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+          resource: `${origin}/mcp`,
+        });
+        const approved = await oauthPost(`/authorize?${q}`, new URLSearchParams({ workspace: workspaceId, decision: "approve" }), {
+          cookie: `${SESSION_COOKIE}=${ownerToken}`,
+          origin,
+        });
+        const code = approved.status === 302 ? new URL(approved.headers.get("location") ?? "", origin).searchParams.get("code") : null;
+        if (code === null) throw new Error(`authorize → ${approved.status}`);
+        // The grant now (and a KV list); the exchange's 2 writes are counted with it.
+        spend(cache, now, "authorize");
+        writeAgentCache(path, cache);
+        const exchanged = await oauthPost(
+          "/token",
+          new URLSearchParams({
+            grant_type: "authorization_code",
+            code,
+            redirect_uri: AGENT_REDIRECT,
+            client_id: cache.clientId!,
+            code_verifier: verifier,
+            resource: `${origin}/mcp`,
+          }),
+        );
+        if (!exchanged.ok) throw new Error(`code exchange → ${exchanged.status}`);
+        storeTokens(cache, (await exchanged.json()) as Parameters<typeof storeTokens>[1], now);
+        cache.workspaceId = workspaceId;
+      } else {
+        await refreshAgent(cache, false);
+      }
+      writeAgentCache(path, cache);
+    }
+  } catch (e) {
+    writeAgentCache(path, cache);
+    return { cache, skip: `setup failed: ${redactTokens(e instanceof Error ? e.message : String(e))}`, refreshInWindow: false };
+  }
+  // A token that needed no refresh is refreshed once in the measured window instead, when the day's writes allow, so
+  // the gate sees a `POST /token`.
+  const refreshInWindow = plan.steps.length === 0 && spentToday(cache, Date.now()) + KV_WRITES.refresh <= AGENT_KV_WRITES_PER_DAY;
+  return { cache, skip: null, refreshInWindow };
+}
+
+/** Refreshes the agent's tokens (2 KV writes); `counted`: in the measured window. */
+async function refreshAgent(cache: AgentCache, counted: boolean): Promise<void> {
+  const now = Date.now();
+  if (counted) count(ROUTE.token);
+  const res = await oauthPost("/token", new URLSearchParams({ grant_type: "refresh_token", refresh_token: cache.refreshToken!, client_id: cache.clientId! }));
+  // A refused refresh may still have written: count it either way.
+  spend(cache, now, "refresh");
+  if (!res.ok) throw new Error(`refresh → ${res.status}`);
+  storeTokens(cache, (await res.json()) as Parameters<typeof storeTokens>[1], now);
+}
+
+/** The agent's token was refused (its grant was revoked): the warm-up skips the agent and forgets the tokens. */
+class AgentUnauthorized extends Error {}
+
+/** One `/mcp` request, counted with the object invocations `objectRoutes` it causes; its JSON-RPC answer. */
+async function agentRpc(cache: AgentCache, method: string, params: Record<string, unknown>, objectRoutes: string[]) {
+  count(ROUTE.mcp);
+  for (const route of objectRoutes) count(route);
+  const res = await fetch(`${origin}/mcp`, { method: "POST", headers: mcpHeaders(cache.accessToken!), body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  if (res.status === 401) throw new AgentUnauthorized();
+  if (!res.ok) fail(`POST /mcp ${method} → ${res.status} ${(await res.text()).slice(0, 300)}`);
+  return readRpc(res);
+}
+
+/**
+ * One tool call: its text, or null when a free-text search met `index_building` `INDEX_TRIES` times (skipped, with a
+ * line on stderr). Any other tool error fails the run.
+ */
+async function agentTool(cache: AgentCache, name: string, args: Record<string, unknown>, objectRoutes: string[], free = false): Promise<string | null> {
+  for (let attempt = 1; ; attempt++) {
+    const { isError, text } = toolText(await agentRpc(cache, "tools/call", { name, arguments: args }, objectRoutes));
+    if (!isError) return text;
+    if (free && text.startsWith("index_building:")) {
+      if (attempt < INDEX_TRIES) {
+        await new Promise((resolve) => setTimeout(resolve, INDEX_WAIT_MS));
+        continue;
+      }
+      console.error(`agent ${name} ${JSON.stringify(args)}: skipped: ${text.slice(0, 120)}`);
+      return null;
+    }
+    fail(`agent ${name} ${JSON.stringify(args)}: ${text.slice(0, 300)}`);
+  }
+}
+
+/**
+ * The agent's load: `tools/list`, then the tool calls: in the measured window the 8 searches, `AGENT_READS` reads and
+ * `AGENT_EDITS` title edits of issues the first search returned (20 calls), after the window's refresh when the setup
+ * planned one; in the warm-up one of each. Returns how many calls answered and how many searches were skipped.
+ */
+async function agentLoad(agent: Agent, stamp: string, measured: boolean): Promise<{ answered: number; skipped: number }> {
+  if (measured && agent.refreshInWindow) {
+    await refreshAgent(agent.cache, true);
+    writeAgentCache(values["agent-cache"]!, agent.cache);
+  }
+  await agentRpc(agent.cache, "tools/list", {}, []);
+  let answered = 1;
+  let skipped = 0;
+  let keys: string[] = [];
+  for (const { query, free } of measured ? AGENT_SEARCHES : AGENT_SEARCHES.slice(0, 1)) {
+    const text = await agentTool(agent.cache, "search_issues", { query }, [ROUTE.objectSearch], free);
+    if (text === null) {
+      skipped++;
+      continue;
+    }
+    answered++;
+    if (keys.length === 0) keys = (JSON.parse(text) as { issues: { key: string }[] }).issues.map((i) => i.key);
+  }
+  if (keys.length < AGENT_READS + AGENT_EDITS) fail(`the agent's first search returned ${keys.length} issues, fewer than ${AGENT_READS + AGENT_EDITS}`);
+  for (const key of keys.slice(0, measured ? AGENT_READS : 1)) {
+    await agentTool(agent.cache, "get_issue", { key }, [ROUTE.issueByKey]);
+    answered++;
+  }
+  // The last issues of the first search page (newest first), which the socket's edits (the snapshot's first 50) rarely touch.
+  for (const [i, key] of keys.slice(-(measured ? AGENT_EDITS : 1)).entries()) {
+    await agentTool(agent.cache, "update_issue", { key, title: `Agent load ${stamp} edit ${i + 1}` }, [ROUTE.lookup, ROUTE.submit]);
+    answered++;
+  }
+  return { answered, skipped };
+}
 type IssueRef = { id: string; projectId: string; assigneeId: string | null };
 type SnapshotPage = {
   object: string | null;
@@ -519,6 +747,9 @@ const inviteeToken = await devSession(INVITEE);
 // take its already-a-member path, so take them out first.
 await removeInvitee(mainToken, true);
 console.error(`setup: ${SIGN_OUTS + 3} sessions`);
+// The scripted MCP agent (Task 3.10): its registration, grant and token refresh, before the warm-ups (not measured).
+const agent = values["agent-cache"] === undefined ? null : await agentSetup(values["agent-cache"], mainToken);
+if (agent?.skip != null) console.error(`MCP agent load skipped: ${agent.skip}`);
 
 // 2. Warm-up: one request per route (and one socket message of each kind). `/api/me` also says whether
 // staging has R2 for the attachment load.
@@ -534,6 +765,18 @@ await invites(mainToken, inviteeToken, "warm-up");
 // One structured search and one facets call (never `index_building`).
 await searchRequest("search", { q: "state: Todo" }, mainToken, false);
 await searchRequest("facets", { q: "", field: "state" }, mainToken, false);
+if (agent !== null && agent.skip === null) {
+  try {
+    await agentLoad(agent, `${stamp} warm-up`, false);
+  } catch (e) {
+    if (!(e instanceof AgentUnauthorized)) throw e;
+    // A revoked grant: skip the agent this run; the next authorizes again.
+    Object.assign(agent.cache, { accessToken: null, refreshToken: null, workspaceId: null });
+    writeAgentCache(values["agent-cache"]!, agent.cache);
+    agent.skip = "the cached grant was refused (revoked?); the next run authorizes again";
+    console.error(`MCP agent load skipped: ${agent.skip}`);
+  }
+}
 console.error("warm-up: done");
 
 // 3. Measured load, after a quiet gap: check-cpu-budget.ts widens the window by its clock-skew margin, which
@@ -559,6 +802,13 @@ await invites(mainToken, inviteeToken, "measured");
 console.error("invite: created, accepted, invitee removed");
 const searched = await searchLoad(mainToken);
 console.error(`search: ${searched.answered} answered, ${searched.skipped} skipped (index building)`);
+let agentReport = agent === null ? "skipped: no --agent-cache" : agent.skip === null ? "" : `skipped: ${agent.skip}`;
+if (agent !== null && agent.skip === null) {
+  const done = await agentLoad(agent, stamp, true);
+  writeAgentCache(values["agent-cache"]!, agent.cache);
+  agentReport = `ran: ${done.answered} calls answered, ${done.skipped} searches skipped (index building), ${spentToday(agent.cache, Date.now())} of ${AGENT_KV_WRITES_PER_DAY} KV writes counted today`;
+}
+console.error(`agent: ${agentReport}`);
 const uploaded = attachmentsOn ? await attachmentLoad(mainToken, walk.issues[0]!, stamp) : [];
 if (!attachmentsOn) console.error("attachments: off (no R2)");
 // The bulk edit: the next BULK_TX_MAX_ISSUES issues of the first one's project, all reassigned to a member who
@@ -579,4 +829,4 @@ const routeCounts = Object.fromEntries([...sent].filter(([, n]) => n >= P99_MIN_
 console.error(`measured invocations by route: ${JSON.stringify(Object.fromEntries(sent))}`);
 const workerInvocations = invocations(true);
 const objectInvocations = invocations(false);
-console.log(JSON.stringify({ since, until, invocations: workerInvocations + objectInvocations, workerInvocations, objectInvocations, routeCounts }));
+console.log(JSON.stringify({ since, until, invocations: workerInvocations + objectInvocations, workerInvocations, objectInvocations, routeCounts, agent: agentReport }));

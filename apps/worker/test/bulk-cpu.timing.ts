@@ -18,6 +18,8 @@ const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 const tx = (projectId: string, ops: Op[]): Transaction => ({ id: crypto.randomUUID(), projectId, ops });
 
 const DESIGN_LINE_MS = 7;
+/** The Workers CPU limit per event (Global Constraints). */
+const LIMIT_MS = 10;
 const RUNS = 9;
 
 interface Run {
@@ -39,14 +41,14 @@ async function timed(stub: Stub, actor: Actor, t: Transaction): Promise<Run> {
   });
 }
 
-/** The 8th fastest of 9 runs (warm-up dropped) is at or under the design line; the clock moved. */
-function expectUnderLine(times: number[]): void {
+/** The 8th fastest of 9 runs (warm-up dropped) is at or under `line` (the design line unless a case says otherwise); the clock moved. */
+function expectUnderLine(times: number[], line = DESIGN_LINE_MS): void {
   const sorted = [...times].sort((x, y) => x - y);
   const runs = `runs (ms): ${sorted.join(", ")}`;
   expect(sorted, runs).toHaveLength(RUNS);
   // A frozen clock (as production workerd keeps between I/O) would pass any line at 0 ms.
   expect(sorted[Math.floor(RUNS / 2)], runs).toBeGreaterThan(0);
-  expect(sorted[RUNS - 2], runs).toBeLessThanOrEqual(DESIGN_LINE_MS);
+  expect(sorted[RUNS - 2], runs).toBeLessThanOrEqual(line);
 }
 
 /** A workspace with `n` issues created by `creator`, and every member's socket caught up. */
@@ -150,5 +152,32 @@ describe("bulk transaction CPU", { retry: 2 }, () => {
     }
     for (const sock of sockets) sock.close();
     expectUnderLine(times);
+  });
+
+  it("a bulk create at the cap (20 issue.create, the MCP create_issue path) stays under the 10 ms limit", async () => {
+    // Task 3.10 (carried from 3.4): each created issue also runs the FTS5 insert trigger, and an agent's create_issue
+    // sends up to `TX_MAX_OPS` creates in one transaction. Each with a title and a short description, and assigned to
+    // B, so the event includes one notification per issue. Measured on the desktop machine of the other cases: 8th of 9
+    // at 8-9 ms (median 8), OVER the 7 ms design line (the FTS5 trigger alone is about 3 ms of it: 2-4 ms without it).
+    // 10 creates measured 5-6 ms. Held here to the 10 ms limit, not the design line, until the controller rules on a
+    // lower per-transaction cap for creates (Task 3.10 report).
+    const w = await workspaceWith(BULK_TX_MAX_ISSUES);
+    const sockets = await connectAll(w.stub, w.workspaceId, w.cookies);
+    const times: number[] = [];
+    for (let run = 0; run < RUNS + 1; run++) {
+      const ops: Op[] = Array.from({ length: TX_MAX_OPS }, (_, i) => ({
+        kind: "issue.create",
+        issueId: crypto.randomUUID(),
+        projectId: w.projectId,
+        title: `Agent-filed issue ${run}.${i}: improve the import of large workspaces`,
+        description: "Steps to reproduce, expected and actual behaviour, and a few notes on the cause. ".repeat(6),
+        assigneeId: w.b,
+      }));
+      const r = await timed(w.stub, as(w.owner), tx(w.projectId, ops));
+      expect(r.notified).toBe(TX_MAX_OPS);
+      if (run > 0) times.push(r.ms);
+    }
+    for (const sock of sockets) sock.close();
+    expectUnderLine(times, LIMIT_MS);
   });
 });

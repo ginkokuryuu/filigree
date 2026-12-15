@@ -83,6 +83,9 @@ jobs:
     env:
       WRANGLER_SEND_METRICS: false
       STAGING_ORIGIN: https://filigree-staging.nmh-habib-y.workers.dev
+      # The scripted MCP agent's cache key (Task 3.10). Steps test it for '' (a missing secret is empty): without it the
+      # agent load is skipped and nothing is cached, so its tokens are never stored unencrypted.
+      MCP_AGENT_CACHE_KEY: ${{ secrets.MCP_AGENT_CACHE_KEY }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -132,6 +135,27 @@ jobs:
       # Warm-ups, then the measured load (snapshot walks, sign-in routes, the invite flow, 50 edits, one bulk
       # edit, attachments). Prints the measured window (since, until) and the Worker and Durable Object
       # invocations the load caused (JSON, one line; its routeCounts are for Task 2.10 and not read here).
+      # The scripted MCP agent's registration and tokens (Task 3.10, scripts/mcp-agent.ts), kept between runs in an
+      # Actions cache encrypted with the MCP_AGENT_CACHE_KEY secret (secrets never reach fork pull requests; caches do,
+      # and this job runs only on pushes to main). Actions caches are immutable per key, so each run saves under its own
+      # key and restores the newest by prefix. The cache also counts the agent's KV writes of the UTC day (at most 10).
+      - name: Restore MCP agent cache
+        if: ${{ env.MCP_AGENT_CACHE_KEY != '' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: .mcp-agent/cache.enc
+          key: mcp-agent-${{ github.run_id }}
+          restore-keys: mcp-agent-
+      - name: Decrypt MCP agent cache
+        if: ${{ env.MCP_AGENT_CACHE_KEY != '' }}
+        run: |
+          mkdir -p .mcp-agent
+          if [ -f .mcp-agent/cache.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:MCP_AGENT_CACHE_KEY -in .mcp-agent/cache.enc -out .mcp-agent/cache.json \
+              || { rm -f .mcp-agent/cache.json; echo "MCP agent cache could not be decrypted (key changed?): starting with an empty one"; }
+          else
+            echo "No MCP agent cache yet: the agent registers and is authorized this run"
+          fi
       - name: Load (staging)
         id: load
         env:
@@ -139,8 +163,15 @@ jobs:
           WORKSPACE_ID: ${{ steps.seed.outputs.workspace }}
           OWNER_USER_ID: ${{ steps.seed.outputs.owner }}
         run: |
-          out="$(node scripts/load-staging.ts --url "$STAGING_ORIGIN" --workspace "$WORKSPACE_ID" --user "$OWNER_USER_ID")"
+          agent=()
+          if [ -n "$MCP_AGENT_CACHE_KEY" ]; then
+            agent=(--agent-cache .mcp-agent/cache.json)
+          else
+            echo "MCP agent load skipped: MCP_AGENT_CACHE_KEY not set"
+          fi
+          out="$(node scripts/load-staging.ts --url "$STAGING_ORIGIN" --workspace "$WORKSPACE_ID" --user "$OWNER_USER_ID" "${agent[@]}")"
           echo "load: $out"
+          echo "agent: $(jq -r '.agent // "n/a"' <<< "$out")"
           since="$(jq -er .since <<< "$out")"
           until="$(jq -er .until <<< "$out")"
           worker="$(jq -er .workerInvocations <<< "$out")"
@@ -149,6 +180,21 @@ jobs:
           echo "until=$until" >> "$GITHUB_OUTPUT"
           echo "worker=$worker" >> "$GITHUB_OUTPUT"
           echo "object=$object" >> "$GITHUB_OUTPUT"
+      # Saved whatever the load did (a failed run may still have spent KV writes the next run must count); the plain
+      # JSON never leaves the runner.
+      - name: Encrypt MCP agent cache
+        if: ${{ always() && env.MCP_AGENT_CACHE_KEY != '' }}
+        run: |
+          if [ -f .mcp-agent/cache.json ]; then
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:MCP_AGENT_CACHE_KEY -in .mcp-agent/cache.json -out .mcp-agent/cache.enc
+          fi
+          rm -f .mcp-agent/cache.json
+      - name: Save MCP agent cache
+        if: ${{ always() && env.MCP_AGENT_CACHE_KEY != '' && hashFiles('.mcp-agent/cache.enc') != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: .mcp-agent/cache.enc
+          key: mcp-agent-${{ github.run_id }}
       # Interim CPU gate (plan Task 1.9 and "Budgets checked in CI"; Task 2.10 moves it to Workers Logs). It reads
       # every invocation in the window from the SQL API datasets events.workersInvocations and
       # events.durableObjectsInvocations (cpuTimeUs): a warm invocation over 20 ms fails, more than 1 % of warm

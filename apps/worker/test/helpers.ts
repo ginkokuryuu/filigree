@@ -140,10 +140,8 @@ export async function addIssues(
   });
 }
 
-// Workers' RPC types drop the ok branch (`Change.data` holds `unknown`, which they treat as not
-// serializable), so the stub's result is typed back here.
-export const submit = (stub: Stub, actor: Actor, t: Transaction) =>
-  stub.submit(actor, t) as unknown as Promise<ApplyResult>;
+// `Change.data` is typed as JSON scalars (Task 3.10), so the stub's result types as `ApplyResult` without a cast.
+export const submit = (stub: Stub, actor: Actor, t: Transaction): Promise<ApplyResult> => stub.submit(actor, t);
 
 export async function okSubmit(stub: Stub, actor: Actor, t: Transaction) {
   const r = await submit(stub, actor, t);

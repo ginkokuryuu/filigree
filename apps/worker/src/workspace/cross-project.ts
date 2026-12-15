@@ -4,9 +4,22 @@
 // across projects is merged here. It runs no SQL. In Phase 1 a workspace is one object, so every
 // function is a pass-through to that object; Phase 4 routes projects to their own objects.
 import { SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE, type FacetField, type QueryNode } from "@filigree/query";
-import { workspaceObjectName, type Actor, type ObjectName } from "@filigree/sync";
+import { workspaceObjectName, type Actor, type ObjectName, type Transaction } from "@filigree/sync";
 import type { Env } from "../env";
-import type { DownloadTarget, UploadTarget, WorkspaceObject } from "./object";
+import type { ApplyResult } from "./apply";
+import type { DownloadTarget, SubmitOptions, UploadTarget, WorkspaceObject } from "./object";
+import type {
+  IssueByKeyOptions,
+  IssueDetail,
+  LabelRef,
+  ListPage,
+  Lookup,
+  MemberView,
+  ProjectView,
+  ReadRefusal,
+  Resolved,
+  StateView,
+} from "./reads";
 import {
   isHostCursor,
   sortCounts,
@@ -257,4 +270,46 @@ export async function facetsAcrossProjects(
   const refusal = refusalOf(answers);
   if (refusal !== null) return refusal;
   return { counts: mergeFacetCounts(answers.map((a) => (a as { counts: FacetCount[] }).counts)) };
+}
+
+// MCP (Task 3.10). Phase 3 has one host, so each read is the workspace object's answer and a move is one RPC. Task 4.3
+// asks the issue's host for `issueByKey` and merges the lists across hosts.
+
+/**
+ * Moves an issue to another project (`issue.move`, decision 0004): `tx` holds that one op, in workspace scope. With
+ * one host this is a single atomic RPC; Task 4.3 runs it across the two projects' hosts (and its Workflow path lifts
+ * `ISSUE_MOVE_MAX_CHILDREN`).
+ */
+export function moveIssue(env: Bindings, workspaceId: string, actor: Actor, tx: Transaction, opts: SubmitOptions = {}): Promise<ApplyResult> {
+  return workspaceStub(env, workspaceId).submit(actor, tx, opts);
+}
+
+export function issueByKey(env: Bindings, workspaceId: string, userId: string, key: string, opts: IssueByKeyOptions = {}): Promise<IssueDetail | ReadRefusal> {
+  return workspaceStub(env, workspaceId).issueByKey(userId, key, opts);
+}
+
+export function lookup(env: Bindings, workspaceId: string, userId: string, q: Lookup): Promise<Resolved | ReadRefusal> {
+  return workspaceStub(env, workspaceId).lookup(userId, q);
+}
+
+export function listProjects(env: Bindings, workspaceId: string, userId: string, cursor: string | null): Promise<ListPage<ProjectView> | ReadRefusal> {
+  return workspaceStub(env, workspaceId).listProjects(userId, cursor);
+}
+
+export function listLabels(env: Bindings, workspaceId: string, userId: string, cursor: string | null): Promise<ListPage<LabelRef> | ReadRefusal> {
+  return workspaceStub(env, workspaceId).listLabels(userId, cursor);
+}
+
+export function listMembers(env: Bindings, workspaceId: string, userId: string, cursor: string | null): Promise<ListPage<MemberView> | ReadRefusal> {
+  return workspaceStub(env, workspaceId).listMembers(userId, cursor);
+}
+
+export function listWorkflowStates(
+  env: Bindings,
+  workspaceId: string,
+  userId: string,
+  projectKey: string | null,
+  cursor: string | null,
+): Promise<ListPage<StateView> | ReadRefusal> {
+  return workspaceStub(env, workspaceId).listWorkflowStates(userId, projectKey, cursor);
 }

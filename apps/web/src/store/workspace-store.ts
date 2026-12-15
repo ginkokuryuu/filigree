@@ -184,6 +184,8 @@ function targetsOf(op: Op): [StoreEntity, string][] {
     case "savedSearch.update":
     case "savedSearch.delete":
       return [["saved_search", op.savedSearchId]];
+    case "issue.move":
+      return [["issue", op.issueId]];
   }
 }
 
@@ -1250,6 +1252,10 @@ export class WorkspaceStore {
       case "savedSearch.delete":
         if (row === undefined || (row.ownerId !== this.userId && !(row.shared === true && this.managesViews()))) return row;
         return undefined;
+      case "issue.move":
+        // Not applied optimistically: the issue's new number and its children come from the server, as an insert
+        // under the target project and deletes under the source (rule 10). The web app sends none yet (Task 3.10).
+        return row;
     }
   }
 

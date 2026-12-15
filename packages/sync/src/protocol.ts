@@ -149,6 +149,11 @@ export const op = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("savedSearch.update"), savedSearchId: id, patch: savedSearchPatch }),
   // A hard delete of the caller's own row ("Deletes are soft" is about issues).
   z.object({ kind: z.literal("savedSearch.delete"), savedSearchId: id }),
+  // Task 3.10 (decision 0004). Moves an issue to another project, alone in a workspace-scope transaction: it keeps its
+  // id and takes a new number from the target's counter; `stateId` is a state of the target project. Its comments,
+  // label links, attachments and activity move with it. A deleted issue cannot be moved, and one with more than
+  // `ISSUE_MOVE_MAX_CHILDREN` children is refused (Task 4.3's Workflow path lifts the cap).
+  z.object({ kind: z.literal("issue.move"), issueId: id, toProjectId: id, stateId: id }),
 ]);
 export type Op = z.infer<typeof op>;
 
@@ -207,6 +212,13 @@ export const entityName = z.enum([
 export type EntityName = z.infer<typeof entityName>;
 
 /**
+ * One field value of a change (Task 3.10): a JSON scalar. Every entity field is a string, a number, a boolean or
+ * null, and a flat type lets Workers RPC carry `Change` typed (a recursive JSON type is too deep for its mapping).
+ */
+const jsonScalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+export type JsonScalar = z.infer<typeof jsonScalar>;
+
+/**
  * Entity identity (`entityId`, and the snapshot page key in 1.8): `id` for project, issue,
  * workflow_state, label, comment, attachment, saved_search; `userId` for member; `${projectId}\u0000${userId}` for
  * project_member; `${issueId}\u0000${labelId}` for issue_label; `${issueId}\u0000${createdAt}\u0000${id}`
@@ -226,8 +238,11 @@ export const change = z.object({
   entityId: z.string(),
   projectId: id.nullable(),
   action: z.enum(["insert", "update", "delete"]),
-  /** Domain entity fields (camelCase). insert: full row; update: changed fields only; delete: `{}`. */
-  data: z.record(z.string(), z.unknown()),
+  /**
+   * Domain entity fields (camelCase). insert: full row; update: changed fields only; delete: `{}`. JSON scalars only:
+   * it is stored as JSON (`sync_log.data`), and Workers RPC carries a JSON type where it drops `unknown` (Task 3.10).
+   */
+  data: z.record(z.string(), jsonScalar),
 });
 export type Change = z.infer<typeof change>;
 

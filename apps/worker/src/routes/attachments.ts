@@ -165,7 +165,7 @@ attachmentRoutes.post("/:workspaceId/issues/:issueId/attachments", requireFiles,
   };
   let result: ApplyResult;
   try {
-    result = (await projectHostStub(c.env, workspaceId, target.projectId).submit({ userId, via: null }, tx)) as unknown as ApplyResult;
+    result = await projectHostStub(c.env, workspaceId, target.projectId).submit({ userId, via: null }, tx);
   } catch (e) {
     console.error(txLog("recording an upload failed", tx.id), workspaceId, e);
     const recorded = await downloadTarget(c.env, workspaceId, userId, attachmentId).then(
