@@ -23,14 +23,14 @@ import { observable, observe, reaction, runInAction, untracked, type IObservable
 import {
   comparator,
   effectiveOrder,
-  groupIssues,
+  groupIssueSteps,
   stateClauseNames,
   withoutClauses,
   type DisplayContext,
   type IssueDisplay,
   type IssueGroup,
 } from "@/lib/display";
-import { byOrder, legendOf, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
+import { byOrder, legendSteps, runSteps, STEP_CHUNK, WORKFLOW, type StateEntry } from "@/lib/issue-groups";
 import type { IssueView, WorkspaceStore } from "@/store/workspace-store";
 import { narrows } from "./query-narrowing";
 
@@ -193,38 +193,84 @@ function* baseSteps(store: WorkspaceStore, cache: Cache, version: number, mine: 
  * groups' own sort then meets issues already in order (a pass, not a sort of up to 10,000), Task 3.7.
  */
 const sortedBases = new WeakMap<readonly IssueView[], Map<IssueDisplay["orderBy"], IssueView[]>>();
-function sortedBase(base: readonly IssueView[], order: IssueDisplay["orderBy"]): IssueView[] {
+function* sortedBaseSteps(base: readonly IssueView[], order: IssueDisplay["orderBy"]): Generator<void, IssueView[]> {
   let byOrder = sortedBases.get(base);
   if (byOrder === undefined) sortedBases.set(base, (byOrder = new Map()));
   let sorted = byOrder.get(order);
-  if (sorted === undefined) byOrder.set(order, (sorted = [...base].sort(comparator(order))));
+  if (sorted === undefined) byOrder.set(order, (sorted = yield* sortSteps(base, comparator(order))));
   return sorted;
+}
+
+/**
+ * A stable sort in steps (Phase 3 polish: one sort of 10,000 issues took about 29 ms at a 4x CPU slowdown, the longest
+ * idle step): a bottom-up merge sort whose runs of `STEP_CHUNK` are each sorted in a step, then merged, yielding every
+ * `STEP_CHUNK` items placed. The result equals `[...items].sort(compare)`.
+ */
+export function* sortSteps<T>(items: readonly T[], compare: (a: T, b: T) => number): Generator<void, T[]> {
+  const n = items.length;
+  let from: T[] = [];
+  for (let start = 0; start < n; start += STEP_CHUNK) {
+    const run = items.slice(start, start + STEP_CHUNK).sort(compare);
+    for (const item of run) from.push(item);
+    if (start + STEP_CHUNK < n) yield;
+  }
+  let into: T[] = new Array<T>(n);
+  let placed = 0;
+  for (let width = STEP_CHUNK; width < n; width *= 2) {
+    for (let left = 0; left < n; left += 2 * width) {
+      const mid = Math.min(left + width, n);
+      const end = Math.min(left + 2 * width, n);
+      let i = left;
+      let j = mid;
+      for (let k = left; k < end; k++) {
+        // The left run first on a tie: stable.
+        into[k] = i < mid && (j >= end || compare(from[i]!, from[j]!) <= 0) ? from[i++]! : from[j++]!;
+        if (++placed % STEP_CHUNK === 0) yield;
+      }
+    }
+    [from, into] = [into, from];
+  }
+  return from;
 }
 
 function* deriveSteps(store: WorkspaceStore, { mine, userId, projectId, display, query }: ListInputs): Generator<void, ListView> {
   const cache = cacheOf(store);
   const version = untracked(() => cache.version.get());
   const unsorted = yield* baseSteps(store, cache, version, mine, userId, projectId);
-  const base = sortedBase(unsorted, effectiveOrder(display));
-  // The sort of up to 10,000 issues is a step of its own (M3: one idle step stays short on a phone).
+  // The sort of up to 10,000 issues, in steps (M3, Phase 3 polish: one idle step stays short on a phone), and every
+  // pass after it yields each `STEP_CHUNK` issues.
+  const base = yield* sortedBaseSteps(unsorted, effectiveOrder(display));
   yield;
   const states = [...store.workflowStates.values()].filter((s) => projectId === undefined || s.projectId === projectId);
   const { rest, restQuery, states: stateTest, ast } = predicatesOf(store, userId, query, version);
-  if (cache.labelIds?.version !== version) cache.labelIds = { version, map: new Map(store.labelIds) };
+  if (cache.labelIds?.version !== version) {
+    cache.labelIds = { version, map: new Map(store.labelIds) };
+    yield;
+  }
   const labelIds = cache.labelIds.map;
   // The legend counts every state under the rest of the query, so a state filtered out still shows its count. A
   // query that narrows the page's previous one filters that one's set (same order, a subset of the page's issues).
   const pageKey = JSON.stringify([mine ? userId : null, projectId ?? null, effectiveOrder(display)]);
   const last = cache.lastCounted.get(pageKey);
   const from = last !== undefined && last.version === version && narrows(last.restQuery, restQuery) ? last.counted : base;
-  const counted = rest === null ? base : from.filter((issue) => rest(issue, labelIds.get(issue.id)));
+  const counted = rest === null ? base : yield* filterSteps(from, (issue) => rest(issue, labelIds.get(issue.id)));
   if (cache.lastCounted.size > 16) cache.lastCounted.clear();
   cache.lastCounted.set(pageKey, { version, restQuery, counted });
-  const entries = legendOf(states, counted).sort(byOrder(WORKFLOW));
-  const shown = stateTest === null ? counted : counted.filter((issue) => stateTest(issue, labelIds.get(issue.id)));
+  const entries = (yield* legendSteps(states, counted)).sort(byOrder(WORKFLOW));
+  const shown = stateTest === null ? counted : yield* filterSteps(counted, (issue) => stateTest(issue, labelIds.get(issue.id)));
   yield;
   const ctx: DisplayContext = { states, members: store.members, labels: store.labels, labelIds, onlyStates: stateClauseNames(ast) };
-  return { states, hasIssues: base.length > 0, entries, shown, groups: groupIssues(shown, display, ctx) };
+  return { states, hasIssues: base.length > 0, entries, shown, groups: yield* groupIssueSteps(shown, display, ctx) };
+}
+
+/** `issues.filter(keep)` in steps of `STEP_CHUNK` issues. */
+function* filterSteps(issues: readonly IssueView[], keep: (issue: IssueView) => boolean): Generator<void, IssueView[]> {
+  const kept: IssueView[] = [];
+  for (let i = 0; i < issues.length; i++) {
+    if (keep(issues[i]!)) kept.push(issues[i]!);
+    if ((i + 1) % STEP_CHUNK === 0) yield;
+  }
+  return kept;
 }
 
 const NO_PROJECTS: ReadonlySet<string> = new Set();
@@ -338,7 +384,15 @@ export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[
   let settle: ReturnType<typeof setTimeout> | undefined;
   let cancelIdle: (() => void) | null = null;
   const run = (queue: ListInputs[], version: number) => {
-    let current: { inputs: ListInputs; steps: Generator<void, ListView> } | null = null;
+    /** One page's preparation: its view, kept, then (for a list) its flat items, all in steps. */
+    function* prepare(inputs: ListInputs): Generator<void, void> {
+      const view = yield* deriveSteps(store, inputs);
+      keep(cache, viewKey(inputs), version, view);
+      if (inputs.display.layout === "board") return;
+      yield;
+      yield* flatSteps(view.groups, inputs.display.groupBy !== "none");
+    }
+    let current: Generator<void, void> | null = null;
     const work = (deadline: { timeRemaining(): number }) => {
       cancelIdle = null;
       if (cache.version.get() !== version) return;
@@ -348,16 +402,12 @@ export function prepareListViews(store: WorkspaceStore, pages: () => ListInputs[
           if (inputs === undefined) return;
           // Already current (a visit derived it): nothing to do for this page.
           if (cache.views.get(viewKey(inputs))?.version === version) continue;
-          current = { inputs, steps: untracked(() => deriveSteps(store, inputs)) };
+          current = untracked(() => prepare(inputs));
         }
         const t0 = performance.now();
-        const step = untracked(() => current!.steps.next());
+        const step = untracked(() => current!.next());
         measureIdleStep("prewarm-step", t0);
-        if (step.done !== true) continue;
-        const { inputs } = current;
-        current = null;
-        keep(cache, viewKey(inputs), version, step.value);
-        if (inputs.display.layout !== "board") flatOf(step.value.groups, NOTHING_COLLAPSED, inputs.display.groupBy !== "none");
+        if (step.done === true) current = null;
       }
       cancelIdle = whenIdle(work);
     };
@@ -472,25 +522,44 @@ export interface ListFlat {
 }
 
 function flatten(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, headers: boolean): ListFlat {
+  return runSteps(flattenSteps(groups, collapsed, headers));
+}
+
+/** `flatten` in steps of `STEP_CHUNK` rows, for idle-time preparation (about 15 ms at once at a 4x CPU slowdown). */
+function* flattenSteps(groups: readonly IssueGroup[], collapsed: ReadonlySet<string>, headers: boolean): Generator<void, ListFlat> {
   const items: ListItem[] = [];
   const keys: string[] = [];
   const headerIndexes: number[] = [];
+  // An issue in two label groups counts once.
+  const shown = new Set<string>();
+  const present = new Set<string>();
+  let done = 0;
   for (const group of groups) {
     if (headers) {
       headerIndexes.push(items.length);
       keys.push(`g:${group.groupId}`);
       items.push({ kind: "group", group });
     }
-    if (collapsed.has(group.groupId)) continue;
+    const open = !collapsed.has(group.groupId);
     for (const id of group.issueIds) {
-      keys.push(`r:${group.groupId}:${id}`);
-      items.push({ kind: "row", id, groupId: group.groupId });
+      present.add(id);
+      if (open) {
+        keys.push(`r:${group.groupId}:${id}`);
+        items.push({ kind: "row", id, groupId: group.groupId });
+        shown.add(id);
+      }
+      if (++done % STEP_CHUNK === 0) yield;
     }
   }
-  // An issue in two label groups counts once.
-  const shown = [...new Set(items.flatMap((item) => (item.kind === "row" ? [item.id] : [])))];
-  const present = [...new Set(groups.flatMap((g) => g.issueIds))];
-  return { items, keys, headerIndexes, shown, present };
+  return { items, keys, headerIndexes, shown: [...shown], present: [...present] };
+}
+
+/** `flatOf` with nothing collapsed, in steps, kept as `flatOf` keeps it. */
+function* flatSteps(groups: readonly IssueGroup[], headers: boolean): Generator<void, void> {
+  const hit = flatCache.get(groups);
+  if (hit !== undefined && hit.headers === headers) return;
+  const flat = yield* flattenSteps(groups, NOTHING_COLLAPSED, headers);
+  flatCache.set(groups, { headers, flat });
 }
 
 /**

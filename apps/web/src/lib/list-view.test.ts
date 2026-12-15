@@ -8,7 +8,7 @@ import { WorkspaceStore } from "@/store/workspace-store";
 import { DEFAULT_DISPLAY, EMPTY_QUERY, liveQuery } from "./display";
 import { searchIssues } from "@/components/command-palette";
 import { inboxItems } from "@/routes/inbox";
-import { findIssue, listView, prepareListViews, prewarmTokens, searchableIssues, type ListInputs } from "./list-view";
+import { findIssue, listView, prepareListViews, prewarmTokens, searchableIssues, sortSteps, type ListInputs } from "./list-view";
 
 const ME = "u1";
 const todo: WorkflowState = { id: "s1", projectId: "p1", name: "Todo", category: "unstarted", position: 0 };
@@ -220,6 +220,29 @@ describe("findIssue", () => {
     store.loadSnapshotPage({ object: "w1", syncId: 2, nextCursor: null, entities: [{ entity: "issue", rows: [{ ...issue("b", 2) }] }] });
     stop();
     expect(seen.at(-1)).toBe("b");
+  });
+});
+
+describe("sortSteps", () => {
+  it("sorts as a stable Array sort does, in steps of at most 1,000 items (Phase 3 polish)", () => {
+    let seed = 7;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    for (const n of [0, 1, 999, 1000, 1001, 2500, 10_000]) {
+      // Few distinct keys, so ties are many: a stable sort keeps their input order.
+      const items = Array.from({ length: n }, (_, i) => ({ key: Math.floor(random() * 20), at: i }));
+      const compare = (a: { key: number }, b: { key: number }) => a.key - b.key;
+      const steps = sortSteps(items, compare);
+      let yields = 0;
+      let step = steps.next();
+      while (step.done !== true) {
+        yields++;
+        step = steps.next();
+      }
+      expect(step.value, String(n)).toEqual([...items].sort(compare));
+      // Each step sorts one run or places 1,000 items: about n / 1,000 steps per merge level.
+      expect(yields, String(n)).toBeLessThanOrEqual(Math.ceil(n / 1000) * (1 + Math.max(0, Math.ceil(Math.log2(n / 1000)))) + 1);
+      if (n > 1000) expect(yields, String(n)).toBeGreaterThan(1);
+    }
   });
 });
 

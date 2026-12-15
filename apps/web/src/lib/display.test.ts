@@ -39,6 +39,7 @@ import {
   filterCount,
   filterForms,
   groupIssues,
+  groupIssueSteps,
   hasClauseValue,
   isDefaultDisplay,
   ordersFor,
@@ -125,6 +126,29 @@ function filterByQuery(list: readonly IssueView[], query: string, c: DisplayCont
 }
 const ids = (over: Partial<IssueDisplay> = {}, query = EMPTY_QUERY, c = ctx()) =>
   groupIssues(filterByQuery(issues, query, c), display(over), c).flatMap((g) => g.issueIds);
+
+describe("groupIssueSteps", () => {
+  it("groups as groupIssues does, in steps of at most 1,000 issues per pass (Phase 3 polish)", () => {
+    const many = Array.from({ length: 2500 }, (_, i) =>
+      row(i + 1, { stateId: i % 3 === 0 ? "active" : "todo", priority: ((i % 5) as IssueView["priority"]), assigneeId: i % 2 === 0 ? "jane" : null }),
+    );
+    for (const groupBy of ["state", "priority", "assignee", "label", "none"] as const) {
+      for (const list of [many, [...many].reverse()]) {
+        const steps = groupIssueSteps(list, display({ groupBy }), ctx());
+        let yields = 0;
+        let step = steps.next();
+        while (step.done !== true) {
+          yields++;
+          step = steps.next();
+        }
+        // At least one pass over the 2,500 issues, yielding every 1,000.
+        expect(yields, groupBy).toBeGreaterThanOrEqual(2);
+        expect(step.value, groupBy).toEqual(groupIssues([...list], display({ groupBy }), ctx()));
+        expect(step.value.flatMap((g) => g.issueIds).length, groupBy).toBeGreaterThanOrEqual(2500);
+      }
+    }
+  });
+});
 
 describe("groupIssues (bolt-issues team views)", () => {
   it("priority ties favor newer keys and unprioritized work comes last", () => {
@@ -296,6 +320,8 @@ describe("the filter model (one query string)", () => {
     expect(liveQuery("assignee: me", 12)).toBe("assignee: me");
     expect(liveQuery("label: empty", 12)).toBe("label: empty");
     expect(liveQuery("a or b", 4)).toBe("a or b");
+    // A keyword in a field's value position is not a free-text word being typed (Phase 3 polish).
+    for (const q of ["label: or", "label: and", "label:or", "-label: and", "state: Todo label: or"]) expect(liveQuery(q, q.length), q).toBe(q);
     // Under the cap only: a query at QUERY_MAX_LENGTH stays exact.
     const full = "x".repeat(1000);
     expect(liveQuery(full, 1000)).toBe(full);

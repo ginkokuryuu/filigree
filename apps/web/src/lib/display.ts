@@ -36,7 +36,7 @@ import { observable, runInAction, type ObservableMap } from "mobx";
 import type { IssueView } from "@/store/workspace-store";
 import { mkAnd, mkRoot, parseQuery, serialize, type QueryNode, type Value } from "@filigree/query";
 import { parser as queryGrammar } from "@filigree/query/lezer";
-import { byOrder, GROUP_ORDER, legendOf, WORKFLOW } from "./issue-groups";
+import { byOrder, GROUP_ORDER, legendSteps, runSteps, STEP_CHUNK, WORKFLOW } from "./issue-groups";
 
 // --- display settings ---
 
@@ -230,11 +230,12 @@ export function stateClauseNames(ast: QueryNode | null): ReadonlySet<string> {
  * Whether the token ending at the caret is a free-text word being typed. Its partial form may lex as a keyword
  * (fix round 2): `me` and `empty` outside a field (on the way to `meeting`, `emptying`), and `or` or `and` with
  * nothing typed after them (`order`, `android`); with the `*` they read as words. A field's `me` (`assignee: me`)
- * is a value, never prefixed.
+ * is a value, never prefixed, and so is an `or` or `and` right after a field's colon (`label: or`): a keyword in a
+ * value's place is not a word being typed.
  */
-function typedWord(name: string, parent: string | undefined, after: string): boolean {
+function typedWord(name: string, parent: string | undefined, before: string, after: string): boolean {
   if (name === "Word" || name === "Me" || name === "Empty") return parent === "Text";
-  if (name === "OrKw" || name === "AndKw") return after.trim() === "";
+  if (name === "OrKw" || name === "AndKw") return after.trim() === "" && !/:\s*$/.test(before);
   return false;
 }
 
@@ -248,7 +249,7 @@ function typedWord(name: string, parent: string | undefined, after: string): boo
 export function liveQuery(query: string, caret: number | null): string {
   if (caret === null || caret <= 0 || caret > query.length) return query;
   const node = queryGrammar.parse(query).resolveInner(caret, -1);
-  if (node.to !== caret || query[caret - 1] === "*" || !typedWord(node.name, node.parent?.name, query.slice(caret))) return query;
+  if (node.to !== caret || query[caret - 1] === "*" || !typedWord(node.name, node.parent?.name, query.slice(0, node.from), query.slice(caret))) return query;
   const live = `${query.slice(0, caret)}*${query.slice(caret)}`;
   return parseQuery(live).ok ? live : query;
 }
@@ -327,34 +328,72 @@ export function comparator(orderBy: IssueDisplay["orderBy"]): (a: IssueView, b: 
  * groups out. An issue with two labels is in both label groups.
  */
 export function groupIssues(issues: readonly IssueView[], d: IssueDisplay, ctx: DisplayContext): IssueGroup[] {
-  const sorted = [...issues].sort(comparator(effectiveOrder(d)));
+  return runSteps(groupIssueSteps(issues, d, ctx));
+}
+
+/**
+ * `groupIssues` in steps, for idle-time preparation (list-view.ts): every pass over the issues yields each
+ * `STEP_CHUNK` issues, so no step is long on a phone (Phase 3 polish: the last step took about 29 ms at a 4x CPU
+ * slowdown). Issues that arrive already in display order (a list view's, list-view.ts `sortedBase`) are checked in
+ * steps and not sorted again; any others are sorted in one step.
+ */
+export function* groupIssueSteps(issues: readonly IssueView[], d: IssueDisplay, ctx: DisplayContext): Generator<void, IssueGroup[]> {
+  const compare = comparator(effectiveOrder(d));
+  let ordered = true;
+  for (let i = 1; i < issues.length && ordered; i++) {
+    if (compare(issues[i - 1]!, issues[i]!) > 0) ordered = false;
+    if (i % STEP_CHUNK === 0) yield;
+  }
+  // A stable sort of issues already in order would change nothing.
+  const sorted = ordered ? issues : [...issues].sort(compare);
   const board = d.layout === "board";
   const groupBy = board ? "state" : d.groupBy;
   let groups: IssueGroup[];
+  /** `ids` of `list`, yielding every `STEP_CHUNK` issues across calls. */
+  let mapped = 0;
+  function* idsOf(list: readonly IssueView[]): Generator<void, string[]> {
+    const ids: string[] = new Array<string>(list.length);
+    for (let i = 0; i < list.length; i++) {
+      ids[i] = list[i]!.id;
+      if (++mapped % STEP_CHUNK === 0) yield;
+    }
+    return ids;
+  }
   switch (groupBy) {
     case "state": {
-      const entries = legendOf(ctx.states, sorted).sort(byOrder(board ? WORKFLOW : GROUP_ORDER));
+      const entries = (yield* legendSteps(ctx.states, sorted)).sort(byOrder(board ? WORKFLOW : GROUP_ORDER));
       const only = ctx.onlyStates ?? NO_STATES;
-      groups = entries
-        .filter((e) => (board ? only.size === 0 || only.has(nameKey(e.name)) : e.issues.length > 0))
-        .map((e) => ({ groupId: e.id, label: e.name, issueIds: e.issues.map((i) => i.id), category: e.category, stateId: e.states[0]?.id }));
+      groups = [];
+      for (const e of entries) {
+        if (!(board ? only.size === 0 || only.has(nameKey(e.name)) : e.issues.length > 0)) continue;
+        groups.push({ groupId: e.id, label: e.name, issueIds: yield* idsOf(e.issues), category: e.category, stateId: e.states[0]?.id });
+      }
       return groups;
     }
-    case "priority":
+    case "priority": {
+      const byPriority = new Map<Priority, string[]>(PRIORITY_ORDER.map((p) => [p, []]));
+      for (let i = 0; i < sorted.length; i++) {
+        const issue = sorted[i]!;
+        byPriority.get(issue.priority)?.push(issue.id);
+        if ((i + 1) % STEP_CHUNK === 0) yield;
+      }
       groups = PRIORITY_ORDER.map((priority) => ({
         groupId: `priority:${priority}`,
         label: PRIORITY_LABELS[priority],
-        issueIds: sorted.filter((i) => i.priority === priority).map((i) => i.id),
+        issueIds: byPriority.get(priority)!,
         priority,
       }));
       break;
+    }
     case "assignee": {
       const byUser = new Map<string, string[]>();
-      for (const issue of sorted) {
+      for (let i = 0; i < sorted.length; i++) {
+        const issue = sorted[i]!;
         const key = issue.assigneeId ?? NONE;
         let ids = byUser.get(key);
         if (ids === undefined) byUser.set(key, (ids = []));
         ids.push(issue.id);
+        if ((i + 1) % STEP_CHUNK === 0) yield;
       }
       const nameOf = (userId: string) => ctx.members.get(userId)?.name ?? "Unknown member";
       groups = [...byUser.keys()]
@@ -371,10 +410,12 @@ export function groupIssues(issues: readonly IssueView[], d: IssueDisplay, ctx: 
         if (ids === undefined) byLabel.set(key, (ids = []));
         ids.push(id);
       };
-      for (const issue of sorted) {
+      for (let i = 0; i < sorted.length; i++) {
+        const issue = sorted[i]!;
         const labels = ctx.labelIds.get(issue.id);
         if (labels === undefined || labels.size === 0) add(NONE, issue.id);
         else for (const labelId of labels) add(labelId, issue.id);
+        if ((i + 1) % STEP_CHUNK === 0) yield;
       }
       const nameOf = (labelId: string) => ctx.labels.get(labelId)?.name ?? "Unknown label";
       groups = [...byLabel.keys()]
@@ -385,7 +426,7 @@ export function groupIssues(issues: readonly IssueView[], d: IssueDisplay, ctx: 
       break;
     }
     case "none":
-      groups = [{ groupId: "all", label: "All issues", issueIds: sorted.map((i) => i.id) }];
+      groups = [{ groupId: "all", label: "All issues", issueIds: yield* idsOf(sorted) }];
       break;
   }
   return groups.filter((g) => g.issueIds.length > 0);

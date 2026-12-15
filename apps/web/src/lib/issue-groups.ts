@@ -26,11 +26,27 @@ export interface StateEntry {
 /** The id of the group that holds issues whose state is not in the store yet. */
 export const UNKNOWN_STATE = "unknown";
 
+/** Issues handled between two yields of a stepped pass (`legendSteps`, `groupIssueSteps`): about a millisecond on a phone. */
+export const STEP_CHUNK = 1000;
+
+/** Runs a stepped computation through at once. */
+export function runSteps<T>(steps: Generator<void, T>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done === true) return step.value;
+  }
+}
+
 /**
  * The entries for these states, each with its issues (in the order given). An issue whose state is not
  * in the store yet (first load) goes to an "Unknown state" entry, last, so no issue is dropped.
  */
 export function legendOf(states: readonly WorkflowState[], issues: readonly IssueView[]): StateEntry[] {
+  return runSteps(legendSteps(states, issues));
+}
+
+/** `legendOf` in steps: it yields every `STEP_CHUNK` issues, so idle-time preparation stays in short steps. */
+export function* legendSteps(states: readonly WorkflowState[], issues: readonly IssueView[]): Generator<void, StateEntry[]> {
   const entries = new Map<string, StateEntry>();
   const byState = new Map<string, StateEntry>();
   for (const s of [...states].sort((a, b) => a.position - b.position)) {
@@ -51,7 +67,11 @@ export function legendOf(states: readonly WorkflowState[], issues: readonly Issu
     states: [],
     issues: [],
   };
-  for (const issue of issues) (byState.get(issue.stateId) ?? orphans).issues.push(issue);
+  for (let i = 0; i < issues.length; i++) {
+    const issue = issues[i]!;
+    (byState.get(issue.stateId) ?? orphans).issues.push(issue);
+    if ((i + 1) % STEP_CHUNK === 0) yield;
+  }
   return orphans.issues.length > 0 ? [...entries.values(), orphans] : [...entries.values()];
 }
 
