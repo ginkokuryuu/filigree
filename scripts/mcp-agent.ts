@@ -224,3 +224,27 @@ export const mcpHeaders = (accessToken: string): Record<string, string> => ({
   accept: "application/json, text/event-stream",
   "mcp-protocol-version": "2025-06-18",
 });
+
+export type RpcAnswer = Awaited<ReturnType<typeof readRpc>>;
+
+/**
+ * One `/mcp` request, counted for the CPU gate (fix round 2). The gate waits until the datasets hold at least the
+ * invocations the load reports, and the Durable Object dataset is exact, so an over-count fails the job while an
+ * under-count is safe (other traffic only adds rows). So the Worker's route is counted only once an answer arrives (a
+ * request that never reached the Worker is not counted), and the object routes the tool causes (`objectRoutes`) only
+ * when the tool answered without an error: a 401 from the provider, a 5xx, a JSON-RPC error or a tool error may have
+ * stopped before any of them ran, so none is counted (at worst an under-count).
+ */
+export async function countedRpc(
+  send: () => Promise<Response>,
+  count: (route: string) => void,
+  workerRoute: string,
+  objectRoutes: readonly string[],
+): Promise<{ status: number; answer: RpcAnswer | null; text: string }> {
+  const res = await send();
+  count(workerRoute);
+  if (!res.ok) return { status: res.status, answer: null, text: (await res.text()).slice(0, 300) };
+  const answer = await readRpc(res);
+  if (answer.error === undefined && !toolText(answer).isError) for (const route of objectRoutes) count(route);
+  return { status: res.status, answer, text: "" };
+}

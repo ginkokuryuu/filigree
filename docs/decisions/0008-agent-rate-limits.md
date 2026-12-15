@@ -82,7 +82,7 @@ where its count lives.
   (tokens + 1) deletes. On Free (1,000 writes a day), an agent that refreshes hourly spends 48 writes a day.
 - CI's scripted agent (Task 3.10, `scripts/load-staging.ts`) spends at most 10 KV writes a UTC day: a registration
   (1, once per 90 days), a (re)authorization (1 list + 3 writes) when the cached grant is gone, then refreshes at
-  2 writes each while the day's total stays ≤ 10. A re-authorization revokes the previous CI grant (1 list + about 2
+  2 writes each while the day's total stays ≤ 10. A re-authorization revokes the previous CI grant (1 list + about 3
   deletes), counted too; a lost or undecryptable cache counts the day as spent (fail closed).
 
 ## Decision

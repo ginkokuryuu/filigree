@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_KV_WRITES_PER_DAY, canRevoke, emptyCache, grantOf, parseCache, planAgent, spend, spentMarker, spentToday, type AgentCache } from "./mcp-agent.ts";
+import { AGENT_KV_WRITES_PER_DAY, canRevoke, countedRpc, emptyCache, grantOf, parseCache, planAgent, spend, spentMarker, spentToday, type AgentCache } from "./mcp-agent.ts";
 
 const NOW = Date.UTC(2026, 11, 15, 12, 0, 0);
 const HOUR = 3_600_000;
@@ -61,6 +61,34 @@ describe("the scripted agent's KV budget (Task 3.10)", () => {
     expect(parseCache("not json")).toEqual(emptyCache());
     expect(parseCache(null)).toEqual(emptyCache());
     expect(parseCache(JSON.stringify({ clientId: 3, kvWrites: -1 }))).toEqual(emptyCache());
+  });
+});
+
+describe("the scripted agent's invocation counts (fix round 2)", () => {
+  const tally = () => {
+    const counts = new Map<string, number>();
+    return { counts, count: (route: string) => counts.set(route, (counts.get(route) ?? 0) + 1) };
+  };
+  const json = (body: unknown, status = 200) => () => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+  const tool = (isError: boolean) => json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: isError ? "index_building: …" : "{}" }], isError } });
+
+  it("counts a call's object invocations only when the tool answered", async () => {
+    const t = tally();
+    await countedRpc(tool(false), t.count, "POST /mcp", ["rpc lookup", "rpc submit"]);
+    expect(Object.fromEntries(t.counts)).toEqual({ "POST /mcp": 1, "rpc lookup": 1, "rpc submit": 1 });
+  });
+
+  it("a failed call leaves the object counts unchanged", async () => {
+    const t = tally();
+    // A 401 from the provider, a 5xx, a JSON-RPC error and a tool error: the Worker ran, the tool may not have.
+    expect((await countedRpc(json({ error: "invalid_token" }, 401), t.count, "POST /mcp", ["rpc search"])).status).toBe(401);
+    await countedRpc(json({ error: "internal" }, 500), t.count, "POST /mcp", ["rpc search"]);
+    await countedRpc(json({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "bad" } }), t.count, "POST /mcp", ["rpc search"]);
+    await countedRpc(tool(true), t.count, "POST /mcp", ["rpc search"]);
+    expect(Object.fromEntries(t.counts)).toEqual({ "POST /mcp": 4 });
+    // A request that never reached the Worker counts nothing at all.
+    await expect(countedRpc(() => Promise.reject(new TypeError("fetch failed")), t.count, "POST /mcp", ["rpc search"])).rejects.toThrow("fetch failed");
+    expect(Object.fromEntries(t.counts)).toEqual({ "POST /mcp": 4 });
   });
 });
 

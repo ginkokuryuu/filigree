@@ -178,7 +178,7 @@ export async function submitOps(ctx: ToolContext, projectId: string | null, ops:
 }
 
 /** One transaction to the workspace object's `submit` (rule 3: stubs come from cross-project.ts), with its charge. */
-export function submitTx(ctx: ToolContext, tx: Transaction, charge: Charge | null): Promise<ApplyResult> {
+function submitTx(ctx: ToolContext, tx: Transaction, charge: Charge | null): Promise<ApplyResult> {
   return workspaceStub(ctx.env, ctx.props.workspaceId).submit(ctx.actor, tx, charge === null ? {} : { limit: charge.kind, count: charge.transactions });
 }
 

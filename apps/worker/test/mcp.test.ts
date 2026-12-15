@@ -24,7 +24,7 @@ import type { Env } from "../src/env";
 import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, uuidv7Prefix } from "../src/mcp/rate-limit";
 import { ToolError } from "../src/mcp/scope";
 import { createFiligreeMcpHandler, TOOLS } from "../src/mcp/server";
-import { buildTransaction, chunkOps } from "../src/mcp/tools/common";
+import { assertDeclared, buildTransaction, chunkOps, type ToolContext } from "../src/mcp/tools/common";
 import type { AgentProps, Scope } from "../src/oauth/grants";
 import { FTS_BACKFILL_KEY } from "../src/workspace/fts-backfill";
 import { addIssues, addMember, addProject, createWorkspace, okSubmit, openSocket, resetQuota, signIn, submit, type Stub } from "./helpers";
@@ -270,6 +270,15 @@ describe("writes", () => {
     expect(await appliedCount(ws)).toBe(before + 3); // the two labels; nothing else
   });
 
+
+  it("a tool cannot send an op kind it does not declare (fix round 2)", () => {
+    const ctx = { declared: ["issue.create", "issue.addLabel"] } as unknown as ToolContext;
+    const create: Op = { kind: "issue.create", issueId: crypto.randomUUID(), projectId: "p", title: "t" };
+    expect(() => assertDeclared(ctx, [create])).not.toThrow();
+    expect(() => assertDeclared(ctx, [create, { kind: "issue.delete", issueId: "i" }])).toThrow("tool sends issue.delete, which it does not declare");
+    // Every tool declares the ops its scope derives from, and none an agent may not send.
+    for (const t of TOOLS) expect(t.ops.every((k) => !HTTP_ONLY_OPS.has(k)), t.name).toBe(true);
+  });
 
   it("an MCP-built transaction cannot carry member.remove or attachment.add", async () => {
     for (const op of [

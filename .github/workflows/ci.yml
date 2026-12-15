@@ -158,6 +158,8 @@ jobs:
               echo "MCP agent cache could not be decrypted (key changed?): today's KV budget counted as spent"
               spent > .mcp-agent/cache.json
             fi
+            # A wrong key can pass the padding check and decrypt to garbage: anything but a JSON object counts the day as spent.
+            jq -e 'type == "object"' .mcp-agent/cache.json >/dev/null 2>&1 || { echo "MCP agent cache is not a JSON object after decrypting: today's KV budget counted as spent"; spent > .mcp-agent/cache.json; }
           else
             echo "No MCP agent cache yet: the agent registers and is authorized this run"
           fi

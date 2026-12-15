@@ -91,11 +91,12 @@ import {
   parseCache,
   pkce,
   planAgent,
-  readRpc,
+  countedRpc,
   spend,
   spentToday,
   storeTokens,
   toolText,
+  type RpcAnswer,
   type AgentCache,
 } from "./mcp-agent.ts";
 
@@ -485,10 +486,11 @@ async function agentSetup(path: string, ownerToken: string): Promise<Agent> {
 /** Refreshes the agent's tokens (2 KV writes); `counted`: in the measured window. */
 async function refreshAgent(cache: AgentCache, counted: boolean): Promise<void> {
   const now = Date.now();
-  if (counted) count(ROUTE.token);
-  const res = await oauthPost("/token", new URLSearchParams({ grant_type: "refresh_token", refresh_token: cache.refreshToken!, client_id: cache.clientId! }));
-  // A refused refresh may still have written: count it either way.
+  // Spent before the request: a refresh that fails or is lost may still have written (fail closed).
   spend(cache, now, "refresh");
+  const res = await oauthPost("/token", new URLSearchParams({ grant_type: "refresh_token", refresh_token: cache.refreshToken!, client_id: cache.clientId! }));
+  // Counted once an answer arrives: a request that never reached the Worker is not counted (an under-count is safe).
+  if (counted) count(ROUTE.token);
   if (!res.ok) {
     // A refused refresh (a revoked grant, a rotated token): forget the tokens, so the next run authorizes again.
     Object.assign(cache, { accessToken: null, refreshToken: null, workspaceId: null });
@@ -500,14 +502,17 @@ async function refreshAgent(cache: AgentCache, counted: boolean): Promise<void> 
 /** The agent's token was refused (its grant was revoked): the warm-up skips the agent and forgets the tokens. */
 class AgentUnauthorized extends Error {}
 
-/** One `/mcp` request, counted with the object invocations `objectRoutes` it causes; its JSON-RPC answer. */
-async function agentRpc(cache: AgentCache, method: string, params: Record<string, unknown>, objectRoutes: string[]) {
-  count(ROUTE.mcp);
-  for (const route of objectRoutes) count(route);
-  const res = await fetch(`${origin}/mcp`, { method: "POST", headers: mcpHeaders(cache.accessToken!), body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-  if (res.status === 401) throw new AgentUnauthorized();
-  if (!res.ok) throw new Error(`POST /mcp ${method} → ${res.status} ${(await res.text()).slice(0, 300)}`);
-  return readRpc(res);
+/**
+ * One `/mcp` request; its JSON-RPC answer. Counted by `countedRpc`: the Worker's route once an answer arrives, and the
+ * object invocations `objectRoutes` the tool causes only when it answered without an error, so a failed call never
+ * makes the CPU gate wait for invocations that did not happen (an under-count is safe for the gate).
+ */
+async function agentRpc(cache: AgentCache, method: string, params: Record<string, unknown>, objectRoutes: string[]): Promise<RpcAnswer> {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const r = await countedRpc(() => fetch(`${origin}/mcp`, { method: "POST", headers: mcpHeaders(cache.accessToken!), body }), count, ROUTE.mcp, objectRoutes);
+  if (r.status === 401) throw new AgentUnauthorized();
+  if (r.answer === null) throw new Error(`POST /mcp ${method} → ${r.status} ${r.text}`);
+  return r.answer;
 }
 
 /**
