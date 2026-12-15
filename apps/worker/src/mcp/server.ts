@@ -7,7 +7,7 @@
 // every tool call re-checks the user at call time: the token's props are a snapshot taken when the grant was
 // approved, and the consent page lets any member (a viewer too) approve write and delete. Reads re-check membership
 // in their RPC; writes and deletes go through `submit` → apply, which checks the role and refuses a removed member.
-import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
+import { InMemoryTransport, McpServer, type CallToolResult, type JSONRPCMessage } from "@modelcontextprotocol/server";
 import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
 import { env as bindings } from "cloudflare:workers";
 import { z } from "zod";
@@ -87,9 +87,8 @@ async function callTool(tool: ToolDef, ctx: ToolContext, args: unknown): Promise
   }
 }
 
-/** One request's server: every tool, bound to this request's props and actor (`via` is the agent's client name). */
-export function buildServer(): McpServer {
-  const props = currentProps();
+/** One request's server: every tool, bound to the props (by default this request's) and actor (`via` is the agent's client name). */
+export function buildServer(props: AgentProps = currentProps()): McpServer {
   const base = { props, env: bindings as unknown as Env, actor: { userId: props.userId, via: props.clientName } };
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
   for (const tool of TOOLS) {
@@ -137,3 +136,57 @@ function warmUp(): void {
   for (const tool of TOOLS) server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema: inputSchemaOf(tool) }, () => ({ content: [] }));
 }
 warmUp();
+
+/** The props of the startup warm-up's server: no real user, and a read-only scope, so no tool can reach a binding. */
+const WARM_UP_PROPS: AgentProps = { userId: "warm-up", workspaceId: "warm-up", scopes: ["read"], clientName: "warm-up" };
+
+/**
+ * The messages the startup warm-up sends (Task 3.10, I1 follow-up): the handshake, `tools/list`, and two `tools/call`s
+ * that end before any I/O, one refused by input validation and one by the query parser (a tool error).
+ */
+const WARM_UP_MESSAGES: JSONRPCMessage[] = [
+  { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "warm-up", version: "1" } } },
+  { jsonrpc: "2.0", method: "notifications/initialized" },
+  { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+  { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "search_issues", arguments: { query: 42 } } },
+  { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "search_issues", arguments: { query: "(" } } },
+];
+
+/**
+ * Startup warm-up of the server's message path (Task 3.10, I1 follow-up): the first `/mcp` request of an isolate is a
+ * warm invocation, and V8 compiles the SDK's dispatch, validation and result paths on first use, which put it over the
+ * per-request CPU limit on staging. Workers forbid request and response streams in global scope, so the warm-up skips
+ * HTTP: a server connects to the SDK's in-memory transport and handles `WARM_UP_MESSAGES`. Only promise jobs run (no
+ * I/O, no timer, no random value), and workerd runs them during startup (checked under wrangler dev: all 4 answered before
+ * the Worker was ready). Measured in the workers pool on paths with no I/O, so wall time stands for CPU: a fresh isolate's
+ * first `tools/call` took 21-24 ms without it and 8-10 ms with it (later calls 1-2 ms); startup grew about 10 ms
+ * (`wrangler check startup`). What is left is the HTTP layer (request classification, the stateless transport, the
+ * response stream), which global scope cannot run. Resolves with the number of answers the server sent; never rejects
+ * (a failure only leaves the path cold).
+ */
+export function warmMessagePath(): Promise<number> {
+  let answers = 0;
+  try {
+    const server = buildServer(WARM_UP_PROPS);
+    const [client, transport] = InMemoryTransport.createLinkedPair();
+    const requests = WARM_UP_MESSAGES.filter((m) => "id" in m).length;
+    // Every request answered (handlers run after the message is delivered); no timer bounds the wait.
+    const answered = new Promise<void>((resolve) => {
+      client.onmessage = () => {
+        if (++answers === requests) resolve();
+      };
+    });
+    return server
+      .connect(transport)
+      .then(() => WARM_UP_MESSAGES.reduce<Promise<void>>((done, m) => done.then(() => client.send(m)), Promise.resolve()))
+      .then(() => answered)
+      .then(() => server.close())
+      .then(
+        () => answers,
+        () => answers,
+      );
+  } catch {
+    return Promise.resolve(answers);
+  }
+}
+void warmMessagePath();

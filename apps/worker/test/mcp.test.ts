@@ -23,7 +23,7 @@ import worker from "../src/index";
 import type { Env } from "../src/env";
 import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, uuidv7Prefix } from "../src/mcp/rate-limit";
 import { ToolError } from "../src/mcp/scope";
-import { createFiligreeMcpHandler, TOOLS } from "../src/mcp/server";
+import { createFiligreeMcpHandler, TOOLS, warmMessagePath } from "../src/mcp/server";
 import { assertDeclared, buildTransaction, chunkOps, type ToolContext } from "../src/mcp/tools/common";
 import type { AgentProps, Scope } from "../src/oauth/grants";
 import { FTS_BACKFILL_KEY } from "../src/workspace/fts-backfill";
@@ -270,6 +270,12 @@ describe("writes", () => {
     expect(await appliedCount(ws)).toBe(before + 3); // the two labels; nothing else
   });
 
+  it("the startup warm-up runs without I/O and answers every request (I1 follow-up)", async () => {
+    // Importing the module already ran it at startup without throwing; a second run answers the 4 requests again.
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    expect(await warmMessagePath()).toBe(4);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 
   it("a tool cannot send an op kind it does not declare (fix round 2)", () => {
     const ctx = { declared: ["issue.create", "issue.addLabel"] } as unknown as ToolContext;
