@@ -3,7 +3,11 @@
   "name": "filigree",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-09",
-  "compatibility_flags": ["nodejs_compat"],
+  // global_fetch_strictly_public: every global fetch() goes out as a public Internet request (Cloudflare docs,
+  // compatibility flags). Filigree's only fetches are to Google's and GitHub's OAuth and API endpoints, never to its own
+  // zone, so routing is unchanged; it also silences workers-oauth-provider's "CIMD is disabled" warning. CIMD stays
+  // off: it needs `clientIdMetadataDocumentEnabled` in the provider options as well, which src/oauth never sets.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "durable_objects": {
     "bindings": [
       { "name": "WORKSPACE", "class_name": "WorkspaceObject" },

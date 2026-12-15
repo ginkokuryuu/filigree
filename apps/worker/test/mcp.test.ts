@@ -439,6 +439,25 @@ describe("deletes", () => {
     await evictDurableObject(ws.stub);
     expect((await tool(agent(ws), "delete_issue", { key: issues[AGENT_DELETES_PER_MINUTE]!.key })).isError).toBe(false);
   });
+
+  it("the warm start's key range ends a minute past now: ids dated later are not read", async () => {
+    // A client makes its own transaction ids: one dated in the future would otherwise widen the scan and count.
+    const ws = await setup();
+    const issues = await createIssues(ws, AGENT_DELETES_PER_MINUTE + 1);
+    for (const issue of issues.slice(0, AGENT_DELETES_PER_MINUTE)) await okTool(agent(ws), "archive_issue", { key: issue.key });
+    const age = (ms: number) =>
+      sqlOf(ws, (sql) => {
+        sql.exec("UPDATE applied_tx SET tx_id = ? || substr(tx_id, 14) WHERE json_extract(result, '$.a') IS NOT NULL", uuidv7Prefix(Date.now() + ms));
+      });
+    // Within the bound (30 s ahead): still counted.
+    await age(30_000);
+    await evictDurableObject(ws.stub);
+    expect((await tool(agent(ws), "delete_issue", { key: issues[AGENT_DELETES_PER_MINUTE]!.key })).text).toMatch(/^rate_limited: /);
+    // Past it (an hour ahead): outside the range, not counted.
+    await age(3_600_000);
+    await evictDurableObject(ws.stub);
+    expect((await tool(agent(ws), "delete_issue", { key: issues[AGENT_DELETES_PER_MINUTE]!.key })).isError).toBe(false);
+  });
 });
 
 // ---- reads ---------------------------------------------------------------------------------------------------------

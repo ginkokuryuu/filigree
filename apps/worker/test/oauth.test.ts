@@ -12,6 +12,7 @@ import { AGENTS_PAGE, grantedScopes, HOST_LOOKUPS_MAX, lookupHosts } from "../sr
 import { dcrPerDay, REGISTRATIONS_PER_IP_HOUR } from "../src/oauth/registration";
 import { quotaStub } from "../src/quota/stub";
 import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
+import { sha256 } from "../src/auth/session";
 import { countingD1, createWorkspace, signIn } from "./helpers";
 import { mcpRequest, readAnswer, toolAnswer } from "./mcp-client";
 import { cookieHeader, installProviderMock, setPendingProfile, startSignIn } from "./oauth-mock";
@@ -183,6 +184,22 @@ describe("the provider", () => {
     expect(body.registration_endpoint).toBe(`${BASE}/register`);
     expect(body.scopes_supported).toEqual(["read", "write", "delete"]);
     expect(body.code_challenge_methods_supported).toEqual(["S256"]);
+  });
+
+  it("global_fetch_strictly_public is on and CIMD stays off", async () => {
+    // The flag (wrangler.jsonc) silences the provider's "CIMD is disabled" warning; CIMD itself also needs
+    // `clientIdMetadataDocumentEnabled`, which Filigree never sets.
+    expect((globalThis as { Cloudflare?: { compatibilityFlags?: Record<string, boolean> } }).Cloudflare?.compatibilityFlags?.global_fetch_strictly_public).toBe(true);
+    const meta = (await (await call(new Request(`${BASE}/.well-known/oauth-authorization-server`))).json()) as Record<string, unknown>;
+    expect(meta.client_id_metadata_document_supported).toBe(false);
+    // A URL client id is not fetched as a metadata document; it is an unknown client.
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const { cookie } = await signIn(`cimd-${crypto.randomUUID().slice(0, 8)}`);
+    const { challenge } = await pkce();
+    const res = await call(new Request(authorizeUrl("https://agent.example/client.json", { challenge }), { headers: { cookie } }));
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(fetchSpy.mock.calls.some(([input]) => String(input instanceof Request ? input.url : input).includes("agent.example"))).toBe(false);
+    fetchSpy.mockRestore();
   });
 
   it("requests on two hostnames each get their own resource metadata", async () => {
@@ -419,6 +436,32 @@ describe("/authorize", () => {
         expect(new URL(location, BASE).origin).toBe(BASE);
         expect(location).not.toContain("evil.example");
       }
+    });
+
+    it("an invite taking priority at the callback clears the carry cookie too", async () => {
+      const clientId = await register({ client_name: "Outranked agent" });
+      const { challenge } = await pkce();
+      const first = await call(new Request(authorizeUrl(clientId, { challenge })));
+      // An open invite link in some workspace.
+      const inviter = `inviter-${crypto.randomUUID().slice(0, 8)}`;
+      const { workspaceId } = await createWorkspace(inviter);
+      // 32 random bytes in base64url: the shape of an invite token.
+      const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replace(/=+$/, "");
+      await env.DB.prepare(
+        "INSERT INTO invites (id, workspace_id, token_hash, role, created_by, created_at, expires_at, used_count, max_uses, signups, revoked_at) VALUES (?, ?, ?, 'member', ?, ?, ?, 0, NULL, 0, NULL)",
+      )
+        .bind(crypto.randomUUID(), workspaceId, await sha256(token), inviter, Date.now(), Date.now() + 86_400_000)
+        .run();
+      setPendingProfile({ provider: "github", profile: { id: 93004, login: "carry4", email: "carry4@example.com", verified: true } });
+      const started = await startSignIn((r) => call(r), "github", token, "authorize");
+      const cookie = `${started.cookie}; ${cookieHeader(first)}`;
+      const back = await call(new Request(`${BASE}/api/auth/callback/github?code=test-code&state=${started.state}`, { headers: { cookie } }));
+      expect(back.headers.get("location")).toBe(`/invite/${token}?signed-in=1`);
+      // The carried request is dropped, not left to send a later sign-in to the consent page.
+      expect(back.headers.getSetCookie().some((c) => c.startsWith("__Host-filigree_authorize=;") && /Max-Age=0/i.test(c))).toBe(true);
     });
 
     it("carrying next=authorize adds no D1 round trip to the callback", async () => {

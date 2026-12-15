@@ -1,11 +1,11 @@
-// DELETE /api/w/:workspaceId/members/:userId: removes a member. Through HTTP, never the socket: the D1
+// DELETE /api/w/:workspaceId/members/:userId[?invites=keep]: removes a member. Through HTTP, never the socket: the D1
 // membership row must go before the object applies `member.remove`, which the socket's synchronous commit
 // path cannot do (`clientTransaction` refuses the op there).
 import type { RejectCode } from "@filigree/sync";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { requireSession, type SessionVariables } from "../auth/session";
-import { revokeInvitesBy } from "../db/invites";
+import { revokeInvitesBy, revokeOpenInvites } from "../db/invites";
 import type { Env } from "../env";
 import { txLog } from "../log";
 import { workspaceStub } from "../workspace/cross-project";
@@ -31,7 +31,9 @@ const refuse = (c: Context<MemberRoute>, code: RejectCode, message: string) => c
  * The order (decision 0004): the object's dry run (`checkRemoval`: permission, the target is a member,
  * the last owner), then the D1 membership delete, then `member.remove` through `submit`. The D1 row
  * goes first so a removal fails closed for new connections (the reverse of an invite's order), and the
- * invite links the target made are revoked in the same D1 batch, so none of them can readmit them. If the
+ * invite links the target made are revoked in the same D1 batch, so none of them can readmit them. By default
+ * every other open link of the workspace is revoked in that batch too, so the removed member cannot rejoin
+ * through another admin's link; `?invites=keep` keeps those (Settings asks, default on). If the
  * transaction is then rejected (something changed after the dry run), the membership row is put back;
  * the links stay revoked (fail closed). If `submit` throws, the outcome is unknown: the object is asked
  * whether the target is still a member, and the row is put back only if so.
@@ -46,9 +48,11 @@ memberRoutes.delete("/:workspaceId/members/:userId", requireSession, requireWork
   if (!verdict.ok) return refuse(c, verdict.code, verdict.message);
 
   const db = c.env.DB;
+  const now = Date.now();
+  const keepOthers = c.req.query("invites") === "keep";
   const [removed] = await db.batch([
     db.prepare("DELETE FROM workspace_memberships WHERE workspace_id = ? AND user_id = ? RETURNING user_id").bind(workspaceId, target),
-    revokeInvitesBy(db, workspaceId, target, Date.now()),
+    keepOthers ? revokeInvitesBy(db, workspaceId, target, now) : revokeOpenInvites(db, workspaceId, now),
   ]);
   const deleted = (removed?.results.length ?? 0) > 0;
   const restore = async () => {

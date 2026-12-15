@@ -68,6 +68,12 @@ export function setCarryCookie(c: Context, r: CarriedRequest): boolean {
   return true;
 }
 
+/** Drops a carried request, if the browser sent one: the sign-in it waited on is over, whichever way it went. */
+export function clearCarry(c: Context): void {
+  if (getCookie(c, AUTHORIZE_COOKIE) === undefined) return;
+  setCookie(c, AUTHORIZE_COOKIE, "", { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 0 });
+}
+
 /**
  * The `/authorize?…` path to return to after sign-in, rebuilt from the carried request's checked fields, or null
  * when there is none or it does not check. The cookie is single-use: cleared here whatever it held.
@@ -75,7 +81,7 @@ export function setCarryCookie(c: Context, r: CarriedRequest): boolean {
 export function takeCarriedAuthorize(c: Context): string | null {
   const raw = getCookie(c, AUTHORIZE_COOKIE);
   if (raw === undefined) return null;
-  setCookie(c, AUTHORIZE_COOKIE, "", { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 0 });
+  clearCarry(c);
   if (raw.length > CARRY_MAX) return null;
   const q = new URLSearchParams(raw);
   if (q.get("response_type") !== "code" || q.get("code_challenge_method") !== "S256") return null;

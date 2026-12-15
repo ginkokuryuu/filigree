@@ -38,6 +38,17 @@ export function revokeInvitesBy(db: D1Database, workspaceId: string, userId: str
     .bind(now, workspaceId, userId);
 }
 
+/**
+ * Revokes every still-open link of the workspace (not revoked and not expired; a used-up one is revoked too,
+ * harmlessly): the default when a member is removed, so they cannot rejoin through another admin's link.
+ * Returned unexecuted, so the caller can batch it.
+ */
+export function revokeOpenInvites(db: D1Database, workspaceId: string, now: number): D1PreparedStatement {
+  return db
+    .prepare("UPDATE invites SET revoked_at = ? WHERE workspace_id = ? AND revoked_at IS NULL AND expires_at > ?")
+    .bind(now, workspaceId, now);
+}
+
 /** Roles from least to most. An invite may not grant more than its creator holds. */
 const RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
 

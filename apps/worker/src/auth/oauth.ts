@@ -16,7 +16,7 @@ import {
   type Provider,
 } from "./providers";
 import { forEachHost } from "../workspace/cross-project";
-import { takeCarriedAuthorize } from "../oauth/carry";
+import { clearCarry, takeCarriedAuthorize } from "../oauth/carry";
 import { inviteStateColumns, inviteStatus, type InviteState } from "../db/invites";
 import { clearSessionCookie, createSession, deleteSession, sessionToken, setSessionCookie, sha256, TOKEN_SHAPE } from "./session";
 
@@ -264,7 +264,12 @@ async function callback(c: C, provider: Provider): Promise<Response> {
   // data before it reads them (apps/web/src/lib/session.ts), on any path. With an invite that exists, the
   // user lands on its page; the path is built here from the validated token, never taken from a request.
   setSessionCookie(c, session.token);
-  if (invite !== null && inviteToken !== null) return c.redirect(`/invite/${inviteToken}?signed-in=1`, 302);
+  if (invite !== null && inviteToken !== null) {
+    // The invite wins over an agent's authorization carried alongside: that carry is dropped, not left to send
+    // the next sign-in to a consent page the user has forgotten.
+    clearCarry(c);
+    return c.redirect(`/invite/${inviteToken}?signed-in=1`, 302);
+  }
   // An agent's authorization that sent the user to sign in (Task 3.9): back to its consent page, rebuilt from the
   // carried request's checked fields (oauth/carry.ts). Read from a cookie: no D1 round trip is added.
   const authorize = nextAuthorize ? takeCarriedAuthorize(c) : null;

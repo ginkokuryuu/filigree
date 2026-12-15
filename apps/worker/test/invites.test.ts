@@ -387,7 +387,8 @@ describe("invite revocation (review fix round 1)", () => {
     const own = await createdLink(ws, adminCookie, { role: "admin" });
     const ownersLink = await createdLink(ws, ws.ownerCookie, { role: "member" });
 
-    expect((await api("DELETE", `/api/w/${ws.workspaceId}/members/${admin}`, ws.ownerCookie)).status).toBe(200);
+    // Kept on request: only the removed admin's own links go.
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/members/${admin}?invites=keep`, ws.ownerCookie)).status).toBe(200);
     expect(await revokedAt(own.id)).not.toBeNull();
     expect(await revokedAt(ownersLink.id)).toBeNull();
     expect(await (await readInvite(own.token)).json()).toMatchObject({ status: "revoked" });
@@ -405,6 +406,39 @@ describe("invite revocation (review fix round 1)", () => {
     expect(await again.json()).toEqual({ error: "revoked" });
     expect(await memberRow(ws, admin)).toEqual([]);
     expect(await hasD1Membership(ws, admin)).toBe(false);
+  });
+
+  it("removing a member revokes the workspace's open invite links by default", async () => {
+    const ws = await setup();
+    const b = uid("b");
+    const bCookie = await addMember(ws.workspaceId, b, "member");
+    const open = await createdLink(ws, ws.ownerCookie, { role: "member" });
+    const other = await createdLink(ws, ws.ownerCookie, { role: "viewer" });
+    const expired = await insertInvite(ws, { expiresAt: Date.now() - 1 });
+    const earlier = Date.now() - 60_000;
+    const alreadyRevoked = await insertInvite(ws, { revokedAt: earlier });
+
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/members/${b}`, ws.ownerCookie)).status).toBe(200);
+    expect(await revokedAt(open.id)).not.toBeNull();
+    expect(await revokedAt(other.id)).not.toBeNull();
+    // Closed links are left as they were.
+    expect(await revokedAt(expired.id)).toBeNull();
+    expect(await revokedAt(alreadyRevoked.id)).toBe(earlier);
+
+    // The removed member cannot rejoin through another admin's link.
+    const back = await accept(open.token, bCookie);
+    expect(back.status).toBe(410);
+    expect(await back.json()).toEqual({ error: "revoked" });
+    expect(await hasD1Membership(ws, b)).toBe(false);
+  });
+
+  it("removing a member keeps the other links with invites=keep", async () => {
+    const ws = await setup();
+    const b = uid("b");
+    await addMember(ws.workspaceId, b, "member");
+    const open = await createdLink(ws, ws.ownerCookie, { role: "member" });
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/members/${b}?invites=keep`, ws.ownerCookie)).status).toBe(200);
+    expect(await revokedAt(open.id)).toBeNull();
   });
 
   it("demoting an admin revokes their links; a link whose creator cannot invite, or above their role, answers 410", async () => {
