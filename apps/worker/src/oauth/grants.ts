@@ -3,6 +3,7 @@
 // Both are under /api/*, so `requireSameOrigin` covers the DELETE. Each listing is 1 KV list and each revoke
 // 1 list + (tokens + 1) deletes, against the Free plan's 1,000 of each a day.
 import { Hono } from "hono";
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import type { Env } from "../env";
 import { requireSession, WORKSPACES_PER_USER_MAX, type SessionVariables } from "../auth/session";
 
@@ -38,8 +39,12 @@ export function grantedScopes(requested: readonly string[]): Scope[] {
   return asked.length > 0 ? asked : ["read"];
 }
 
-/** Grants listed per page. */
-export const AGENTS_PAGE = 50;
+/**
+ * Grants listed per page. Subrequests per `GET /api/agents` (the Free plan allows 50 a request, and it is not certain
+ * whether KV binding calls count, so the bound holds either way): 1 KV list + `AGENTS_PAGE` grant reads (the library
+ * reads one entry per grant) + `HOST_LOOKUPS_MAX` client reads + 1 D1 read = 1 + 20 + 20 + 1 = 42 at most.
+ */
+export const AGENTS_PAGE = 20;
 /** A grant id as the library makes them: 16 characters of base64url. */
 const GRANT_ID = /^[A-Za-z0-9_-]{16}$/;
 /** KV cursors are opaque; this only bounds what is passed on. */
@@ -58,8 +63,8 @@ function callbackHosts(uris: readonly string[]): string[] {
   return [...out].slice(0, 3);
 }
 
-/** Distinct clients looked up per listing: 1 KV list + this many reads stay under the Free plan's 50 subrequests. */
-export const HOST_LOOKUPS_MAX = 40;
+/** Distinct clients looked up per listing (see `AGENTS_PAGE` for the arithmetic). */
+export const HOST_LOOKUPS_MAX = 20;
 
 /** The ids of the workspaces the user belongs to (one D1 read). */
 async function memberships(db: D1Database, userId: string): Promise<Set<string>> {
@@ -68,6 +73,24 @@ async function memberships(db: D1Database, userId: string): Promise<Set<string>>
     .bind(userId, WORKSPACES_PER_USER_MAX)
     .all<{ workspace_id: string }>();
   return new Set(results.map((r) => r.workspace_id));
+}
+
+/** The callback hosts of each client, in order: looked up together, none for a failed lookup or one past `max`. */
+export async function lookupHosts(
+  helpers: Pick<OAuthHelpers, "lookupClient">,
+  clientIds: readonly string[],
+  max = HOST_LOOKUPS_MAX,
+): Promise<string[][]> {
+  return Promise.all(
+    clientIds.map(async (id, i) => {
+      if (i >= max) return [];
+      try {
+        return callbackHosts((await helpers.lookupClient(id))?.redirectUris ?? []);
+      } catch {
+        return [];
+      }
+    }),
+  );
 }
 
 export const agentRoutes = new Hono<{ Bindings: Env; Variables: SessionVariables }>();
@@ -91,16 +114,7 @@ agentRoutes.get("/", requireSession, async (c) => {
   // list takes 1), gives no host.
   const clientIds = [...new Set(page.items.map((g) => g.clientId))];
   const [hostLists, memberOf] = await Promise.all([
-    Promise.all(
-      clientIds.map(async (id, i) => {
-        if (i >= HOST_LOOKUPS_MAX) return [];
-        try {
-          return callbackHosts((await helpers.lookupClient(id))?.redirectUris ?? []);
-        } catch {
-          return [];
-        }
-      }),
-    ),
+    lookupHosts(helpers, clientIds),
     memberships(c.env.DB, c.get("user").id),
   ]);
   const hosts = new Map(clientIds.map((id, i) => [id, hostLists[i]!]));

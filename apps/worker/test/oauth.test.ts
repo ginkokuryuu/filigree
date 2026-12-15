@@ -8,7 +8,7 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/env";
-import { grantedScopes } from "../src/oauth/grants";
+import { AGENTS_PAGE, grantedScopes, HOST_LOOKUPS_MAX, lookupHosts } from "../src/oauth/grants";
 import { dcrPerDay, REGISTRATIONS_PER_IP_HOUR } from "../src/oauth/registration";
 import { quotaStub } from "../src/quota/stub";
 import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
@@ -523,6 +523,37 @@ describe("/api/agents", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("lookups past the cap give no host and make no read", async () => {
+    const seen: string[] = [];
+    const helpers = {
+      lookupClient: async (id: string) => (seen.push(id), { redirectUris: [`http://${id}.test/cb`] }),
+    } as unknown as Parameters<typeof lookupHosts>[0];
+    expect(await lookupHosts(helpers, ["a", "b", "c", "d"], 2)).toEqual([["a.test"], ["b.test"], [], []]);
+    expect(seen).toEqual(["a", "b"]);
+  });
+
+  it("a page of grants stays within 1 list + page reads + cap reads, and Show more pages on", async () => {
+    const userId = uid("many");
+    const { cookie } = await signIn(userId);
+    const { workspaceId } = await createWorkspace(userId);
+    const total = AGENTS_PAGE + 1;
+    for (let i = 0; i < total; i++) {
+      const clientId = await register({ client_name: `Agent ${i}` });
+      const { challenge } = await pkce();
+      const url = authorizeUrl(clientId, { challenge });
+      expect((await decide(url, cookie, { workspace: workspaceId, decision: "approve" })).status).toBe(302);
+    }
+    kv.reset();
+    const first = (await (await call(new Request(`${BASE}/api/agents`, { headers: { cookie } }))).json()) as { agents: { redirectHosts: string[] }[]; cursor: string | null };
+    expect(first.agents).toHaveLength(AGENTS_PAGE);
+    expect(first.cursor).not.toBeNull();
+    expect(kv.counts.list).toBe(1);
+    expect(kv.counts.get).toBeLessThanOrEqual(AGENTS_PAGE + HOST_LOOKUPS_MAX);
+    const second = (await (await call(new Request(`${BASE}/api/agents?cursor=${encodeURIComponent(first.cursor!)}`, { headers: { cookie } }))).json()) as { agents: unknown[]; cursor: string | null };
+    expect(second.agents).toHaveLength(1);
+    expect(second.cursor).toBeNull();
   });
 
   it("requires a session", async () => {
