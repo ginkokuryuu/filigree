@@ -7,6 +7,7 @@ import { compareManual, MANUAL_ORDER_SQL, NULL_ORDER_BASE, type WorkflowStateCat
 import {
   ISSUE_UPDATE_ALL_FIELDS_BUDGET,
   ISSUE_UPDATE_SORT_ORDER_BUDGET,
+  TX_MAX_CREATES,
   TX_MAX_OPS,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
@@ -188,11 +189,11 @@ describe("sort_order", () => {
 });
 
 describe("transaction size (TX_MAX_OPS)", () => {
-  /** `n` new issues, created `TX_MAX_OPS` at a time. */
+  /** `n` new issues, created `TX_MAX_CREATES` at a time. */
   async function newIssues(ws: Ws, n: number): Promise<string[]> {
     const ids = Array.from({ length: n }, () => crypto.randomUUID());
-    for (let i = 0; i < n; i += TX_MAX_OPS) {
-      const ops = ids.slice(i, i + TX_MAX_OPS).map((issueId): Op => ({ kind: "issue.create", issueId, projectId: ws.projectId, title: "Card" }));
+    for (let i = 0; i < n; i += TX_MAX_CREATES) {
+      const ops = ids.slice(i, i + TX_MAX_CREATES).map((issueId): Op => ({ kind: "issue.create", issueId, projectId: ws.projectId, title: "Card" }));
       await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops));
     }
     return ids;

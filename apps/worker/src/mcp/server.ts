@@ -49,6 +49,8 @@ function currentProps(): AgentProps {
 }
 
 type JsonSchemaConverter = (options: { target: string }) => Record<string, unknown>;
+/** The JSON Schema draft the MCP SDK converts tool schemas to (its `JSON_SCHEMA_CONVERSION_TARGET`). */
+const JSON_SCHEMA_TARGET = "draft-2020-12";
 type StandardWithJson = { "~standard": { jsonSchema: { input: JsonSchemaConverter; output: JsonSchemaConverter } } };
 
 /**
@@ -88,7 +90,7 @@ async function callTool(tool: ToolDef, ctx: ToolContext, args: unknown): Promise
 /** One request's server: every tool, bound to this request's props and actor (`via` is the agent's client name). */
 export function buildServer(): McpServer {
   const props = currentProps();
-  const ctx: ToolContext = { props, env: bindings as unknown as Env, actor: { userId: props.userId, via: props.clientName } };
+  const base = { props, env: bindings as unknown as Env, actor: { userId: props.userId, via: props.clientName } };
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
   for (const tool of TOOLS) {
     const scope = toolScope(tool.ops);
@@ -105,7 +107,7 @@ export function buildServer(): McpServer {
           openWorldHint: false,
         },
       },
-      (args: unknown) => callTool(tool, ctx, args),
+      (args: unknown) => callTool(tool, { ...base, declared: tool.ops } satisfies ToolContext, args),
     );
   }
   return server;
@@ -119,3 +121,19 @@ export function createFiligreeMcpHandler(origin: string): McpHandler {
   const handler = createMcpHandler(() => buildServer(), { route: "/mcp", allowedOriginHostnames: [new URL(origin).hostname] });
   return { fetch: (request, env, ctx) => handler(request, env, ctx) };
 }
+
+/**
+ * Startup warm-up (Task 3.10 fix round 1): the first `/mcp` request of an isolate is a warm invocation, held to the
+ * per-request CPU limit, while module evaluation is startup CPU (1 s on Free, `startupCpuTimeUs`). So the work every
+ * first request would repeat is done here, once per isolate: each tool's JSON Schema is converted (memoised for
+ * `tools/list`), its validator runs once, and one server is built and its tools registered.
+ */
+function warmUp(): void {
+  for (const tool of TOOLS) {
+    (inputSchemaOf(tool) as unknown as StandardWithJson)["~standard"].jsonSchema.input({ target: JSON_SCHEMA_TARGET });
+    tool.input.safeParse({});
+  }
+  const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
+  for (const tool of TOOLS) server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema: inputSchemaOf(tool) }, () => ({ content: [] }));
+}
+warmUp();

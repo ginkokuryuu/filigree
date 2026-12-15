@@ -2,13 +2,13 @@
 // 0008). Names (project keys, state names, label names, members) are resolved first with one `lookup` RPC, which
 // re-checks membership; the transaction then goes through `submit` → apply, which checks the user's role (a viewer's
 // agent is refused) and refuses a removed member.
-import { BULK_SELECTION_MAX, TX_MAX_OPS, type Op } from "@filigree/sync";
+import { TX_MAX_CREATES, TX_MAX_OPS, type Op } from "@filigree/sync";
 import { commentBody, issueDescription, issueTitle, LABEL_COLORS, labelName, projectKey, projectName, projectVisibility, type IssuePatch } from "@filigree/domain";
 import { z } from "zod";
 import { lookup, moveIssue } from "../../workspace/cross-project";
 import type { IssueRef, Resolved, StateRef } from "../../workspace/reads";
 import { ToolError } from "../scope";
-import { buildTransaction, defineTool, ok, submitOps, unwrap, UNTRUSTED, uuidv7, type ToolContext, type ToolDef } from "./common";
+import { assertDeclared, buildTransaction, defineTool, ok, submitOps, unwrap, UNTRUSTED, uuidv7, type ToolContext, type ToolDef } from "./common";
 
 const PRIORITY_NAMES = ["none", "urgent", "high", "medium", "low"] as const;
 const priorityArg = z
@@ -50,7 +50,7 @@ const newIssue = z.object({
   description: issueDescription.optional().describe("Markdown, up to 100,000 characters."),
   state: stateArg.optional(),
   assignee: assigneeArg.optional(),
-  labels: labelsArg.optional(),
+  labels: z.array(z.string().min(1).max(64)).max(TX_MAX_OPS - 1).optional().describe("Label names (or ids); list_labels lists them."),
   priority: priorityArg.optional(),
 });
 
@@ -58,14 +58,20 @@ const createIssue = defineTool({
   name: "create_issue",
   title: "Create issues",
   description: [
-    `Create one or more issues (at most ${BULK_SELECTION_MAX}) in one project. Each gets the next key of the project (returned).`,
-    `They are sent in transactions of at most ${TX_MAX_OPS} operations (one per issue plus one per label), each atomic; if one fails, the answer says how many were created before it.`,
+    `Create 1 to ${TX_MAX_CREATES} issues in one project, in one atomic transaction. Each gets the next key of the project (returned).`,
+    `The issues and their labels together take at most ${TX_MAX_OPS} operations (one per issue plus one per label): ${TX_MAX_CREATES} issues leave room for ${TX_MAX_OPS - TX_MAX_CREATES} labels in all. For more issues, call again.`,
     "Without a state an issue starts in the project's first unstarted state (Todo). Returns { created: [{ key, id }] }.",
     UNTRUSTED,
   ].join(" "),
   ops: ["issue.create", "issue.addLabel"],
-  input: z.object({ project: projectKeyArg, issues: z.array(newIssue).min(1).max(BULK_SELECTION_MAX) }),
+  input: z.object({ project: projectKeyArg, issues: z.array(newIssue).min(1).max(TX_MAX_CREATES) }),
   run: async (ctx, { project, issues }) => {
+    // One transaction (`TX_MAX_CREATES` issues and `TX_MAX_OPS` ops at most), applied whole or not at all: checked before
+    // any request.
+    const opCount = issues.reduce((n, i) => n + 1 + new Set(i.labels ?? []).size, 0);
+    if (opCount > TX_MAX_OPS) {
+      throw new ToolError(`invalid: these issues and labels need ${opCount} operations; at most ${TX_MAX_OPS} fit in one call (${issues.length} issues leave room for ${TX_MAX_OPS - issues.length} labels)`);
+    }
     const labelNames = [...new Set(issues.flatMap((i) => i.labels ?? []))];
     const assignees = [...new Set(issues.flatMap((i) => (i.assignee === undefined ? [] : [i.assignee])))];
     const r = await resolve(ctx, {
@@ -157,7 +163,9 @@ const updateIssue = defineTool({
     if (moving) {
       const stateId = (state ?? mappedState(issue.state, r.states ?? [])).id;
       const tx = buildTransaction(null, [{ kind: "issue.move", issueId: issue.id, toProjectId: projectId, stateId }]);
-      const moved = await moveIssue(ctx.env, ctx.props.workspaceId, ctx.actor, tx, { limit: "write" });
+      assertDeclared(ctx, tx.ops);
+      // The move takes the charge for both transactions of the call (the field update after it is one: ops ≤ TX_MAX_OPS).
+      const moved = await moveIssue(ctx.env, ctx.props.workspaceId, ctx.actor, tx, { limit: "write", count: ops.length > 0 ? 2 : 1 });
       if (!moved.ok) throw new ToolError(`${moved.code}: ${moved.message}`);
       const inserted = moved.changes.find((c) => c.entity === "issue" && c.action === "insert");
       if (inserted !== undefined) key = `${projectKeyNow}-${String(inserted.data.number)}`;

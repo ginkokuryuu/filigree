@@ -5,7 +5,7 @@ import { describeZodError, transaction, TX_MAX_BYTES, type Actor, type Notificat
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { txLog } from "../log";
-import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, AgentRateLimiter, recentAgentCalls, type CallKind } from "../mcp/rate-limit";
+import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, AgentRateLimiter, CHARGE_MAX, recentAgentCalls, type CallKind } from "../mcp/rate-limit";
 import { IsolateStart, markRoute } from "../route-mark";
 import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
@@ -70,7 +70,11 @@ const DEV_SYNC_LOG_BY_TX = `${DEV_SYNC_LOG_COLUMNS} WHERE tx_id = ? ORDER BY syn
 const DEV_SYNC_LOG_BY_ENTITY = `${DEV_SYNC_LOG_COLUMNS} WHERE entity_id = ? ORDER BY sync_id LIMIT ?`;
 
 /** `submit`'s options (Task 3.10): `limit` charges the call to the actor's agent rate limit. */
-export type SubmitOptions = { limit?: CallKind };
+/**
+ * `submit`'s options (Task 3.10): `limit` charges the agent rate limit (decision 0008) as a write or a delete, for `count`
+ * transactions at once (default 1, at most `CHARGE_MAX`): the tool call's every transaction, taken by its first.
+ */
+export type SubmitOptions = { limit?: CallKind; count?: number };
 
 /** What a read RPC answers a caller who is not (or no longer) a member. */
 const NOT_A_MEMBER: ReadRefusal = { error: "not_found", message: "workspace not found, or you are no longer a member of it" };
@@ -110,7 +114,7 @@ async function runJob(name: string, job: () => number | null | Promise<number | 
 
 export class WorkspaceObject extends DurableObject<Env> {
   private readonly hub: Hub;
-  /** Agent rate limits (decision 0008): in memory, rebuilt per actor from the tail of `sync_log` after a wake. */
+  /** Agent rate limits (decision 0008): in memory, rebuilt per agent from the last minute of `applied_tx` after a wake. */
   private readonly limiter = new AgentRateLimiter((actor, since) => recentAgentCalls(this.ctx.storage.sql, actor, since));
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -169,9 +173,9 @@ export class WorkspaceObject extends DurableObject<Env> {
   /**
    * Applies one transaction (RPC; the HTTP routes and the MCP tools) and fans it out to open sockets, through the
    * same serialized path as a socket `tx`. The transaction is validated here, at the object's boundary, and held to
-   * `TX_MAX_BYTES` as a socket frame is. `opts.limit` (the MCP tools, Task 3.10): charge this call to the actor's
-   * agent rate limit (decision 0008) as a write or a delete; over it, `rate_limited` and nothing is applied. A tool
-   * call that sends several transactions charges its first only.
+   * `TX_MAX_BYTES` as a socket frame is. `opts.limit` (the MCP tools, Task 3.10): charge the actor's agent rate limit
+   * (decision 0008) for `opts.count` transactions of that kind, all or none; over it, `rate_limited` and nothing is
+   * applied. A tool call that sends several transactions takes the charge for all of them with its first.
    */
   async submit(actor: Actor, tx: Transaction, opts: SubmitOptions = {}): Promise<ApplyResult> {
     markRoute(this.env, "rpc submit", isolateStart.next(), typeof tx?.id === "string" ? tx.id : undefined);
@@ -181,9 +185,11 @@ export class WorkspaceObject extends DurableObject<Env> {
     }
     const parsed = transaction.safeParse(tx);
     if (!parsed.success) return { ok: false, code: "invalid", message: describeZodError(parsed.error) };
-    if (opts.limit !== undefined && !this.limiter.take(actor, opts.limit, Date.now())) {
+    const count = opts.count === undefined ? 1 : Math.trunc(opts.count);
+    if (opts.limit !== undefined && !(count >= 1 && count <= CHARGE_MAX)) return { ok: false, code: "invalid", message: `a charge of ${count} transactions` };
+    if (opts.limit !== undefined && !this.limiter.take(actor, opts.limit, Date.now(), count)) {
       const per = opts.limit === "delete" ? AGENT_DELETES_PER_MINUTE : AGENT_WRITES_PER_MINUTE;
-      return { ok: false, code: "rate_limited", message: `at most ${per} ${opts.limit} tool calls a minute per agent: wait and try again` };
+      return { ok: false, code: "rate_limited", message: `at most ${per} ${opts.limit} transactions a minute per agent; this call needs ${count}: wait and try again` };
     }
     return this.hub.commit(actor, parsed.data);
   }

@@ -1,10 +1,10 @@
 // What every MCP tool shares (Task 3.10): its context (the token's props, the bindings, the actor), its definition
 // (the ops it may send fix its scope, `scope.ts`), results, opaque cursors, and the one write path: transactions
 // built here with server-made ids, parsed with `clientTransaction` (which refuses `HTTP_ONLY_OPS`: `member.remove`,
-// `attachment.add`; decision 0006), cut to at most `TX_MAX_OPS` counted ops each and sent to the workspace object's
+// `attachment.add`; decision 0006), cut to the server's per-transaction caps and sent to the workspace object's
 // `submit`, where apply checks the user's role and membership at call time.
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { clientTransaction, countsTowardTxMax, describeZodError, TX_MAX_OPS, type Actor, type Op, type Transaction } from "@filigree/sync";
+import { clientTransaction, countsTowardTxMax, describeZodError, TX_MAX_CREATES, TX_MAX_OPS, type Actor, type Op, type Transaction } from "@filigree/sync";
 import { z } from "zod";
 import type { Env } from "../../env";
 import type { AgentProps } from "../../oauth/grants";
@@ -14,7 +14,8 @@ import type { ReadRefusal } from "../../workspace/reads";
 import type { CallKind } from "../rate-limit";
 import { ToolError } from "../scope";
 
-export type ToolContext = { props: AgentProps; env: Env; actor: Actor };
+/** A tool call's context. `declared`: the op kinds the running tool declares (`assertDeclared`). */
+export type ToolContext = { props: AgentProps; env: Env; actor: Actor; declared: readonly Op["kind"][] };
 
 /** One tool. `ops`: the op kinds it may send (none for a read tool); its scope and annotations derive from them. */
 export type ToolDef<S extends z.ZodObject = z.ZodObject> = {
@@ -107,20 +108,27 @@ export function uuidv7(): string {
 
 export type Applied = Extract<ApplyResult, { ok: true }>;
 
-/** `ops` cut into transactions of at most `TX_MAX_OPS` counted ops each, in order. */
+/**
+ * `ops` cut into transactions, in order: at most `TX_MAX_OPS` counted ops and `TX_MAX_CREATES` creates each (the
+ * server's caps, apply.ts).
+ */
 export function chunkOps(ops: readonly Op[]): Op[][] {
   const chunks: Op[][] = [];
   let current: Op[] = [];
   let counted = 0;
+  let creates = 0;
   for (const o of ops) {
     const n = countsTowardTxMax(o) ? 1 : 0;
-    if (current.length > 0 && counted + n > TX_MAX_OPS) {
+    const c = o.kind === "issue.create" ? 1 : 0;
+    if (current.length > 0 && (counted + n > TX_MAX_OPS || creates + c > TX_MAX_CREATES)) {
       chunks.push(current);
       current = [];
       counted = 0;
+      creates = 0;
     }
     current.push(o);
     counted += n;
+    creates += c;
   }
   if (current.length > 0) chunks.push(current);
   return chunks;
@@ -134,16 +142,32 @@ export function buildTransaction(projectId: string | null, ops: Op[]): Transacti
 }
 
 /**
- * Sends `ops` (one scope, `projectId`) as one or more transactions of at most `TX_MAX_OPS` counted ops, in order,
- * each awaiting the last; each is atomic, together they are not. The first is charged to the agent's rate limit as
- * `limit` (`null`: an earlier transaction of this tool call was charged). A refusal stops the rest and becomes a tool
- * error that says how many transactions were applied before it.
+ * Throws unless every op is of a kind the running tool declares (`ToolDef.ops`), so a tool's scope, which derives from
+ * those kinds' `OP_TAGS`, can never drift from what it actually sends.
  */
-export async function submitOps(ctx: ToolContext, projectId: string | null, ops: Op[], limit: CallKind | null): Promise<Applied[]> {
+export function assertDeclared(ctx: ToolContext, ops: readonly Op[]): void {
+  for (const o of ops) if (!ctx.declared.includes(o.kind)) throw new Error(`tool sends ${o.kind}, which it does not declare`);
+}
+
+/**
+ * The charge of one tool call against the agent's rate limit (decision 0008): its kind and how many transactions the
+ * call will send in all. Taken in full, or refused in full, by the call's first transaction; `null` when an earlier
+ * transaction of the call already took it.
+ */
+export type Charge = { kind: CallKind; transactions: number };
+
+/**
+ * Sends `ops` (one scope, `projectId`) as one or more transactions (`chunkOps`), in order, each awaiting the last; each
+ * is atomic, together they are not. The first takes the charge (`kind`) for all of them at once, so a call over the
+ * agent's remaining limit is refused before anything is applied (`kind` null: an earlier transaction of the call, such
+ * as a move, took the charge). A refusal stops the rest and becomes a tool error that says how many were applied before it.
+ */
+export async function submitOps(ctx: ToolContext, projectId: string | null, ops: Op[], kind: CallKind | null): Promise<Applied[]> {
+  assertDeclared(ctx, ops);
   const txs = chunkOps(ops).map((chunk) => buildTransaction(projectId, chunk));
   const applied: Applied[] = [];
   for (const [i, tx] of txs.entries()) {
-    const r = await submitTx(ctx, tx, i === 0 ? limit : null);
+    const r = await submitTx(ctx, tx, i === 0 && kind !== null ? { kind, transactions: txs.length } : null);
     if (!r.ok) {
       const before = applied.length > 0 ? ` (${applied.length} of ${txs.length} transactions were applied before this one)` : "";
       throw new ToolError(`${r.code}: ${r.message}${before}`);
@@ -153,16 +177,9 @@ export async function submitOps(ctx: ToolContext, projectId: string | null, ops:
   return applied;
 }
 
-/** One transaction to the workspace object's `submit` (rule 3: stubs come from cross-project.ts). */
-export function submitTx(ctx: ToolContext, tx: Transaction, limit: CallKind | null): Promise<ApplyResult> {
-  return workspaceStub(ctx.env, ctx.props.workspaceId).submit(ctx.actor, tx, limit === null ? {} : { limit });
-}
-
-/** `submitTx`, with a refusal as a tool error. */
-export async function submitOne(ctx: ToolContext, tx: Transaction, limit: CallKind | null): Promise<Applied> {
-  const r = await submitTx(ctx, tx, limit);
-  if (!r.ok) throw new ToolError(`${r.code}: ${r.message}`);
-  return r;
+/** One transaction to the workspace object's `submit` (rule 3: stubs come from cross-project.ts), with its charge. */
+export function submitTx(ctx: ToolContext, tx: Transaction, charge: Charge | null): Promise<ApplyResult> {
+  return workspaceStub(ctx.env, ctx.props.workspaceId).submit(ctx.actor, tx, charge === null ? {} : { limit: charge.kind, count: charge.transactions });
 }
 
 /** A tool's description, with the line every tool carries about untrusted text. */

@@ -10,7 +10,7 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { app, isolateStart } from "../app";
 import type { Env } from "../env";
-import type { McpHandler } from "../mcp/server";
+import { createFiligreeMcpHandler, type McpHandler } from "../mcp/server";
 import { markRoute } from "../route-mark";
 import { OAUTH_SCOPES } from "./grants";
 import { registrationCallback } from "./registration";
@@ -24,30 +24,12 @@ export const ORIGINS_MAX = 8;
 
 type Entry = { provider: OAuthProvider<Env>; mcpHandler: McpHandler };
 
-/**
- * The `/mcp` handler for `origin`, loaded on its first request: the MCP SDK and `agents` build their protocol schemas
- * when their modules are evaluated, which measured about 60 ms of isolate startup (`wrangler check startup`, Task
- * 3.10), against 10 ms allowed. With a dynamic `import()` esbuild evaluates them only when an agent calls; the script
- * is still one bundle, so parsing its extra size remains (about +30 ms in the same profile).
- */
-function lazyMcpHandler(origin: string): McpHandler {
-  let loaded: Promise<McpHandler> | undefined;
-  return {
-    fetch: async (request, env, ctx) => {
-      loaded ??= import("../mcp/server").then(
-        (m) => m.createFiligreeMcpHandler(origin),
-        (e: unknown) => {
-          loaded = undefined; // a failed load is tried again on the next request
-          throw e;
-        },
-      );
-      return (await loaded).fetch(request, env, ctx);
-    },
-  };
-}
+// The MCP module is imported statically (fix round 1): its evaluation (the MCP SDK's protocol schemas, about +59 ms of
+// isolate startup in a local profile) is startup CPU, budgeted at 1 s on Free and reported in `startupCpuTimeUs`; a
+// dynamic `import()` would move it into the first `/mcp` request of each isolate, against that request's 10 ms.
 
 function build(origin: string): Entry {
-  const mcpHandler = lazyMcpHandler(origin);
+  const mcpHandler = createFiligreeMcpHandler(origin);
   const provider = new OAuthProvider<Env>({
     apiHandlers: { "/mcp": mcpHandler },
     defaultHandler: { fetch: (request, env, ctx) => app.fetch(request, env, ctx) },

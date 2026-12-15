@@ -11,6 +11,8 @@ import {
   ISSUE_MOVE_PER_CHILD,
   PROTOCOL_VERSION,
   TX_MAX_BYTES,
+  TX_MAX_CREATES,
+  TX_MAX_OPS,
   type Actor,
   type Op,
   type Transaction,
@@ -19,10 +21,10 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/env";
-import { AGENT_DELETES_PER_MINUTE } from "../src/mcp/rate-limit";
+import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, uuidv7Prefix } from "../src/mcp/rate-limit";
 import { ToolError } from "../src/mcp/scope";
 import { createFiligreeMcpHandler, TOOLS } from "../src/mcp/server";
-import { buildTransaction } from "../src/mcp/tools/common";
+import { buildTransaction, chunkOps } from "../src/mcp/tools/common";
 import type { AgentProps, Scope } from "../src/oauth/grants";
 import { FTS_BACKFILL_KEY } from "../src/workspace/fts-backfill";
 import { addIssues, addMember, addProject, createWorkspace, okSubmit, openSocket, resetQuota, signIn, submit, type Stub } from "./helpers";
@@ -71,8 +73,8 @@ const tx = (projectId: string | null, ...ops: Op[]): Transaction => ({ id: crypt
 /** `n` issues created by the owner through apply (logged), titled `Issue i`. Returns their keys and ids in order. */
 async function createIssues(ws: Ws, n: number, projectId = ws.projectId): Promise<{ key: string; id: string }[]> {
   const out: { key: string; id: string }[] = [];
-  for (let done = 0; done < n; done += 20) {
-    const ops: Op[] = Array.from({ length: Math.min(20, n - done) }, (_, i) => ({
+  for (let done = 0; done < n; done += TX_MAX_CREATES) {
+    const ops: Op[] = Array.from({ length: Math.min(TX_MAX_CREATES, n - done) }, (_, i) => ({
       kind: "issue.create",
       issueId: crypto.randomUUID(),
       projectId,
@@ -229,20 +231,45 @@ describe("writes", () => {
     expect(await appliedCount(ws)).toBe(before + 1);
   });
 
-  it("a 25-issue tool call lands in two transactions", async () => {
+  it("a 25-issue change lands in three create transactions, or two update transactions", async () => {
+    // Fix round 1: creates have their own cap per transaction (`TX_MAX_CREATES`, 10), updates the op cap (`TX_MAX_OPS`, 20).
+    const creates: Op[] = Array.from({ length: 25 }, () => ({ kind: "issue.create", issueId: crypto.randomUUID(), projectId: "p", title: "t" }));
+    expect(chunkOps(creates).map((c) => c.length)).toEqual([TX_MAX_CREATES, TX_MAX_CREATES, 5]);
+    const updates: Op[] = Array.from({ length: 25 }, () => ({ kind: "issue.update", issueId: crypto.randomUUID(), patch: { priority: 1 } }));
+    expect(chunkOps(updates).map((c) => c.length)).toEqual([TX_MAX_OPS, 5]);
+    // A create and its labels stay within both caps: 10 creates with a label each is 20 ops, then the rest.
+    const labelled: Op[] = creates.slice(0, 12).flatMap((c) => [c, { kind: "issue.addLabel", issueId: (c as { issueId: string }).issueId, labelId: "l" } as Op]);
+    expect(chunkOps(labelled).map((c) => c.length)).toEqual([20, 4]);
+    // The server holds every client to the create cap, MCP or not.
+    const ws = await setup();
+    const eleven: Op[] = Array.from({ length: TX_MAX_CREATES + 1 }, () => ({ kind: "issue.create", issueId: crypto.randomUUID(), projectId: ws.projectId, title: "t" }));
+    expect(await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...eleven))).toMatchObject({
+      ok: false,
+      code: "invalid",
+      message: `transaction creates 11 issues; at most ${TX_MAX_CREATES} are allowed: send them in smaller transactions`,
+    });
+    expect((await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...eleven.slice(0, TX_MAX_CREATES)))).ok).toBe(true);
+  });
+
+  it("create_issue takes at most TX_MAX_CREATES issues, in one transaction", async () => {
     const ws = await setup();
     const before = await appliedCount(ws);
-    const issues = Array.from({ length: 25 }, (_, i) => ({ title: `Bulk ${i + 1}`, ...(i === 0 ? { state: "In Progress", assignee: "me", priority: "urgent" } : {}) }));
+    const issues = Array.from({ length: TX_MAX_CREATES }, (_, i) => ({ title: `Bulk ${i + 1}`, ...(i === 0 ? { state: "In Progress", assignee: "me", priority: "urgent" } : {}) }));
     const r = await okTool<{ created: { key: string; id: string }[] }>(agent(ws), "create_issue", { project: "web", issues });
-    expect(r.created.map((c) => c.key)).toEqual(Array.from({ length: 25 }, (_, i) => `WEB-${i + 1}`));
-    expect(await appliedCount(ws)).toBe(before + 2);
-    const txs = await sqlOf(ws, (sql) =>
-      sql.exec<{ tx_id: string; n: number }>("SELECT tx_id, count(*) AS n FROM sync_log WHERE entity = 'issue' GROUP BY tx_id ORDER BY min(sync_id)").toArray(),
-    );
-    expect(txs.slice(-2).map((t) => t.n)).toEqual([20, 5]);
+    expect(r.created.map((c) => c.key)).toEqual(Array.from({ length: TX_MAX_CREATES }, (_, i) => `WEB-${i + 1}`));
+    expect(await appliedCount(ws)).toBe(before + 1);
     const first = await okTool<{ issue: { state: { name: string }; assignee: { id: string }; priority: number } }>(agent(ws), "get_issue", { key: "WEB-1" });
     expect(first.issue).toMatchObject({ state: { name: "In Progress" }, assignee: { id: ws.owner }, priority: 1 });
+    // One more issue is refused by the tool's schema, before anything is sent.
+    const over = await rpc(agent(ws), "tools/call", { name: "create_issue", arguments: { project: "WEB", issues: [...issues, { title: "One too many" }] } });
+    expect(over.error?.message ?? JSON.stringify(over.result)).toMatch(/issues/);
+    // Issues and labels together fit one transaction (TX_MAX_OPS): 10 issues leave room for 10 labels.
+    for (const name of ["A", "B"]) await okTool(agent(ws), "create_label", { name });
+    const tooMany = await tool(agent(ws), "create_issue", { project: "WEB", issues: issues.map((i) => ({ title: i.title, labels: ["A", "B"] })) });
+    expect(tooMany.text).toBe("invalid: these issues and labels need 30 operations; at most 20 fit in one call (10 issues leave room for 10 labels)");
+    expect(await appliedCount(ws)).toBe(before + 3); // the two labels; nothing else
   });
+
 
   it("an MCP-built transaction cannot carry member.remove or attachment.add", async () => {
     for (const op of [
@@ -366,11 +393,26 @@ describe("deletes", () => {
     for (const issue of issues.slice(0, AGENT_DELETES_PER_MINUTE)) await okTool(agent(ws), "delete_issue", { key: issue.key });
     const over = await tool(agent(ws), "delete_issue", { key: issues[AGENT_DELETES_PER_MINUTE]!.key });
     expect(over.isError).toBe(true);
-    expect(over.text).toMatch(/^rate_limited: at most 10 delete tool calls a minute/);
+    expect(over.text).toMatch(/^rate_limited: at most 10 delete transactions a minute/);
     expect(await sqlOf(ws, (sql) => sql.exec("SELECT deleted_at FROM issues WHERE id = ?", issues[AGENT_DELETES_PER_MINUTE]!.id).one().deleted_at)).toBeNull();
     // Per (user, client): the same user through another agent, and writes, still go through.
     expect((await tool(agent(ws, ws.owner, ALL, "Other agent"), "delete_issue", { key: issues[AGENT_DELETES_PER_MINUTE]!.key })).isError).toBe(false);
     expect((await tool(agent(ws), "add_comment", { key: issues[AGENT_DELETES_PER_MINUTE + 1]!.key, body: "still writing" })).isError).toBe(false);
+  });
+
+  it("a call is charged per transaction and refused whole when its transactions do not fit", async () => {
+    // Fix round 1 (decision 0008): an update_issue that moves and edits sends two transactions and takes both at once.
+    const ws = await setup();
+    const [issue, other] = await createIssues(ws, 2);
+    await okTool(agent(ws), "create_project", { key: "API", name: "API" }); // write 1
+    for (let i = 0; i < AGENT_WRITES_PER_MINUTE - 2; i++) await okTool(agent(ws), "add_comment", { key: other!.key, body: `n${i}` }); // writes 2-59
+    const before = await appliedCount(ws);
+    const both = await tool(agent(ws), "update_issue", { key: issue!.key, project: "API", title: "Moved" });
+    expect(both.text).toBe(`rate_limited: at most ${AGENT_WRITES_PER_MINUTE} write transactions a minute per agent; this call needs 2: wait and try again`);
+    expect(await appliedCount(ws)).toBe(before); // nothing applied, not even the move
+    // The last transaction of the window still fits a one-transaction call.
+    expect(await okTool(agent(ws), "update_issue", { key: issue!.key, project: "API" })).toMatchObject({ key: "API-1", moved: true });
+    expect((await tool(agent(ws), "add_comment", { key: other!.key, body: "over" })).text).toMatch(/^rate_limited: /);
   });
 
   it("the limit survives an object restart", async () => {
@@ -378,10 +420,13 @@ describe("deletes", () => {
     const issues = await createIssues(ws, AGENT_DELETES_PER_MINUTE + 1);
     for (const issue of issues.slice(0, AGENT_DELETES_PER_MINUTE)) await okTool(agent(ws), "archive_issue", { key: issue.key });
     await evictDurableObject(ws.stub);
-    // The new instance rebuilds the agent's window from the tail of sync_log.
+    // The new instance rebuilds the agent's window from the last minute of applied_tx.
     expect((await tool(agent(ws), "delete_issue", { key: issues[AGENT_DELETES_PER_MINUTE]!.key })).text).toMatch(/^rate_limited: /);
-    // Out of the window, the calls no longer count (the log rows are aged by hand: 0 rows written in production).
-    await sqlOf(ws, (sql) => sql.exec("UPDATE sync_log SET created_at = created_at - 61000"));
+    // Out of the window, the calls no longer count (their UUIDv7 ids are aged by hand, a minute and a second back).
+    await sqlOf(ws, (sql) => {
+      const old = uuidv7Prefix(Date.now() - 61_000);
+      sql.exec("UPDATE applied_tx SET tx_id = ? || substr(tx_id, 14) WHERE json_extract(result, '$.a') IS NOT NULL", old);
+    });
     await evictDurableObject(ws.stub);
     expect((await tool(agent(ws), "delete_issue", { key: issues[AGENT_DELETES_PER_MINUTE]!.key })).isError).toBe(false);
   });
@@ -538,7 +583,6 @@ describe("moving an issue", () => {
       measured[name] = r.rowsWritten;
       expect(r.rowsWritten, name).toBeLessThanOrEqual(ISSUE_MOVE_BASE + ISSUE_MOVE_PER_CHILD * n);
     }
-    console.log(`issue.move rows written: ${JSON.stringify(measured)}`);
     expect(measured.bare).toBe(ISSUE_MOVE_BASE);
   });
 

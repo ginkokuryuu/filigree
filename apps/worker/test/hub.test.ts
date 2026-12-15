@@ -8,7 +8,7 @@ import {
   KEEPALIVE_PONG,
   PROTOCOL_VERSION,
   TX_MAX_BYTES,
-  TX_MAX_OPS,
+  TX_MAX_CREATES,
   transaction,
   workspaceObjectName,
   type Actor,
@@ -121,10 +121,10 @@ const createOp = (projectId: string, extra: Partial<Extract<Op, { kind: "issue.c
 const tx = (projectId: string, ops: Op[]): Transaction => ({ id: crypto.randomUUID(), projectId, ops });
 const issueIds = (t: Transaction) => t.ops.map((o) => (o as Extract<Op, { kind: "issue.create" }>).issueId);
 
-/** Creates `n` issues in `projectId` through the submit RPC, `TX_MAX_OPS` per transaction. */
+/** Creates `n` issues in `projectId` through the submit RPC, `TX_MAX_CREATES` per transaction. */
 async function createIssues(ws: Ws, projectId: string, n: number, extra: Partial<Extract<Op, { kind: "issue.create" }>> = {}) {
-  for (let done = 0; done < n; done += TX_MAX_OPS) {
-    const count = Math.min(TX_MAX_OPS, n - done);
+  for (let done = 0; done < n; done += TX_MAX_CREATES) {
+    const count = Math.min(TX_MAX_CREATES, n - done);
     await okSubmit(ws.stub, as(ws.owner), tx(projectId, Array.from({ length: count }, () => createOp(projectId, extra))));
   }
 }

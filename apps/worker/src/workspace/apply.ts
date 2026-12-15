@@ -29,6 +29,8 @@ import {
   countsTowardTxMax,
   ISSUE_MOVE_MAX_CHILDREN,
   OP_SCOPE,
+  OP_TAGS,
+  TX_MAX_CREATES,
   TX_MAX_OPS,
   type Actor,
   type Change,
@@ -114,9 +116,14 @@ type Created = { issueId: string; key: string };
 /**
  * What `applied_tx.result` holds, so a resent transaction gets the same ack. `h` (Task 3.10): the transaction's
  * `txHash`, so a reused id with another actor or body is answered `conflict`, never another transaction's ack. Rows
- * stored before it have none and replay as before.
+ * stored before it have none and replay as before. For an agent's transaction (`via` set), `a` is the agent's
+ * `agentKey` and `d` is 1 when the transaction holds a `destructive` op (`OP_TAGS`): the agent rate limiter's warm start
+ * reads them from the last minute of `applied_tx` (decision 0008), so it never reads `sync_log` payloads.
  */
-type StoredResult = { created: Created[]; h?: string };
+type StoredResult = { created: Created[]; h?: string; a?: string; d?: 1 };
+
+/** The key that names one connected agent (decision 0008): its user and client name, as JSON. */
+export const agentKey = (actor: Actor): string => JSON.stringify([actor.userId, actor.via]);
 
 /**
  * SHA-256 (hex) of what a transaction id stands for: the actor, the scope and the ops, as parsed. Synchronous
@@ -266,6 +273,11 @@ export function applyTransaction(
       if (counted > TX_MAX_OPS) {
         throw new Reject("invalid", `transaction has ${counted} ops; at most ${TX_MAX_OPS} are allowed (sortOrder-only moves aside): send them in smaller transactions`);
       }
+      // Creates also run the FTS5 insert trigger: a lower cap than `TX_MAX_OPS` (`TX_MAX_CREATES`, measured).
+      const creates = tx.ops.filter((o) => o.kind === "issue.create").length;
+      if (creates > TX_MAX_CREATES) {
+        throw new Reject("invalid", `transaction creates ${creates} issues; at most ${TX_MAX_CREATES} are allowed: send them in smaller transactions`);
+      }
       // Deletes are one issue at a time (Global Constraints: no bulk delete), stricter than `TX_MAX_OPS`.
       if (tx.ops.filter((o) => o.kind === "issue.delete").length > 1) {
         throw new Reject("invalid", "a transaction deletes at most one issue");
@@ -285,6 +297,10 @@ export function applyTransaction(
           ? changes[changes.length - 1]!.syncId
           : db.first<{ s: number }>("SELECT COALESCE(MAX(sync_id), 0) AS s FROM sync_log")!.s;
       const result: StoredResult = { created, h: hash };
+      if (actor.via !== null) {
+        result.a = agentKey(actor);
+        if (tx.ops.some((o) => OP_TAGS[o.kind] === "destructive")) result.d = 1;
+      }
       db.all(
         "INSERT INTO applied_tx (tx_id, project_id, sync_id, result, created_at) VALUES (?, ?, ?, ?, ?)",
         tx.id,

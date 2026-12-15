@@ -178,6 +178,15 @@ export const BULK_TX_MAX_ISSUES = 20;
  */
 export const TX_MAX_OPS = BULK_TX_MAX_ISSUES;
 
+/**
+ * The most `issue.create` ops one transaction may carry (controller ruling, Task 3.10 fix round 1), within
+ * `TX_MAX_OPS`. Each create also runs the FTS5 insert trigger (Task 3.4): measured in the workers pool as the whole commit
+ * event (`apps/worker/test/bulk-cpu.timing.ts`, a title, a 500-character description and an assignee each), 20 creates
+ * took 8-9 ms (8th of 9), over the 7 ms design line; 10 took 5-6 ms. The server refuses more with `invalid`, on the
+ * socket and `submit` paths alike (apply.ts); MCP `create_issue` takes at most this many issues a call.
+ */
+export const TX_MAX_CREATES = 10;
+
 /** Whether `op` counts toward `TX_MAX_OPS`: every op but an `issue.update` that sets only `sortOrder`. */
 export function countsTowardTxMax(op: Op): boolean {
   if (op.kind !== "issue.update") return true;

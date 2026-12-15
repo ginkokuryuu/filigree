@@ -7,7 +7,7 @@
 // 10 ms limit; at 9 runs the 8th is the closest estimate that one noisy run does not fail). The staging
 // CPU gate measures the bulk assign on Cloudflare (scripts/load-staging.ts).
 import { env, runInDurableObject } from "cloudflare:test";
-import { BULK_TX_MAX_ISSUES, PROTOCOL_VERSION, TX_MAX_OPS, workspaceObjectName, type Actor, type Op, type Transaction } from "@filigree/sync";
+import { BULK_TX_MAX_ISSUES, PROTOCOL_VERSION, TX_MAX_CREATES, workspaceObjectName, type Actor, type Op, type Transaction } from "@filigree/sync";
 import { describe, expect, it } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
 import type { WorkspaceObject } from "../src/workspace/object";
@@ -18,8 +18,6 @@ const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 const tx = (projectId: string, ops: Op[]): Transaction => ({ id: crypto.randomUUID(), projectId, ops });
 
 const DESIGN_LINE_MS = 7;
-/** The Workers CPU limit per event (Global Constraints). */
-const LIMIT_MS = 10;
 const RUNS = 9;
 
 interface Run {
@@ -41,14 +39,14 @@ async function timed(stub: Stub, actor: Actor, t: Transaction): Promise<Run> {
   });
 }
 
-/** The 8th fastest of 9 runs (warm-up dropped) is at or under `line` (the design line unless a case says otherwise); the clock moved. */
-function expectUnderLine(times: number[], line = DESIGN_LINE_MS): void {
+/** The 8th fastest of 9 runs (warm-up dropped) is at or under the design line; the clock moved. */
+function expectUnderLine(times: number[]): void {
   const sorted = [...times].sort((x, y) => x - y);
   const runs = `runs (ms): ${sorted.join(", ")}`;
   expect(sorted, runs).toHaveLength(RUNS);
   // A frozen clock (as production workerd keeps between I/O) would pass any line at 0 ms.
   expect(sorted[Math.floor(RUNS / 2)], runs).toBeGreaterThan(0);
-  expect(sorted[RUNS - 2], runs).toBeLessThanOrEqual(line);
+  expect(sorted[RUNS - 2], runs).toBeLessThanOrEqual(DESIGN_LINE_MS);
 }
 
 /** A workspace with `n` issues created by `creator`, and every member's socket caught up. */
@@ -63,9 +61,9 @@ async function workspaceWith(n: number) {
 
 async function createIssues(stub: Stub, creator: string, projectId: string, n: number, extra: Partial<Extract<Op, { kind: "issue.create" }>> = {}) {
   const ids: string[] = [];
-  for (let made = 0; made < n; made += TX_MAX_OPS) {
+  for (let made = 0; made < n; made += TX_MAX_CREATES) {
     const ops: Op[] = [];
-    for (let i = made; i < Math.min(n, made + TX_MAX_OPS); i++) {
+    for (let i = made; i < Math.min(n, made + TX_MAX_CREATES); i++) {
       const issueId = crypto.randomUUID();
       ids.push(issueId);
       ops.push({ kind: "issue.create", issueId, projectId, title: `Bulk ${i}`, ...extra });
@@ -154,18 +152,15 @@ describe("bulk transaction CPU", { retry: 2 }, () => {
     expectUnderLine(times);
   });
 
-  it("a bulk create at the cap (20 issue.create, the MCP create_issue path) stays under the 10 ms limit", async () => {
-    // Task 3.10 (carried from 3.4): each created issue also runs the FTS5 insert trigger, and an agent's create_issue
-    // sends up to `TX_MAX_OPS` creates in one transaction. Each with a title and a short description, and assigned to
-    // B, so the event includes one notification per issue. Measured on the desktop machine of the other cases: 8th of 9
-    // at 8-9 ms (median 8), OVER the 7 ms design line (the FTS5 trigger alone is about 3 ms of it: 2-4 ms without it).
-    // 10 creates measured 5-6 ms. Held here to the 10 ms limit, not the design line, until the controller rules on a
-    // lower per-transaction cap for creates (Task 3.10 report).
-    const w = await workspaceWith(BULK_TX_MAX_ISSUES);
+  it("a create at the cap (TX_MAX_CREATES issue.create, the MCP create_issue path) stays under 7 ms CPU", async () => {
+    // Task 3.10: each created issue also runs the FTS5 insert trigger, so creates have their own cap (`TX_MAX_CREATES`,
+    // fix round 1). Each with a title and a short description, and assigned to B, so the event includes one
+    // notification per issue. Measured before the cap: 20 creates 8-9 ms (8th of 9), over the line; 10 creates 5-6 ms.
+    const w = await workspaceWith(TX_MAX_CREATES);
     const sockets = await connectAll(w.stub, w.workspaceId, w.cookies);
     const times: number[] = [];
     for (let run = 0; run < RUNS + 1; run++) {
-      const ops: Op[] = Array.from({ length: TX_MAX_OPS }, (_, i) => ({
+      const ops: Op[] = Array.from({ length: TX_MAX_CREATES }, (_, i) => ({
         kind: "issue.create",
         issueId: crypto.randomUUID(),
         projectId: w.projectId,
@@ -174,10 +169,10 @@ describe("bulk transaction CPU", { retry: 2 }, () => {
         assigneeId: w.b,
       }));
       const r = await timed(w.stub, as(w.owner), tx(w.projectId, ops));
-      expect(r.notified).toBe(TX_MAX_OPS);
+      expect(r.notified).toBe(TX_MAX_CREATES);
       if (run > 0) times.push(r.ms);
     }
     for (const sock of sockets) sock.close();
-    expectUnderLine(times, LIMIT_MS);
+    expectUnderLine(times);
   });
 });

@@ -13,6 +13,7 @@ import {
   PROTOCOL_VERSION,
   ROWS_WRITTEN_BUDGET,
   TX_MAX_BYTES,
+  TX_MAX_CREATES,
   TX_MAX_OPS,
   change as changeSchema,
   countsTowardTxMax,
@@ -704,10 +705,6 @@ describe("Task 3.7: saved searches", () => {
     expect(op.safeParse({ kind: "savedSearch.update", savedSearchId: id, patch: {} }).success).toBe(false);
     expect(op.safeParse({ kind: "savedSearch.update", savedSearchId: id, patch: { ownerId: "u2" } }).success).toBe(false);
   });
-
-  it("the protocol version moved on for the saved-search entity and ops", () => {
-    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(8);
-  });
 });
 
 describe("Task 3.10: issue.move and the op tags", () => {
@@ -734,6 +731,11 @@ describe("Task 3.10: issue.move and the op tags", () => {
   it("a change's data holds JSON scalars only", () => {
     expect(changeSchema.safeParse({ syncId: 1, txId: "t", actor: { userId: "u", via: null }, entity: "issue", entityId: "i", projectId: "p", action: "update", data: { title: "x", sortOrder: 1.5, archivedAt: null, shared: true } }).success).toBe(true);
     expect(changeSchema.safeParse({ syncId: 1, txId: "t", actor: { userId: "u", via: null }, entity: "issue", entityId: "i", projectId: "p", action: "update", data: { labels: ["a"] } }).success).toBe(false);
+  });
+
+  it("creates have their own per-transaction cap, within TX_MAX_OPS (fix round 1)", () => {
+    expect(TX_MAX_CREATES).toBe(10);
+    expect(TX_MAX_CREATES).toBeLessThanOrEqual(TX_MAX_OPS);
   });
 
   it("the protocol version moved on for issue.move", () => {

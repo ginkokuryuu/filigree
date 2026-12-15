@@ -2,7 +2,7 @@
 // backfill that fills the index after the migration, and the alarm multiplexer that runs it.
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { compileFacetSql, compileToSql, memberNameIndex, parseQuery, resolveQuery, type ResolveContext, type SearchSqlOptions } from "@filigree/query";
-import { PROTOCOL_VERSION, workspaceObjectName, type Actor, type Op, type Transaction } from "@filigree/sync";
+import { PROTOCOL_VERSION, TX_MAX_CREATES, workspaceObjectName, type Actor, type Op, type Transaction } from "@filigree/sync";
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
@@ -44,8 +44,8 @@ async function setup(): Promise<Ws> {
 /** Creates issues through apply (so the triggers run); returns their ids in order. */
 async function createIssues(ws: Ws, issues: { title: string; description?: string }[]): Promise<string[]> {
   const ids: string[] = [];
-  for (let i = 0; i < issues.length; i += 20) {
-    const ops = issues.slice(i, i + 20).map((it): Op => {
+  for (let i = 0; i < issues.length; i += TX_MAX_CREATES) {
+    const ops = issues.slice(i, i + TX_MAX_CREATES).map((it): Op => {
       const issueId = crypto.randomUUID();
       ids.push(issueId);
       return { kind: "issue.create", issueId, projectId: ws.projectId, title: it.title, ...(it.description === undefined ? {} : { description: it.description }) };

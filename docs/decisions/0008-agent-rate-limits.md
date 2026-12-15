@@ -1,52 +1,76 @@
-# 0008: Agent rate limits, in memory with a warm start from the sync log
+# 0008: Agent rate limits, in memory with a warm start from the last minute of transactions
 
-Status: **decided 2026-12-14** (controller ruling on pre-flight S16, `phase3-rulings.md`: in memory plus a `sync_log` tail warm start, as proposed). Built in Task 3.10.
+Status: **decided 2026-12-14** (controller ruling on pre-flight S16, `phase3-rulings.md`: in memory plus a warm start,
+as proposed). Built in Task 3.10; charged per transaction and warm-started from `applied_tx` since its fix round 1
+(controller rulings, 2026-12-15).
 
 ## Question
 
 MCP agents write through the same transactions as people (Task 3.10). An agent in a loop can spend a deployment's Free
 plan rows (100,000 written a day across every Durable Object) and fill its users' Inboxes in minutes. How are agent
-calls limited, and where is the count kept, on a plan where every row written is a cost?
+writes limited, and where is the count kept, on a plan where every row written is a cost?
 
 ## Options
 
-1. **A row per call** in the workspace object (a counter per `(userId, clientName)` and minute). Exact and durable, but
-   every MCP write would write one more row: an MCP write is 5-13 rows (decision 0003), so 10-20 % more for every call.
+1. **A row per call** in the workspace object (a counter per agent and minute). Exact and durable, but every MCP write
+   would write one more row: an MCP write is 5-13 rows (decision 0003), so 10-20 % more for every call.
 2. **KV or a quota object.** KV allows 1,000 writes a day on Free (Task 3.9 already spends them on OAuth); a second
    object adds a request and a hop to every call.
-3. **In memory in the workspace object, warm-started from the log** (chosen). 0 rows written. The object is evicted
-   after about 10 s idle; on its first call after a wake, an actor's window is rebuilt from the tail of `sync_log`,
-   which the transactions wrote anyway.
+3. **In memory in the workspace object, warm-started from what the transactions wrote anyway** (chosen). 0 rows
+   written. The object is evicted after about 10 s idle; on an agent's first call after a wake, its window is rebuilt
+   from the last minute of applied transactions.
 
 ## What was built
 
-- **Limits** (`apps/worker/src/mcp/rate-limit.ts`): per `(userId, clientName)` (the actor's `userId` and `via`), at most
-  **60 write tool calls and 10 delete tool calls in any 60 s** (`AGENT_WRITES_PER_MINUTE`, `AGENT_DELETES_PER_MINUTE`,
-  a sliding window of call times). Over the limit the call is refused with `rate_limited` before anything is applied
-  ("at most 10 delete tool calls a minute per agent: wait and try again"). Read tools are not limited.
-- **What counts.** Each write tool (`create_issue`, `update_issue`, `add_comment`, `create_project`, `update_project`,
-  `create_label`, `update_label`) is one write call; each delete tool (`delete_issue`, `restore_issue`, `archive_issue`,
-  `archive_project`, `archive_label`) one delete call. A tool call that sends several transactions (a 25-issue
-  `create_issue`, an `update_issue` that moves and edits) is charged once, on its first transaction (`submit`'s
-  `limit` option). The HTTP routes' own `submit` calls pass no `limit` and are not limited.
+- **Per connected agent, not per user.** The key is `(userId, clientName)`, the actor's `userId` and `via`. A user who
+  connects K agents under different client names gets K windows. An agent cannot widen its own limit: a new client name
+  needs a new registration and the user's approval in a browser, and two clients with the same name share one window.
+- **Limits** (`apps/worker/src/mcp/rate-limit.ts`): at most **60 write transactions and 10 delete transactions in any
+  60 s** (`AGENT_WRITES_PER_MINUTE`, `AGENT_DELETES_PER_MINUTE`, a sliding window of transaction times). Read tools are not
+  limited.
+- **Charged per transaction, all or nothing** (fix round 1). A tool call works out how many transactions it will send
+  and takes the charge for all of them with its first `submit` (`limit` and `count`; at most `CHARGE_MAX`, 10). When
+  that does not fit the remaining window the whole call is refused with `rate_limited` before anything is applied ("at
+  most 60 write transactions a minute per agent; this call needs 2: wait and try again"). Today every tool sends one
+  transaction except `update_issue` that moves and edits (two): `create_issue` takes at most `TX_MAX_CREATES` (10)
+  issues and, with their labels, at most `TX_MAX_OPS` (20) ops, so it is one transaction. The write tools (`create_issue`,
+  `update_issue`, `add_comment`, `create_project`, `update_project`, `create_label`, `update_label`) are charged as writes,
+  the delete tools (`delete_issue`, `restore_issue`, `archive_issue`, `archive_project`, `archive_label`) as deletes. The
+  HTTP routes' own `submit` calls pass no `limit` and are not limited.
 - **Where.** `AgentRateLimiter` in `WorkspaceObject`, checked in `submit` after the transaction is validated and before
-  `hub.commit`. It tracks at most 1,000 actors, least recently used dropped first (they warm-start again).
-- **Warm start.** On an actor's first call after the object wakes, `recentAgentCalls` reads `sync_log` newest first
-  (`ORDER BY sync_id DESC`), stopping at the first row with `created_at ≤ now − 60 s` or after 2,000 rows, and keeps the
-  actor's rows (same `userId` and `via`). One call per transaction: a `delete` when one of its changes is an update
-  that sets or clears `deletedAt` or `archivedAt` (as `delete_issue`, `restore_issue` and `archive_*` do), else a
-  `write`. A read: 0 rows written.
-- **Known slack.** A transaction that logged no change (a no-op, such as archiving an archived issue) is not seen by
-  the warm start, and a multi-transaction call is counted once per transaction there: the warm start errs both ways by
-  a call or two. Eviction needs about 10 s idle, and reaching 10 deletes in a minute needs gaps under 6 s, so at most
-  one window's burst gets through twice.
+  `hub.commit`. It tracks at most 1,000 agents, least recently used dropped first (they warm-start again).
+- **Warm start** (fix round 1). Apply records two fields in an agent transaction's `applied_tx.result` (the same JSON
+  value as the replay hash, so no extra row): `a`, the agent's key, and `d: 1` when the transaction holds a `destructive`
+  op (`OP_TAGS`). The MCP tools make their transaction ids as UUIDv7, whose first 48 bits are the time, so the last
+  minute is one range of `applied_tx`'s key: `recentAgentCalls` reads `tx_id` from the prefix of `now − 60 s` to a minute
+  past now, keeps the agent's rows in SQL (`json_extract(result, '$.a')`) and reads only `d`. No `sync_log` payload is
+  ever read. A read: 0 rows written. (The first version walked `sync_log` and brought each row's `data` into JavaScript;
+  a busy minute of large edits made that unbounded. The `sync_log`-in-SQL variant measured 46-52 ms, since `created_at`
+  sits after `data` in the row and every overflow page had to be walked.)
+- **Known slack.** Eviction needs about 10 s idle, and reaching 10 deletes in a minute needs gaps under 6 s, so at most
+  one window's burst gets through twice. A refused transaction is charged but writes nothing, so it is not seen by a
+  later warm start.
 
 ## Numbers
 
-- Rows written by the limiter: 0 (per call and per warm start). The warm start reads at most 2,000 `sync_log` rows.
-- Tests (`apps/worker/test/mcp.test.ts`): `11th delete in a minute is rate limited` (the 11th refused; another agent
-  of the same user, and writes, still pass); `the limit survives an object restart` (10 archives, the object evicted,
-  the next delete refused from the warm start; with the log aged past 60 s it passes).
+- Rows written by the limiter: 0 (per call and per warm start).
+- Warm start CPU (`apps/worker/test/rate-limit.timing.ts`, a busy minute: the agent's 60 transactions among 1,500 others
+  in the same minute and 5,000 older ones): 8th of 9 runs 2 ms, median 1 ms (the 7 ms design line).
+- Tests (`apps/worker/test/mcp.test.ts`): `11th delete in a minute is rate limited` (the 11th refused; another agent of
+  the same user, and writes, still pass); `the limit survives an object restart` (10 archives, the object evicted, the
+  next delete refused from the warm start; with the ids aged past 60 s it passes); `a call is charged per transaction and
+  refused whole when its transactions do not fit` (59 writes, then a move-and-edit refused whole and nothing applied; a
+  one-transaction call still fits).
+
+## Residual risk (open)
+
+The limits bound a minute, not a day. One agent may send 60 write transactions a minute, and the largest is about 170
+rows (10 creates at 10 rows and 10 label links at 7, `ROWS_WRITTEN_BUDGET`): about 10,000 rows a minute, so a single
+agent in a loop could spend the deployment's 100,000 rows a day in about **10 minutes**. A daily per-agent cap is not
+built: it needs state that survives eviction for a whole day, which is a row per transaction (the cost option 1 avoids)
+or a read over a day's range of `applied_tx` on every warm start (up to the deployment's whole day of transactions).
+**Open question for Task 4.10's day simulation:** a daily row budget per agent (or per deployment for all agents), and
+where its count lives.
 
 ## Pinned library and KV figures (from Task 3.9)
 
@@ -58,18 +82,20 @@ calls limited, and where is the count kept, on a plan where every row written is
   (tokens + 1) deletes. On Free (1,000 writes a day), an agent that refreshes hourly spends 48 writes a day.
 - CI's scripted agent (Task 3.10, `scripts/load-staging.ts`) spends at most 10 KV writes a UTC day: a registration
   (1, once per 90 days), a (re)authorization (1 list + 3 writes) when the cached grant is gone, then refreshes at
-  2 writes each while the day's total stays ≤ 10.
+  2 writes each while the day's total stays ≤ 10. A re-authorization revokes the previous CI grant (1 list + about 2
+  deletes), counted too; a lost or undecryptable cache counts the day as spent (fail closed).
 
 ## Decision
 
-In memory, warm-started from the `sync_log` tail, with the limits above.
+In memory per connected agent, charged per transaction, warm-started from the last minute of `applied_tx`, with the
+limits above. A daily cap stays open (above).
 
 ## Consequences for this plan
 
-- **Task 4.3 (project split).** After a split a project's MCP writes are committed and logged by the project's host,
-  not the workspace object. The workspace object forwards every MCP transaction (it is the `submit` the tools call), so
-  its in-memory window still sees every call; only its warm start loses the forwarded transactions, since their
-  changes are in the host's `sync_log`. 4.3 either warm-starts from the forwarded transactions the workspace object
-  saw (it could keep their ids in memory) or keeps the in-memory part only and accepts that a wake forgets a window.
+- **Task 4.3 (project split).** After a split a project's MCP writes are committed by the project's host, whose
+  `applied_tx` holds them. The workspace object forwards every MCP transaction (it is the `submit` the tools call), so
+  its in-memory window still sees every one; only its warm start loses the forwarded transactions. 4.3 either records
+  `a`/`d` for the forwarded transactions in the workspace object (in memory, or in the rows it already writes) or keeps
+  the in-memory part only and accepts that a wake forgets a window.
 - **Task 3.11** shows connected agents; rate-limit refusals are not shown there (they are not stored).
-- **Task 4.10** may revisit the limits from production use.
+- **Task 4.10** decides the daily budget question above and may revisit the limits from production use.
