@@ -99,3 +99,24 @@ limits above. A daily cap stays open (above).
   the in-memory part only and accepts that a wake forgets a window.
 - **Task 3.11** shows connected agents; rate-limit refusals are not shown there (they are not stored).
 - **Task 4.10** decides the daily budget question above and may revisit the limits from production use.
+
+## `/mcp` CPU: the first call on a fresh instance (user ruling 2026-12-15)
+
+Measured on staging from Workers Logs (`$workers.cpuTimeMs`, CPU time, floored), 100 `/mcp` calls over four loads:
+
+- A call on an instance that has already served `/mcp` costs **3–9 ms**. The Durable Object RPCs behind the tools cost 0–4 ms (`search` 3–4, `issueByKey`/`lookup`/`submit` 0–2).
+- The **first `/mcp` call on each fresh instance** cost 13–34 ms before the startup warm-up (`apps/worker/src/mcp/server.ts`, `warmMessagePath`, commit cc146e7) and **16 ms** with it. What is left (about 7–10 ms) is the `agents` handler and the SDK's HTTP transport, which cannot run at startup (workerd forbids request and response streams at module scope).
+- **`exceededCpu` outcomes: none.** Over the 7 days to 2026-12-15 (about 29,000 Worker and 18,000 object invocations on staging), every `/mcp` call, the 34 ms ones included, finished `ok`.
+
+**Decision: keep `agents` and the MCP SDK, with the warm-up, and accept the first-call cost as a known exception to the 10 ms design rule for `/mcp` only.** Why: MCP is a bonus feature, not the product, and the user wants fewer things to maintain. An own MCP handler would remove the cost but means tracking the MCP spec and client quirks ourselves. This is unlike Better Auth (decision 0005), which went over on every sign-in.
+
+**Tripwire.** The CI CPU gate (Task 2.10, on Workers Logs) fails on any `exceededCpu` outcome on any route, and reports `/mcp`'s calls over 10 ms separately. The same query can be run by hand at any time:
+
+```sql
+SELECT attributes['$workers.outcome'] AS outcome, attributes['$workers.event.path'] AS path, count() AS n
+FROM logs.workersLogs
+WHERE timestamp >= '<7 days ago>' AND attributes['$workers.scriptName'] = '<script>' AND attributes['$workers.outcome'] != 'ok'
+GROUP BY outcome, path
+```
+
+**Revisit** (write the own handler, or keep the SDK's message layer and replace only `agents`' HTTP adapter; both are written up in the plan ledger, 2026-12-15) when `/mcp` calls end in `exceededCpu`, or when agents report failed calls.
