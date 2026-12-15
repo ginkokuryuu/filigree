@@ -347,6 +347,9 @@ test("a comment draft stays with its issue when the Inbox pane switches", async 
   // Nor did it reach the first issue.
   await row("First for B").click();
   await expect(paneTitle).toHaveText("First for B");
+  // The activity renders a frame after the page: wait for its section (the composer is in it), or the count of 0
+  // below could pass before the comments are there (final review B-M10).
+  await expect(composer(b.page)).toBeVisible();
   await expect(activity(b.page).getByRole("listitem", { name: /^Comment by/ })).toHaveCount(0);
 });
 

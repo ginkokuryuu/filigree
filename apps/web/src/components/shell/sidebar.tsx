@@ -45,9 +45,8 @@ import { signOut, useWorkspace } from "@/lib/workspace-runtime";
 import { cn, initialOf } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
-import { UNDO_MS } from "@/lib/undo";
+import { undoToast } from "@/lib/undo";
 import { uuidv7 } from "@/sync/sync-client";
-import { toast } from "sonner";
 import { useProjectDialog } from "./project-dialog";
 import { SyncStatus } from "./sync-status";
 
@@ -73,13 +72,10 @@ export function savedViews(searches: Iterable<SavedSearch>, userId: string): Sav
  */
 function deleteOwnView(client: { mutate(ops: Op[]): unknown }, view: SavedSearch): void {
   client.mutate([{ kind: "savedSearch.delete", savedSearchId: view.id }]);
-  toast(`Deleted the view ${view.name}`, {
-    duration: UNDO_MS,
-    action: {
-      label: "Undo",
-      onClick: () => void client.mutate([{ kind: "savedSearch.create", savedSearchId: uuidv7(), name: view.name, query: view.query, shared: view.shared }]),
-    },
-  });
+  // The only way back from a hard delete, so its window pauses on hover and focus like every Undo (final review B-I1).
+  undoToast(`Deleted the view ${view.name}`, () =>
+    void client.mutate([{ kind: "savedSearch.create", savedSearchId: uuidv7(), name: view.name, query: view.query, shared: view.shared }]),
+  );
 }
 
 /**

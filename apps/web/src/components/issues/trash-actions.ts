@@ -4,7 +4,7 @@
 // is pending, so a sign-out or a closed tab inside the toast's window loses nothing.
 import type { Op, TxId } from "@filigree/sync";
 import { toast } from "sonner";
-import { UNDO_MS } from "@/lib/undo";
+import { undoToast } from "@/lib/undo";
 
 type Client = { mutate(ops: Op[]): TxId };
 type IssueRef = { id: string };
@@ -23,10 +23,7 @@ function send(client: Client, ops: Op[], failure: string): boolean {
 /** Moves the issue to the Trash, with Undo. `key` names it in the toast. */
 export function deleteIssue(client: Client, issue: IssueRef, key: string): void {
   if (!send(client, [{ kind: "issue.delete", issueId: issue.id }], `${key} couldn't be moved to Trash`)) return;
-  toast(`Moved ${key} to Trash`, {
-    duration: UNDO_MS,
-    action: { label: "Undo", onClick: () => void restoreIssue(client, issue, key) },
-  });
+  undoToast(`Moved ${key} to Trash`, () => void restoreIssue(client, issue, key));
 }
 
 /** Brings the issue back from the Trash, with its key. Returns whether it was sent. */
@@ -39,8 +36,5 @@ export function archiveIssue(client: Client, issue: IssueRef, key: string, archi
   const op = (value: boolean): Op => ({ kind: "issue.archive", issueId: issue.id, archived: value });
   if (!send(client, [op(archived)], `${key} couldn't be ${archived ? "archived" : "unarchived"}`)) return;
   if (!archived) return;
-  toast(`Archived ${key}`, {
-    duration: UNDO_MS,
-    action: { label: "Undo", onClick: () => void send(client, [op(false)], `${key} couldn't be unarchived`) },
-  });
+  undoToast(`Archived ${key}`, () => void send(client, [op(false)], `${key} couldn't be unarchived`));
 }

@@ -99,7 +99,8 @@ export const AgentsPage = observer(function AgentsPage() {
                     ) : (
                       <>
                         {effectiveScopes(g.scopes, roleIn(g.workspaceId)).map((s, i) => (
-                          <span key={s.scope} className={cn(!s.allowed && "text-ink-3")}>
+                          // Ink 2 like the line, never ink 3 (symbols only, under 4.5:1): the note says "not allowed".
+                          <span key={s.scope}>
                             {i > 0 && ", "}
                             {s.label}
                             {s.note !== null && ` (${s.note})`}

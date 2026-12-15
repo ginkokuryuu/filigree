@@ -1,10 +1,9 @@
 import type { Op } from "@filigree/sync";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { UNDO_MS } from "@/lib/undo";
 import { archiveIssue, deleteIssue, restoreIssue } from "./trash-actions";
 
-vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(() => "t1"), { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() }) }));
 
 type Client = { mutate: (ops: Op[]) => string };
 const client = (): Client & { sent: Op[][] } => {
@@ -15,7 +14,8 @@ const client = (): Client & { sent: Op[][] } => {
 const undoOfLastToast = (): (() => void) => {
   const options = vi.mocked(toast).mock.lastCall?.[1] as { action: { label: string; onClick: () => void }; duration: number };
   expect(options.action.label).toBe("Undo");
-  expect(options.duration).toBe(UNDO_MS);
+  // `undoToast`: the window is its own (`undoTimer`, paused on hover and focus), so Sonner's never ends it.
+  expect(options.duration).toBe(Infinity);
   return options.action.onClick;
 };
 

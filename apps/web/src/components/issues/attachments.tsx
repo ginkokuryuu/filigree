@@ -22,7 +22,7 @@ import { ReadOnlyIssue, useCanEdit } from "@/components/issues/pickers";
 import { Button } from "@/components/ui/button";
 import { attachmentsOn } from "@/lib/session";
 import { uploadAttachment } from "@/lib/upload";
-import { UNDO_MS, undoTimer } from "@/lib/undo";
+import { UNDO_MS, undoToast, type UndoToast } from "@/lib/undo";
 import { flushAtSignOut, useWorkspace } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
 
@@ -93,8 +93,8 @@ interface PendingRemoval {
   issueId: string;
   /** Sends `attachment.remove`. */
   send: () => void;
-  timer: { cancel(): void };
-  toastId: string | number;
+  /** Its "Attachment removed · Undo" toast and window. */
+  undo: UndoToast;
 }
 
 /**
@@ -108,8 +108,7 @@ const pendingRemovals = observable.map<string, PendingRemoval>({}, { deep: false
 function commitRemoval(attachmentId: string): void {
   const p = pendingRemovals.get(attachmentId);
   if (p === undefined) return;
-  p.timer.cancel();
-  toast.dismiss(p.toastId);
+  p.undo.dismiss();
   try {
     // Before the entry goes, so the store hides the row in the same reaction and it never flickers back.
     p.send();
@@ -123,20 +122,16 @@ function commitRemoval(attachmentId: string): void {
 function undoRemoval(attachmentId: string): void {
   const p = pendingRemovals.get(attachmentId);
   if (p === undefined) return;
-  p.timer.cancel();
+  p.undo.dismiss();
   runInAction(() => pendingRemovals.delete(attachmentId));
 }
 
 /** Hides the attachment, offers Undo, and sends the removal when the window ends. */
 function scheduleRemoval(attachmentId: string, issueId: string, send: () => void): void {
   if (pendingRemovals.has(attachmentId)) return;
-  // The toast stays until the window ends: `undoTimer` keeps the time, pausing on hover and focus.
-  const toastId = toast("Attachment removed", {
-    duration: Infinity,
-    action: { label: "Undo", onClick: () => undoRemoval(attachmentId) },
-  });
-  const timer = undoTimer(REMOVE_UNDO_MS, () => commitRemoval(attachmentId));
-  runInAction(() => pendingRemovals.set(attachmentId, { issueId, send, timer, toastId }));
+  // The toast stays until the window ends (`undoToast` keeps the time, pausing on hover and focus).
+  const undo = undoToast("Attachment removed", () => undoRemoval(attachmentId), { ms: REMOVE_UNDO_MS, onExpire: () => commitRemoval(attachmentId) });
+  runInAction(() => pendingRemovals.set(attachmentId, { issueId, send, undo }));
 }
 
 // Leaving the page (a reload, closing the tab, following a link out) sends what is pending: the frame goes out

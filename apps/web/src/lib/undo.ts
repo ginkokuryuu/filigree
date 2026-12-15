@@ -1,3 +1,5 @@
+import { toast } from "sonner";
+
 /**
  * How long an Undo toast stays (UI layout spec §6): "Attachment removed · Undo", "Moved WEB-7 to Trash · Undo",
  * "Archived WEB-7 · Undo". One window for every undoable change.
@@ -89,6 +91,42 @@ export function undoTimer(ms: number, fn: () => void): { cancel(): void } {
       if (timer !== null) clearTimeout(timer);
       if (recheck !== null) clearTimeout(recheck);
       timer = recheck = null;
+    },
+  };
+}
+
+/** An Undo toast on screen (`undoToast`). */
+export type UndoToast = {
+  /** Closes the toast and stops its window now, without `onUndo` or `onExpire`. */
+  dismiss(): void;
+};
+
+/**
+ * Shows "`message` · Undo" for the shared Undo window (`ms`, default `UNDO_MS`), counted by `undoTimer`, so the window
+ * pauses while the toast is hovered or holds the focus (WCAG 2.2.1; final review B-I1): every undoable change shows its
+ * toast through this. Undo runs `onUndo` (Sonner closes the toast); when the window ends the toast goes and `onExpire`
+ * runs.
+ */
+export function undoToast(message: string, onUndo: () => void, opts: { ms?: number; onExpire?: () => void } = {}): UndoToast {
+  let timer: { cancel(): void } | null = null;
+  const id = toast(message, {
+    duration: Infinity,
+    action: {
+      label: "Undo",
+      onClick: () => {
+        timer?.cancel();
+        onUndo();
+      },
+    },
+  });
+  timer = undoTimer(opts.ms ?? UNDO_MS, () => {
+    toast.dismiss(id);
+    opts.onExpire?.();
+  });
+  return {
+    dismiss: () => {
+      timer?.cancel();
+      toast.dismiss(id);
     },
   };
 }
