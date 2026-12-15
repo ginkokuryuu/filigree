@@ -75,7 +75,7 @@
 // at most 10 KV writes a day.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { BULK_TX_MAX_ISSUES } from "../packages/sync/src/budgets.ts";
+import { BULK_TX_MAX_ISSUES } from "../packages/sync/src/limits.ts";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "../packages/sync/src/constants.ts";
 import { PRESETS } from "../tools/seed/src/generate.ts";
 import { P99_MIN_INVOCATIONS } from "./cpu-gate.ts";
