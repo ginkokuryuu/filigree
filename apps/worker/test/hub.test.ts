@@ -172,6 +172,18 @@ async function connected(ws: Ws, cookie: string): Promise<TestSocket> {
 }
 
 const isChanges = (m: ServerMessage): m is ChangesMessage => m.t === "changes";
+/**
+ * `n` short comments on a new issue of `projectId`, logged now; their ids. Large changes come from editing them
+ * (`comment.update` logs one change, its body): issue text is held to `ISSUE_INDEXED_MAX_BYTES` (final review A-I2).
+ */
+async function commentsOn(ws: Ws, projectId: string, n: number): Promise<string[]> {
+  const issueId = crypto.randomUUID();
+  const ids = Array.from({ length: n }, () => crypto.randomUUID());
+  await okSubmit(ws.stub, as(ws.owner), tx(projectId, [createOp(projectId, { issueId }), ...ids.map((commentId): Op => ({ kind: "comment.create", commentId, issueId, body: "c" }))]));
+  return ids;
+}
+const editComments = (ids: string[], body: string): Op[] => ids.map((commentId) => ({ kind: "comment.update", commentId, body }));
+
 const entityIds = (m: ServerMessage) => (m.t === "changes" ? m.changes.map((c) => c.entityId) : []);
 
 describe("hub", () => {
@@ -714,13 +726,12 @@ describe("hub", () => {
     const bs = await connected(ws, cookie);
 
     // Fan-out: 4 changes of ~60 KB each, over the cap together.
-    const wide = tx(
-      ws.projectId,
-      Array.from({ length: 4 }, () => createOp(ws.projectId, { description: "x".repeat(60_000) })),
-    );
+    const comments = await commentsOn(ws, ws.projectId, 4);
+    await bs.next((m) => entityIds(m).includes(comments[3]!)); // their creation, out of the way
+    const wide = tx(ws.projectId, editComments(comments, "x".repeat(60_000)));
     a.send({ t: "tx", tx: wide });
     const parts: string[] = [];
-    const want = new Set(issueIds(wide));
+    const want = new Set(comments);
     while (want.size > 0) {
       const raw = await bs.nextRaw();
       parts.push(raw);
@@ -735,11 +746,9 @@ describe("hub", () => {
     }
 
     // Catch-up: 4 changes of 150 KB each (75,000 two-byte characters) need a pull.
+    const edited = await commentsOn(ws, ws.projectId, 4);
     const from = await current(ws);
-    await createIssues(ws, ws.projectId, 1, { description: "é".repeat(75_000) });
-    await createIssues(ws, ws.projectId, 1, { description: "é".repeat(75_000) });
-    await createIssues(ws, ws.projectId, 1, { description: "é".repeat(75_000) });
-    await createIssues(ws, ws.projectId, 1, { description: "é".repeat(75_000) });
+    for (const id of edited) await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, editComments([id], "é".repeat(75_000))));
     const fresh = await openSocket(ws.workspaceId, cookie);
     const startFrame = fresh.frames.length;
     const r = await catchUp(fresh, ws.object, from);
@@ -764,8 +773,9 @@ describe("hub", () => {
     const b = uid("b");
     const cookie = await addMember(ws, b);
     const secret = await addPrivateProject(ws, "SEC");
+    const hidden = await commentsOn(ws, secret, 3);
     const from = await current(ws);
-    for (let i = 0; i < 3; i++) await createIssues(ws, secret, 1, { description: "é".repeat(75_000) });
+    for (const id of hidden) await okSubmit(ws.stub, as(ws.owner), tx(secret, editComments([id], "é".repeat(75_000))));
 
     const sock = await openSocket(ws.workspaceId, cookie);
     sock.send({ t: "hello", v: PROTOCOL_VERSION, object: ws.object, lastSyncId: from });

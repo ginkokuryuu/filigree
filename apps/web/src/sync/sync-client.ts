@@ -15,11 +15,13 @@ import {
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   TX_MAX_BYTES,
+  indexedBytesRefusal,
   notificationPage,
   parseServerMessage,
   projectObjectName,
   clientTransaction,
   snapshotPage,
+  utf8Length,
   workspaceObjectName,
   type AckMessage,
   type Change,
@@ -319,7 +321,7 @@ export class SyncClient {
   /**
    * Applies `ops` locally as one transaction and returns its ID. Throws, applying nothing, when the
    * ops mix projects or scopes, update an issue the store does not have, are invalid (an op the socket
-   * never takes, such as `member.remove`, included), or make a frame over `TX_MAX_BYTES`. Sent at once only when live; otherwise it waits in the outbox for
+   * never takes, such as `member.remove`, included), make a frame over `TX_MAX_BYTES`, or index more title and description text than the server takes (`TX_MAX_INDEXED_BYTES`). Sent at once only when live; otherwise it waits in the outbox for
    * the resend after `caught-up` (the server sends no fan-out during catch-up, so an earlier send
    * would be acked before its change arrives and the edit would flicker back).
    * `onReject` is called with the rolled-back transaction when the server refuses it for good (a
@@ -332,6 +334,13 @@ export class SyncClient {
     const frame = JSON.stringify({ t: "tx", tx } satisfies ClientMessage);
     const bytes = utf8.encode(frame).byteLength;
     if (bytes > TX_MAX_BYTES) throw new Error(`transaction frame is ${bytes} bytes, over the ${TX_MAX_BYTES}-byte cap`);
+    // The server's FTS5 text caps (`TX_MAX_INDEXED_BYTES`), checked here against the store's copy of each issue, so the
+    // text the user typed stays where it is instead of being undone by a reject.
+    const tooMuchText = indexedBytesRefusal(ops, (issueId) => {
+      const issue = this.store.issues.get(issueId);
+      return issue === undefined ? null : { title: utf8Length(issue.title), description: utf8Length(issue.description) };
+    });
+    if (tooMuchText !== null) throw new Error(tooMuchText);
     this.store.applyLocal(tx);
     if (options.onReject !== undefined) this.txRejectHandlers.set(tx.id, options.onReject);
     if (this.currentStatus === "live" && this.hosts(tx)) this.sendTx(tx, frame);

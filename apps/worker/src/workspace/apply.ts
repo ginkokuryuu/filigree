@@ -27,6 +27,8 @@ import {
 } from "@filigree/domain";
 import {
   countsTowardTxMax,
+  indexedBytesRefusal,
+  ISSUE_MOVE_MAX_BYTES,
   ISSUE_MOVE_MAX_CHILDREN,
   OP_SCOPE,
   OP_TAGS,
@@ -278,6 +280,16 @@ export function applyTransaction(
       if (creates > TX_MAX_CREATES) {
         throw new Reject("invalid", `transaction creates ${creates} issues; at most ${TX_MAX_CREATES} are allowed: send them in smaller transactions`);
       }
+      // FTS5 work grows with the text indexed, old documents included (`TX_MAX_INDEXED_BYTES`, measured): checked before
+      // any op runs, so a refusal costs one key read per text update.
+      const tooMuchText = indexedBytesRefusal(tx.ops, (issueId) => {
+        const doc = db.first<{ t: number | null; d: number | null }>(
+          "SELECT octet_length(title) AS t, octet_length(description) AS d FROM issues WHERE id = ?",
+          issueId,
+        );
+        return doc === undefined ? null : { title: doc.t ?? 0, description: doc.d ?? 0 };
+      });
+      if (tooMuchText !== null) throw new Reject("invalid", tooMuchText);
       // Deletes are one issue at a time (Global Constraints: no bulk delete), stricter than `TX_MAX_OPS`.
       if (tx.ops.filter((o) => o.kind === "issue.delete").length > 1) {
         throw new Reject("invalid", "a transaction deletes at most one issue");
@@ -490,6 +502,13 @@ function applyWorkspaceOps(
       case "member.remove": {
         checkRemovalOf(db, at, role, op.userId);
         db.all("DELETE FROM members WHERE user_id = ?", op.userId);
+        // The tombstone `addMember` checks (final review A-I1): an invite accept that read the D1 directory before this
+        // removal must not put them back. Not logged; 1 row written.
+        db.all(
+          "INSERT INTO removed_members (user_id, removed_at) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET removed_at = excluded.removed_at",
+          op.userId,
+          now,
+        );
         changes.push(
           appendChange(db, { txId: tx.id, actor, entity: "member", entityId: op.userId, projectId: null, action: "delete", data: {} }, now),
         );
@@ -690,7 +709,8 @@ const MOVED_CHILDREN = [
  * project (rule 9: a delete under P means the row left P; rule 10 lets a client that sees both keep the inserted rows).
  * `activity` is not logged (rule 9), only rewritten. Refused: an issue in the Trash, one already in the target, a
  * project the actor cannot see (`forbidden`, as project-scope apply answers), a state of another project, and an
- * issue with more than `ISSUE_MOVE_MAX_CHILDREN` children (`invalid`; Task 4.3's Workflow path lifts the cap).
+ * issue with more than `ISSUE_MOVE_MAX_CHILDREN` children or `ISSUE_MOVE_MAX_BYTES` of logged text (`invalid`; Task 4.3's
+ * Workflow path lifts the caps).
  */
 function moveIssue(
   db: CountingSql,
@@ -720,6 +740,20 @@ function moveIssue(
     throw new Reject(
       "invalid",
       `${at}: issue ${op.issueId} has ${children} comments, labels, attachments and activity entries; a move takes at most ${ISSUE_MOVE_MAX_CHILDREN}`,
+    );
+  }
+  // The text the move logs (final review A-I3): every logged row goes into `sync_log` whole, in one statement, and out in
+  // one broadcast. `octet_length` reads each value's size from its record header, not the text itself.
+  const text = db.first<{ n: number }>(
+    `SELECT (SELECT coalesce(octet_length(title), 0) + coalesce(octet_length(description), 0) FROM issues WHERE id = ?1)
+       + (SELECT coalesce(sum(octet_length(body)), 0) FROM comments WHERE issue_id = ?1)
+       + (SELECT coalesce(sum(octet_length(name)), 0) FROM attachments WHERE issue_id = ?1) AS n`,
+    op.issueId,
+  )!.n;
+  if (text > ISSUE_MOVE_MAX_BYTES) {
+    throw new Reject(
+      "invalid",
+      `${at}: issue ${op.issueId} and its comments and attachments hold ${text} bytes of text; a move takes at most ${ISSUE_MOVE_MAX_BYTES}`,
     );
   }
   const counter = db.first<{ issue_counter: number }>(

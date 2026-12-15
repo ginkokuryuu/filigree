@@ -20,9 +20,10 @@ import {
   type SessionRow,
   type SessionVariables,
 } from "../auth/session";
-import { inviteStateColumns, inviteStatus, type InviteState } from "../db/invites";
+import { inviteStateColumns, inviteStatus, type InviteState, type InviteStatus } from "../db/invites";
 import type { Env } from "../env";
 import { workspaceStub } from "../workspace/cross-project";
+import type { NewMember } from "../workspace/object";
 import { profileImage } from "./avatars";
 import { requireWorkspaceMembership } from "./sync";
 
@@ -160,11 +161,39 @@ type WithInvite = {
 /** Discriminated on `inviteId`, so no invite column can be read before the 404 guard. */
 type AcceptRead = SessionRow & (NoInvite | WithInvite);
 
-/** Counted only when this accept is what adds the membership row (the batch is one transaction). */
-const COUNT_USE_SQL =
-  "UPDATE invites SET used_count = used_count + 1 WHERE id = ? AND NOT EXISTS (SELECT 1 FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?)";
-const JOIN_SQL = "INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING";
+/**
+ * The write batch (one D1 transaction). `?1` the invite's id, `?2` the workspace, `?3` the user, `?4` now. Both writes
+ * re-check the link in the statement itself (final review A-I1), so a link revoked, expired or used up after the read
+ * admits nobody. The use is counted only when this accept is what adds the membership row; the join then allows
+ * `used_count <= max_uses`, since the count just took the last use: a race on the last use can still admit one extra
+ * member (accepted). `AFTER` reads whether the user is now in the directory, and the link's state for the 410.
+ */
+const VALID_NOW = "revoked_at IS NULL AND expires_at > ?4";
+const COUNT_USE_SQL = `UPDATE invites SET used_count = used_count + 1
+  WHERE id = ?1 AND ${VALID_NOW} AND (max_uses IS NULL OR (used_count < max_uses AND signups < max_uses))
+    AND NOT EXISTS (SELECT 1 FROM workspace_memberships WHERE workspace_id = ?2 AND user_id = ?3)`;
+const JOIN_SQL = `INSERT INTO workspace_memberships (workspace_id, user_id)
+  SELECT ?2, ?3 WHERE EXISTS (SELECT 1 FROM invites WHERE id = ?1 AND ${VALID_NOW} AND (max_uses IS NULL OR used_count <= max_uses))
+  ON CONFLICT DO NOTHING`;
+const AFTER_SQL = `SELECT EXISTS (SELECT 1 FROM workspace_memberships WHERE workspace_id = ?2 AND user_id = ?3) AS member, ${inviteStateColumns()}
+  FROM invites WHERE id = ?1`;
 const REVOKE_SQL = "UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?";
+const LEAVE_SQL = "DELETE FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?";
+
+/** Runs the write batch: true when the user is in the D1 directory after it, else why the link admitted nobody. */
+async function joinDirectory(db: D1Database, inviteId: string, workspaceId: string, userId: string): Promise<true | InviteStatus> {
+  const args = [inviteId, workspaceId, userId, Date.now()] as const;
+  const [, , after] = await db.batch([
+    db.prepare(COUNT_USE_SQL).bind(...args),
+    db.prepare(JOIN_SQL).bind(...args),
+    db.prepare(AFTER_SQL).bind(inviteId, workspaceId, userId),
+  ]);
+  const row = after?.results[0] as (InviteState & { member: number }) | undefined;
+  if (row === undefined) return "revoked"; // the invite row is gone (its workspace was deleted)
+  if (row.member === 1) return true;
+  const status = inviteStatus(row, Date.now());
+  return status === "valid" ? "revoked" : status;
+}
 
 /**
  * Joins the workspace. The member is added in the object first (`addMember`, which logs them so other
@@ -174,9 +203,15 @@ const REVOKE_SQL = "UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHER
  * link is valid `addMember` still runs, which repairs a member the object lost. A race on the last use
  * can admit one extra member (accepted).
  *
+ * A removal racing the accept (final review A-I1): the batch re-checks the link as it writes, and the object refuses
+ * a user removed in the last `REMOVED_MEMBER_HOLD_MS` until the route has written the D1 membership after learning of
+ * the removal (`joinDirectory`, then `addMember` again with `confirmedAfter`). So a removed member is let back in only
+ * through a link still valid after the removal (`?invites=keep`), and then the directory and the object agree.
+ *
  * CPU (task invite-cpu): the Worker's own work here is a fraction of a millisecond; what costs is each
  * round trip. So the session check is not the `requireSession` middleware but part of the one D1 read
- * (`ACCEPT_READ_SQL`), and the route makes three round trips: that read, the RPC, the write batch.
+ * (`ACCEPT_READ_SQL`), and the route makes three round trips: that read, the RPC, the write batch (five
+ * after a removal moments ago: the batch, then the RPC again).
  */
 inviteRoutes.post("/invites/:token/accept", async (c) => {
   c.header("cache-control", "no-store");
@@ -199,22 +234,42 @@ inviteRoutes.post("/invites/:token/accept", async (c) => {
   const status = inviteStatus(row, Date.now());
   if (status !== "valid") return row.member === 1 ? c.json(joined) : c.json({ error: status }, 410);
 
-  const added = await workspaceStub(c.env, row.workspaceId).addMember({
+  const stub = workspaceStub(c.env, row.workspaceId);
+  const member: NewMember = {
     userId: user.id,
     name: user.name ?? user.email,
     image: profileImage(c.env, user, avatar),
     role: row.role,
     invitedBy: row.createdBy,
-  });
-  if (added.refused) {
+  };
+  const closeLink = async () => {
     // The creator was removed or lost the right to invite (a revocation that never landed): close the link.
     await db.prepare(REVOKE_SQL).bind(Date.now(), row.inviteId).run();
     return c.json({ error: "revoked" }, 410);
+  };
+  const added = await stub.addMember(member);
+  if (added.removedAt !== undefined) {
+    // Removed moments ago, possibly after this route's read (final review A-I1). Back in only through a link that is still
+    // valid now, which the write batch re-checks; the membership it writes is then newer than the removal, which is what
+    // the object takes `confirmedAfter` to mean.
+    const joinedNow = await joinDirectory(db, row.inviteId, row.workspaceId, user.id);
+    if (joinedNow !== true) return c.json({ error: joinedNow }, 410);
+    const again = await stub.addMember({ ...member, confirmedAfter: added.removedAt });
+    if (again.refused) {
+      // Removed again meanwhile, or the creator lost the right to invite: the directory row goes too.
+      await db.prepare(LEAVE_SQL).bind(row.workspaceId, user.id).run();
+      return again.removedAt !== undefined ? c.json({ error: "revoked" }, 410) : closeLink();
+    }
+    return c.json(joined);
   }
+  if (added.refused) return closeLink();
   if (row.member === 1) return c.json(joined);
-  await db.batch([
-    db.prepare(COUNT_USE_SQL).bind(row.inviteId, row.workspaceId, user.id),
-    db.prepare(JOIN_SQL).bind(row.workspaceId, user.id),
-  ]);
+  const joinedNow = await joinDirectory(db, row.inviteId, row.workspaceId, user.id);
+  if (joinedNow !== true) {
+    // The link closed between the read and the write: the object holds a member the directory does not (they cannot
+    // open the workspace; an admin sees and can remove them). Rare: it needs a revocation within one accept.
+    console.error(`invite ${row.inviteId}: ${joinedNow} after the object added ${user.id}`);
+    return c.json({ error: joinedNow }, 410);
+  }
   return c.json(joined);
 });

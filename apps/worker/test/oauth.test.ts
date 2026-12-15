@@ -11,6 +11,7 @@ import type { Env } from "../src/env";
 import { AGENTS_PAGE, grantedScopes, HOST_LOOKUPS_MAX, lookupHosts } from "../src/oauth/grants";
 import { providerRoute } from "../src/oauth/provider";
 import { dcrPerDay, REGISTRATIONS_PER_IP_HOUR } from "../src/oauth/registration";
+import { OAUTH_CALL_LIMITS, takeOAuthCall } from "../src/quota/object";
 import { quotaStub } from "../src/quota/stub";
 import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
 import { sha256 } from "../src/auth/session";
@@ -357,6 +358,8 @@ describe("/authorize", () => {
     // The scopes, each with its meaning, and a workspace picker.
     expect(html).toContain("Read");
     expect(html).toContain("Write");
+    // A viewer's agent may be shown write and delete here: the page says the role decides (final review, 3.9 M1).
+    expect(html).toContain("What it can do also depends on your role in the workspace you choose: a viewer&#39;s agent can only read.");
     expect(html).toContain('name="workspace"');
   });
 
@@ -591,6 +594,10 @@ describe("/api/agents", () => {
     const { workspaceId } = await createWorkspace(userId);
     const total = AGENTS_PAGE + 1;
     for (let i = 0; i < total; i++) {
+      // More approvals than one user may make in a day (`OAUTH_CALL_LIMITS.authorize`): the count is put back on the way.
+      if (i === OAUTH_CALL_LIMITS.authorize.limit) {
+        await runInDurableObject(quotaStub(env), (_i, state) => void state.storage.sql.exec("DELETE FROM oauth_calls WHERE key = ?", `authorize:${userId}`));
+      }
       const clientId = await register({ client_name: `Agent ${i}` });
       const { challenge } = await pkce();
       const url = authorizeUrl(clientId, { challenge });
@@ -661,5 +668,114 @@ describe("KV operations counted", () => {
     expect(revoked.status).toBe(200);
     // Revoke: 1 list + (tokens + 1) deletes. 25 access tokens were issued (1 at the exchange, 24 refreshes).
     expect(kv.counts).toMatchObject({ put: 0, list: 1, delete: 26 });
+  });
+});
+
+describe("OAuth KV limits (final review A-I4)", () => {
+  /** Sets `kind:subject`'s count in the current period (`periodsAgo` periods back: an old count). */
+  const setCount = (kind: keyof typeof OAUTH_CALL_LIMITS, subject: string, count: number, periodsAgo = 0) =>
+    runInDurableObject(quotaStub(env), (_i, state) => {
+      const period = Math.floor(Date.now() / OAUTH_CALL_LIMITS[kind].periodMs) - periodsAgo;
+      state.storage.sql.exec(
+        "INSERT INTO oauth_calls (key, period, count) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET period = excluded.period, count = excluded.count",
+        `${kind}:${subject}`,
+        period,
+        count,
+      );
+    });
+  const countOf = (kind: keyof typeof OAUTH_CALL_LIMITS, subject: string) =>
+    runInDurableObject(quotaStub(env), (_i, state) =>
+      state.storage.sql.exec<{ count: number }>("SELECT count FROM oauth_calls WHERE key = ?", `${kind}:${subject}`).toArray()[0]?.count ?? null,
+    );
+
+  it("the limits are the ruled ones", () => {
+    expect(OAUTH_CALL_LIMITS).toEqual({
+      refresh: { limit: 30, periodMs: 3_600_000 },
+      authorize: { limit: 20, periodMs: 86_400_000 },
+      agents: { limit: 60, periodMs: 3_600_000 },
+    });
+  });
+
+  it("a grant's refresh past 30 an hour is 429 temporarily_unavailable and writes no KV; its token stays good", async () => {
+    const a = await connect();
+    const b = await connect({ userId: a.userId });
+    const refresh = (c: typeof a) => token({ grant_type: "refresh_token", refresh_token: c.tokens.refresh_token, client_id: c.clientId });
+    let res = await refresh(a);
+    expect(res.status).toBe(200);
+    a.tokens = (await res.json()) as Tokens;
+    expect(await countOf("refresh", `${a.userId}:${a.grantId}`)).toBe(1);
+
+    await setCount("refresh", `${a.userId}:${a.grantId}`, OAUTH_CALL_LIMITS.refresh.limit);
+    kv.reset();
+    res = await refresh(a);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ error: "temporarily_unavailable" });
+    expect(res.headers.get("retry-after")).not.toBeNull();
+    expect(kv.counts).toMatchObject({ put: 0, list: 0, delete: 0 });
+    // Another grant of the same user is not held up.
+    expect((await refresh(b)).status).toBe(200);
+    // The next hour counts afresh, and the refused token still works.
+    await setCount("refresh", `${a.userId}:${a.grantId}`, OAUTH_CALL_LIMITS.refresh.limit, 1);
+    expect((await refresh(a)).status).toBe(200);
+  });
+
+  it("a malformed refresh token or an unknown grant is not counted (the library refuses it, writing nothing)", async () => {
+    const a = await connect();
+    const unknown = `${a.userId}:AAAAAAAAAAAAAAAA:secret`;
+    expect((await token({ grant_type: "refresh_token", refresh_token: unknown, client_id: a.clientId })).status).toBe(400);
+    expect((await token({ grant_type: "refresh_token", refresh_token: "not-a-token", client_id: a.clientId })).status).toBe(400);
+    expect(await countOf("refresh", `${a.userId}:AAAAAAAAAAAAAAAA`)).toBeNull();
+    // A code exchange is never counted.
+    expect(await countOf("refresh", `${a.userId}:${a.grantId}`)).toBeNull();
+  });
+
+  it("a user's approval past 20 a UTC day is a 429 page and writes no KV", async () => {
+    const userId = uid("approver");
+    const { cookie } = await signIn(userId);
+    const { workspaceId } = await createWorkspace(userId);
+    const clientId = await register();
+    const { challenge } = await pkce();
+    const url = authorizeUrl(clientId, { challenge });
+    await setCount("authorize", userId, OAUTH_CALL_LIMITS.authorize.limit);
+    kv.reset();
+    const refused = await decide(url, cookie, { workspace: workspaceId, decision: "approve" });
+    expect(refused.status).toBe(429);
+    expect(await refused.text()).toContain("at most 20 a day");
+    expect(kv.counts).toMatchObject({ put: 0, list: 0, delete: 0 });
+    // Cancel spends nothing and is never held.
+    expect((await decide(url, cookie, { workspace: workspaceId, decision: "cancel" })).status).toBe(302);
+    // Yesterday's count is not today's.
+    await setCount("authorize", userId, OAUTH_CALL_LIMITS.authorize.limit, 1);
+    expect((await decide(url, cookie, { workspace: workspaceId, decision: "approve" })).status).toBe(302);
+    expect(await countOf("authorize", userId)).toBe(1);
+  });
+
+  it("a user's listing of connected agents past 60 an hour is 429 and makes no KV list", async () => {
+    const userId = uid("lister");
+    const { cookie } = await signIn(userId);
+    const list = () => call(new Request(`${BASE}/api/agents`, { headers: { cookie } }));
+    expect((await list()).status).toBe(200);
+    expect(await countOf("agents", userId)).toBe(1);
+    await setCount("agents", userId, OAUTH_CALL_LIMITS.agents.limit);
+    kv.reset();
+    const refused = await list();
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ error: "rate_limited" });
+    expect(kv.counts).toEqual({ get: 0, put: 0, list: 0, delete: 0 });
+    // Another user is not held up.
+    expect((await call(new Request(`${BASE}/api/agents`, { headers: { cookie: (await signIn(uid("other"))).cookie } }))).status).toBe(200);
+  });
+
+  it("each counted call writes 1 row in the quota object, a refusal none", async () => {
+    await runInDurableObject(quotaStub(env), (_i, state) => {
+      const sql = state.storage.sql;
+      const now = Date.now();
+      const subject = uid("rows");
+      expect(takeOAuthCall(sql, "agents", subject, now)).toEqual({ ok: true, rowsWritten: 1 });
+      expect(takeOAuthCall(sql, "agents", subject, now)).toEqual({ ok: true, rowsWritten: 1 });
+      sql.exec("UPDATE oauth_calls SET count = 60 WHERE key = ?", `agents:${subject}`);
+      expect(takeOAuthCall(sql, "agents", subject, now)).toEqual({ ok: false, rowsWritten: 0 });
+      expect(takeOAuthCall(sql, "agents", subject, now + 3_600_000)).toEqual({ ok: true, rowsWritten: 1 });
+    });
   });
 });

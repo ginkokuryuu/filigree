@@ -4,7 +4,7 @@
 // `attachment.add`; decision 0006), cut to the server's per-transaction caps and sent to the workspace object's
 // `submit`, where apply checks the user's role and membership at call time.
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { clientTransaction, countsTowardTxMax, describeZodError, TX_MAX_CREATES, TX_MAX_OPS, type Actor, type Op, type Transaction } from "@filigree/sync";
+import { clientTransaction, countsTowardTxMax, describeZodError, TX_MAX_CREATES, TX_MAX_INDEXED_BYTES_SEVERAL, TX_MAX_OPS, utf8Length, type Actor, type Op, type Transaction } from "@filigree/sync";
 import { z } from "zod";
 import type { Env } from "../../env";
 import type { AgentProps } from "../../oauth/grants";
@@ -108,29 +108,45 @@ export function uuidv7(): string {
 
 export type Applied = Extract<ApplyResult, { ok: true }>;
 
+/** The UTF-8 bytes of title and description text an op writes (0 for an op that indexes none). */
+function textOf(o: Op): number {
+  if (o.kind === "issue.create") return utf8Length(o.title) + utf8Length(o.description ?? "");
+  if (o.kind === "issue.update") return utf8Length(o.patch.title ?? "") + utf8Length(o.patch.description ?? "");
+  return 0;
+}
+
 /**
  * `ops` cut into transactions, in order: at most `TX_MAX_OPS` counted ops and `TX_MAX_CREATES` creates each (the
- * server's caps, apply.ts).
+ * server's caps, apply.ts), and creates' text within `TX_MAX_INDEXED_BYTES_SEVERAL`. A title or description update, whose
+ * old text only the server knows, and a create with more text than that, each go alone, where the server allows
+ * `TX_MAX_INDEXED_BYTES` (final review A-I2).
  */
 export function chunkOps(ops: readonly Op[]): Op[][] {
   const chunks: Op[][] = [];
   let current: Op[] = [];
   let counted = 0;
   let creates = 0;
+  let text = 0;
+  const flush = () => {
+    if (current.length > 0) chunks.push(current);
+    current = [];
+    counted = 0;
+    creates = 0;
+    text = 0;
+  };
   for (const o of ops) {
     const n = countsTowardTxMax(o) ? 1 : 0;
     const c = o.kind === "issue.create" ? 1 : 0;
-    if (current.length > 0 && (counted + n > TX_MAX_OPS || creates + c > TX_MAX_CREATES)) {
-      chunks.push(current);
-      current = [];
-      counted = 0;
-      creates = 0;
-    }
+    const t = textOf(o);
+    const alone = (o.kind === "issue.update" && t > 0) || t > TX_MAX_INDEXED_BYTES_SEVERAL;
+    if (alone || counted + n > TX_MAX_OPS || creates + c > TX_MAX_CREATES || text + t > TX_MAX_INDEXED_BYTES_SEVERAL) flush();
     current.push(o);
     counted += n;
     creates += c;
+    text += t;
+    if (alone) flush();
   }
-  if (current.length > 0) chunks.push(current);
+  flush();
   return chunks;
 }
 

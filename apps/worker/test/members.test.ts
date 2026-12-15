@@ -507,6 +507,9 @@ describe("rows written", () => {
     await check("project.setMembers same", B["project.setMembers"], tx(null, { kind: "project.setMembers", projectId: create.projectId, userIds: [c] }));
     await check("member.remove 0 rows", B["member.remove"], tx(null, { kind: "member.remove", userId: b }));
     await check("member.remove 1 row", B["member.remove"] + DEL, tx(null, { kind: "member.remove", userId: c }));
+    // Removed again after a re-join: the tombstone is updated in place, still 1 row.
+    await runInDurableObject(ws.stub, (_i, state) => state.storage.sql.exec("INSERT INTO members (user_id, role, name, image, joined_at) VALUES (?, 'member', ?, NULL, 0)", b, b));
+    await check("member.remove again", B["member.remove"], tx(null, { kind: "member.remove", userId: b }));
 
     expect(measured).toEqual({
       "member.setRole": 3,
@@ -518,8 +521,9 @@ describe("rows written", () => {
       "project.setMembers +2": 7,
       "project.setMembers -1": 3,
       "project.setMembers same": 1,
-      "member.remove 0 rows": 3,
-      "member.remove 1 row": 5,
+      "member.remove 0 rows": 4,
+      "member.remove 1 row": 6,
+      "member.remove again": 4,
     });
   });
 });

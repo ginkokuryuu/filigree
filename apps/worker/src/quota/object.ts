@@ -17,6 +17,10 @@
 // - `registrations` (one row, Task 3.9): today's dynamic OAuth client registrations (UTC), the cap that keeps
 //   anonymous `POST /register` from spending the deployment's KV writes. Always bound, R2 or not; it never
 //   sets the alarm.
+// - `oauth_calls` (final review A-I4): the authenticated OAuth calls that spend KV, counted per grant or per user
+//   (`OAUTH_CALL_LIMITS`), each row reset in place when its period changes. `WITHOUT ROWID` on `key`: 1 row written
+//   per call counted, none for a refusal. One row per grant that ever refreshed and per user that ever approved or listed
+//   agents; never pruned (Task 4.2's housekeeping may).
 //
 // A counter whose period has passed reads as 0 and is reset by the next write. Upload reservations are
 // written at once, so the upload caps are exact. Download counts are kept in memory and flushed by the
@@ -112,7 +116,50 @@ export const QUOTA_MIGRATIONS: readonly Migration[] = [
       sql.exec("INSERT INTO registrations VALUES (1, '', 0)");
     },
   },
+  {
+    // Final review (A-I4): per-grant and per-user counters of the OAuth calls that spend KV. `key` is
+    // `<kind>:<subject>`, `period` the epoch hour or UTC day of `count`.
+    version: 6,
+    up: (sql) => {
+      sql.exec("CREATE TABLE oauth_calls (key TEXT PRIMARY KEY, period INTEGER NOT NULL, count INTEGER NOT NULL) WITHOUT ROWID");
+    },
+  },
 ];
+
+/**
+ * The authenticated OAuth calls that spend the deployment's KV (Free: 1,000 writes and 1,000 lists a day, then every
+ * further one fails until UTC midnight), each held to a count per period (final review A-I4, decision 0008):
+ * - `refresh`: `POST /token` with a refresh token, per grant per hour (2 KV writes each; an agent refreshes about hourly);
+ * - `authorize`: an approval on the consent page, per user per UTC day (1 KV list and 1 write, more to replace a grant);
+ * - `agents`: `GET /api/agents`, per user per hour (1 KV list).
+ */
+export const OAUTH_CALL_LIMITS = {
+  refresh: { limit: 30, periodMs: 3_600_000 },
+  authorize: { limit: 20, periodMs: 86_400_000 },
+  agents: { limit: 60, periodMs: 3_600_000 },
+} as const;
+export type OAuthCallKind = keyof typeof OAUTH_CALL_LIMITS;
+
+/**
+ * Counts one `kind` call by `subject` (a grant or a user) in the current period, or refuses it (false) when the period
+ * already holds its limit. 1 row written when counted, none when refused.
+ */
+export function takeOAuthCall(sql: SqlStorage, kind: OAuthCallKind, subject: string, now: number): { ok: boolean; rowsWritten: number } {
+  const { limit, periodMs } = OAUTH_CALL_LIMITS[kind];
+  const key = `${kind}:${subject}`;
+  const period = Math.floor(now / periodMs);
+  const row = sql.exec<{ period: number; count: number }>("SELECT period, count FROM oauth_calls WHERE key = ?", key).toArray()[0];
+  const count = row !== undefined && row.period === period ? row.count : 0;
+  if (count >= limit) return { ok: false, rowsWritten: 0 };
+  const cursor = sql.exec(
+    "INSERT INTO oauth_calls (key, period, count) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET period = excluded.period, count = excluded.count",
+    key,
+    period,
+    count + 1,
+  );
+  cursor.toArray();
+  return { ok: true, rowsWritten: cursor.rowsWritten };
+}
 
 /**
  * Takes one of today's (UTC) client registration slots, or refuses when `limit` are taken. 1 row written on
@@ -509,8 +556,20 @@ export class QuotaObject extends DurableObject<Env> {
   }
 
   /**
+   * Counts one OAuth call that spends KV (`OAUTH_CALL_LIMITS`, final review A-I4): true when it may go ahead. 1 row
+   * written per call counted; it never sets the alarm.
+   */
+  async oauthCall(kind: OAuthCallKind, subject: string): Promise<boolean> {
+    markRoute(this.env, "quota rpc oauthCall", isolateStart.next());
+    if (!Object.hasOwn(OAUTH_CALL_LIMITS, kind) || typeof subject !== "string" || subject.length === 0 || subject.length > 256) {
+      throw new TypeError("oauthCall: a known kind and a subject of 1-256 characters");
+    }
+    return takeOAuthCall(this.ctx.storage.sql, kind, subject, Date.now()).ok;
+  }
+
+  /**
    * Dev only (`POST /api/dev/quota/reset-daily`, behind the dev-endpoint guard): sets today's upload count and
-   * today's client registrations back to 0, so repeated local e2e runs never spend a UTC day's caps. Stored
+   * today's client registrations back to 0, and forgets the OAuth call counts, so repeated local e2e runs never spend a UTC day's caps. Stored
    * bytes, the monthly operation counts and the hourly per-user counts are left alone.
    */
   async devResetDailyCounters(): Promise<void> {
@@ -519,6 +578,7 @@ export class QuotaObject extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       sql.exec("UPDATE usage SET uploads_day = 0 WHERE id = 1");
       sql.exec("UPDATE registrations SET count = 0 WHERE id = 1");
+      sql.exec("DELETE FROM oauth_calls");
     });
   }
 

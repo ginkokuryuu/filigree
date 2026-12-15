@@ -1,11 +1,12 @@
 // Agent grants (Task 3.9): what an approved MCP agent carries, and the user's own list of connected agents
 // with revoke (`GET /api/agents`, `DELETE /api/agents/:grantId`; Task 3.11 builds the settings page on them).
 // Both are under /api/*, so `requireSameOrigin` covers the DELETE. Each listing is 1 KV list and each revoke
-// 1 list + (tokens + 1) deletes, against the Free plan's 1,000 of each a day.
+// 1 list + (tokens + 1) deletes, against the Free plan's 1,000 of each a day; listings are held per user (oauth/limits.ts).
 import { Hono } from "hono";
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import type { Env } from "../env";
 import { requireSession, WORKSPACES_PER_USER_MAX, type SessionVariables } from "../auth/session";
+import { limitText, takeOAuthCall } from "./limits";
 
 /** The scopes an agent can hold, in the order they are shown and granted. */
 export const OAUTH_SCOPES = ["read", "write", "delete"] as const;
@@ -103,6 +104,11 @@ export const agentRoutes = new Hono<{ Bindings: Env; Variables: SessionVariables
 agentRoutes.get("/", requireSession, async (c) => {
   const helpers = c.env.OAUTH_PROVIDER;
   if (!helpers) return c.notFound();
+  // Each listing is a KV list: held per user (final review A-I4), so one account cannot spend the day's lists, which
+  // revoking and approving need too.
+  const verdict = await takeOAuthCall(c.env, "agents", c.get("user").id);
+  if (verdict === "limited") return c.json({ error: "rate_limited", message: `Connected agents can be listed at most ${limitText("agents")}. Try again later.` }, 429);
+  if (verdict === "unavailable") return c.json({ error: "unavailable", message: "Connected agents are unavailable. Try again later." }, 503);
   const cursor = c.req.query("cursor");
   const page = await helpers.listUserGrants(c.get("user").id, {
     limit: AGENTS_PAGE,

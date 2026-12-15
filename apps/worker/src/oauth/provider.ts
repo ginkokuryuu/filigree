@@ -13,6 +13,7 @@ import type { Env } from "../env";
 import { createFiligreeMcpHandler, type McpHandler } from "../mcp/server";
 import { markRoute } from "../route-mark";
 import { OAUTH_SCOPES } from "./grants";
+import { refreshRefusal } from "./limits";
 import { registrationCallback } from "./registration";
 
 /** Access tokens last an hour and refresh tokens 30 days (Global Constraints). */
@@ -91,5 +92,11 @@ export function serve(request: Request, env: Env, ctx: ExecutionContext): Promis
   if (entry === null) return Promise.resolve(app.fetch(request, env, ctx));
   const route = providerRoute(request.method, url.pathname);
   if (route !== null) markRoute(env, route, isolateStart.next());
+  if (route === "POST /token") return tokenWithLimit(entry, request, env, ctx);
   return entry.provider.fetch(request, { ...env }, ctx);
+}
+
+/** `POST /token`, after the per-grant refresh limit (oauth/limits.ts, final review A-I4). */
+async function tokenWithLimit(entry: Entry, request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  return (await refreshRefusal(request, env)) ?? entry.provider.fetch(request, { ...env }, ctx);
 }

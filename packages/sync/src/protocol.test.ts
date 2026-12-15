@@ -270,7 +270,7 @@ describe("objects and budgets", () => {
       "label.create": 4,
       "label.update": 3,
       "member.setRole": 3,
-      "member.remove": 3,
+      "member.remove": 4, // Phase 3 final review: plus the removed_members tombstone
       "project.create": 27,
       "project.update": 4,
       "project.setMembers": 1,

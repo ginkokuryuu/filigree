@@ -20,9 +20,9 @@ import type { Op } from "./protocol";
  *
  * Task 2.2 (workspace ops, admin-rare; measured):
  * - `member.setRole` 3: member 1 (`role` is not indexed), `sync_log` 1, `applied_tx` 1.
- * - `member.remove` 3 with no `project_members` row: member 1 (a delete counts the row, not its
- *   autoindex entry), `sync_log` 1, `applied_tx` 1; plus `PROJECT_MEMBER_DELETE_BUDGET` per
- *   `project_members` row deleted.
+ * - `member.remove` 4 with no `project_members` row: member 1 (a delete counts the row, not its
+ *   autoindex entry), the `removed_members` tombstone 1 (Phase 3 final review, A-I1: an upsert, 1 whether new or
+ *   updated), `sync_log` 1, `applied_tx` 1; plus `PROJECT_MEMBER_DELETE_BUDGET` per `project_members` row deleted.
  * - `project.create` 27: project 3 (the row, its `id` and `key` autoindexes), counter 1, 7 states × 2
  *   (the row and its `id` autoindex), `sync_log` 8 (the project and its 7 states), `applied_tx` 1.
  * - `project.update` 4 (a new key, the heaviest field): project 2 (the row and its `key` autoindex
@@ -69,7 +69,7 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "label.create": 4,
   "label.update": 3,
   "member.setRole": 3,
-  "member.remove": 3,
+  "member.remove": 4,
   "project.create": 27,
   "project.update": 4,
   "project.setMembers": 1,
@@ -110,6 +110,20 @@ export const ISSUE_MOVE_PER_CHILD = 3;
  * `ISSUE_MOVE_BASE + ISSUE_MOVE_PER_CHILD × 100` = 309.
  */
 export const ISSUE_MOVE_MAX_CHILDREN = 100;
+
+/**
+ * The most text (UTF-8 bytes of the issue's title and description, its comments' bodies and its attachments' names) an
+ * `issue.move` takes (Phase 3 final review, A-I3): a move logs every one of those rows whole, under the target, in one
+ * `sync_log` statement whose single `json_each` parameter holds them all, and broadcasts them in one event, a cost the
+ * count cap above does not bound (a comment may hold 100,000 characters). Each logged row adds at most a few hundred
+ * bytes of JSON beyond its text, which the count cap bounds. A larger move is refused with `invalid` until Task 4.3's
+ * Workflow path. Measured in the workers pool as the whole commit event (`apps/worker/test/move-cpu.timing.ts`,
+ * `ISSUE_MOVE_MAX_CHILDREN` children carrying the text, with quotes and line breaks to escape), 8th of 9 runs: 100 KB 6-7 ms;
+ * 200 KB 7-8 ms; 400 KB 10-11 ms (100 children of short comments: 4-5 ms). The `json_each` parameter then holds this text
+ * plus about 30 KB, and at most about 7 times it when every byte is a control character (JSON-escaped twice, `\u0001`):
+ * under 0.75 MB, against Durable Object SQLite's 2 MB limit on a string or row (`apps/worker/test/mcp.test.ts` moves that).
+ */
+export const ISSUE_MOVE_MAX_BYTES = 100_000;
 
 /**
  * Rows written per notification row, on top of the notifying edit's own transaction (written after its
@@ -192,4 +206,94 @@ export function countsTowardTxMax(op: Op): boolean {
   if (op.kind !== "issue.update") return true;
   const fields = Object.keys(op.patch);
   return !(fields.length === 1 && fields[0] === "sortOrder");
+}
+
+/**
+ * The most bytes of FTS5 text (UTF-8 titles and descriptions) a transaction of one op may index (Phase 3 final review,
+ * A-I2): the new document of an `issue.create`, or of an `issue.update` that sets the title or the description, plus for
+ * an update the old document, which the v9 update trigger tokenizes again to delete it. Measured in the workers pool as
+ * the whole commit event (`apps/worker/test/bulk-cpu.timing.ts`, random words of 2-byte letters, the costliest text
+ * measured: per byte about three times plain ASCII), 8th of 9 runs: an update of a 50 KB document to another, 100 KB
+ * indexed, 6 ms; 120 KB 6-8 ms; 140 KB 7 ms; 160 KB 8 ms. Text was bounded only by `TX_MAX_BYTES` before: 10 creates
+ * sharing 300 KB of it took 20 ms, past the 10 ms limit.
+ */
+export const TX_MAX_INDEXED_BYTES = 100_000;
+
+/**
+ * The most bytes one issue's FTS5 document (its title and description, UTF-8) may hold: half of `TX_MAX_INDEXED_BYTES`,
+ * so that an update, which indexes the old document and the new one, can always be made. Below the 100,000 characters
+ * `issueDescription` allows when the text is not plain ASCII; the server refuses a longer one with `invalid`.
+ */
+export const ISSUE_INDEXED_MAX_BYTES = TX_MAX_INDEXED_BYTES / 2;
+
+/**
+ * The most bytes of FTS5 text a transaction of more than one op may index (counted as for `TX_MAX_INDEXED_BYTES`).
+ * Indexing in several documents costs more per byte than in one, and the other ops cost too: measured as above (random
+ * ASCII words), 8th of 9 runs, `TX_MAX_CREATES` creates sharing 8 KB 6 ms, 12 KB 6 ms, 16 KB 7 ms, 100 KB 13 ms;
+ * `TX_MAX_OPS` description updates indexing 8 KB 6 ms (one spike to 9), 10 KB 6-8 ms, 14 KB 7 ms. The cap keeps a margin
+ * for a slower Cloudflare CPU, as `BULK_TX_MAX_ISSUES` does. The web app sends every create and every title or
+ * description edit as a transaction of its own; the MCP tools split by it (`chunkOps`).
+ */
+export const TX_MAX_INDEXED_BYTES_SEVERAL = 8_000;
+
+/** UTF-8 bytes of `s`, counted without encoding it (a lone surrogate counts 3, as `TextEncoder` writes U+FFFD). */
+export function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+/** An issue's FTS5 document as the index holds it: its title's and description's UTF-8 bytes. */
+export type IndexedDoc = { title: number; description: number };
+
+/**
+ * The FTS5 text `ops` index, in UTF-8 bytes: each new document (an `issue.create`, or an `issue.update` that sets the
+ * title or the description; the whole document, both columns, is indexed again), plus each updated issue's old document.
+ * `doc` gives an issue's document before the transaction (null: none); the transaction's own earlier ops count as
+ * applied. `largest`: the largest new document.
+ */
+export function indexedBytes(ops: readonly Op[], doc: (issueId: string) => IndexedDoc | null): { total: number; largest: number } {
+  const seen = new Map<string, IndexedDoc | null>();
+  const current = (issueId: string): IndexedDoc | null => (seen.has(issueId) ? seen.get(issueId)! : doc(issueId));
+  let total = 0;
+  let largest = 0;
+  for (const o of ops) {
+    let next: IndexedDoc;
+    if (o.kind === "issue.create") {
+      next = { title: utf8Length(o.title), description: utf8Length(o.description ?? "") };
+    } else if (o.kind === "issue.update" && (o.patch.title !== undefined || o.patch.description !== undefined)) {
+      const old = current(o.issueId);
+      if (old === null) continue; // no such issue: apply refuses the op
+      total += old.title + old.description;
+      next = {
+        title: o.patch.title !== undefined ? utf8Length(o.patch.title) : old.title,
+        description: o.patch.description !== undefined ? utf8Length(o.patch.description) : old.description,
+      };
+    } else continue;
+    seen.set(o.issueId, next);
+    total += next.title + next.description;
+    largest = Math.max(largest, next.title + next.description);
+  }
+  return { total, largest };
+}
+
+/** Why `ops` index too much text for one transaction (`TX_MAX_INDEXED_BYTES` and its siblings), or null. */
+export function indexedBytesRefusal(ops: readonly Op[], doc: (issueId: string) => IndexedDoc | null): string | null {
+  const { total, largest } = indexedBytes(ops, doc);
+  if (largest > ISSUE_INDEXED_MAX_BYTES) {
+    return `an issue's title and description together hold at most ${ISSUE_INDEXED_MAX_BYTES} bytes of text (UTF-8); this one would hold ${largest}: shorten it`;
+  }
+  const max = ops.length === 1 ? TX_MAX_INDEXED_BYTES : TX_MAX_INDEXED_BYTES_SEVERAL;
+  if (total <= max) return null;
+  return ops.length === 1
+    ? `this change indexes ${total} bytes of title and description text (the old text and the new); at most ${max} are allowed: shorten the text`
+    : `transaction indexes ${total} bytes of title and description text (old and new); at most ${max} are allowed in a transaction of several ops: send each issue's text change as a transaction of its own`;
 }

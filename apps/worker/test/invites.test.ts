@@ -5,7 +5,8 @@ import type { Role } from "@filigree/domain";
 import { PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
-import { addMember, api, countingD1, countingObjects, createWorkspace, openSocket, ORIGIN, signIn } from "./helpers";
+import { REMOVED_MEMBER_HOLD_MS } from "../src/workspace/object";
+import { addMember, api, countingD1, countingObjects, createWorkspace, hookedObjects, openSocket, ORIGIN, signIn } from "./helpers";
 import {
   BASE,
   count,
@@ -589,3 +590,110 @@ describe("invite revocation (review fix round 1)", () => {
   });
 });
 
+
+describe("an accept racing a removal (final review A-I1)", () => {
+  const link = async (ws: Ws) => insertInvite(ws, { role: "member" });
+  /** Accept through a Worker whose `addMember` waits for `removal` first: the accept's D1 read came before the removal. */
+  const acceptAfterRemoval = async (token: string, cookie: string, removal: () => Promise<Response>) => {
+    let removed: Response | null = null;
+    const ns = hookedObjects(env.WORKSPACE, { addMember: async () => (removed = await removal()) });
+    const res = await worker({ WORKSPACE: ns })(new Request(`${ORIGIN}/api/invites/${token}/accept`, { method: "POST", headers: { cookie, origin: ORIGIN } }));
+    expect(removed, "the removal ran").not.toBeNull();
+    expect(removed!.status).toBe(200);
+    return res;
+  };
+  const tombstone = (ws: Ws, userId: string) =>
+    runInDurableObject(workspaceStub(env, ws.workspaceId), (_i, state) =>
+      state.storage.sql.exec<{ removed_at: number }>("SELECT removed_at FROM removed_members WHERE user_id = ?", userId).toArray(),
+    );
+
+  it("a member who read the directory before their removal is not put back (links revoked by default)", async () => {
+    const ws = await setup();
+    const x = uid("x");
+    const cookie = await addMember(ws.workspaceId, x, "member");
+    const { token } = await link(ws);
+    const res = await acceptAfterRemoval(token, cookie, () => api("DELETE", `/api/w/${ws.workspaceId}/members/${x}`, ws.ownerCookie));
+    expect(res.status).toBe(410);
+    expect(await res.json()).toEqual({ error: "revoked" });
+    expect(await memberRow(ws, x)).toEqual([]);
+    expect(await hasD1Membership(ws, x)).toBe(false);
+    expect(await tombstone(ws, x)).toHaveLength(1);
+  });
+
+  it("with invites=keep the still-valid link lets them back in, and the directory and the object agree", async () => {
+    const ws = await setup();
+    const x = uid("x");
+    const cookie = await addMember(ws.workspaceId, x, "member");
+    const { token, id } = await link(ws);
+    const res = await acceptAfterRemoval(token, cookie, () => api("DELETE", `/api/w/${ws.workspaceId}/members/${x}?invites=keep`, ws.ownerCookie));
+    expect(res.status).toBe(200);
+    expect(await memberRow(ws, x)).toEqual([{ role: "member", name: x }]);
+    expect(await hasD1Membership(ws, x)).toBe(true);
+    expect(await tombstone(ws, x)).toEqual([]); // let back in: the tombstone goes
+    expect((await inviteRow(id)).used_count).toBe(1); // a new join through the link: one use
+  });
+
+  it("a link revoked after the removal: nobody is let in, even though the accept read it as valid", async () => {
+    const ws = await setup();
+    const x = uid("x");
+    const cookie = await addMember(ws.workspaceId, x, "member");
+    const { token, id } = await link(ws);
+    const res = await acceptAfterRemoval(token, cookie, async () => {
+      const removed = await api("DELETE", `/api/w/${ws.workspaceId}/members/${x}?invites=keep`, ws.ownerCookie);
+      await env.DB.prepare("UPDATE invites SET revoked_at = ? WHERE id = ?").bind(Date.now(), id).run();
+      return removed;
+    });
+    expect(res.status).toBe(410);
+    expect(await memberRow(ws, x)).toEqual([]);
+    expect(await hasD1Membership(ws, x)).toBe(false);
+    expect((await inviteRow(id)).used_count).toBe(0);
+  });
+
+  it("the write batch re-checks the link: revoked between the read and the write, it admits nobody to the directory", async () => {
+    const ws = await setup();
+    const c = uid("c");
+    const cookie = (await signIn(c)).cookie;
+    const { token, id } = await link(ws);
+    const ns = hookedObjects(env.WORKSPACE, {
+      addMember: () => env.DB.prepare("UPDATE invites SET revoked_at = ? WHERE id = ?").bind(Date.now(), id).run(),
+    });
+    const res = await worker({ WORKSPACE: ns })(new Request(`${ORIGIN}/api/invites/${token}/accept`, { method: "POST", headers: { cookie, origin: ORIGIN } }));
+    expect(res.status).toBe(410);
+    expect(await res.json()).toEqual({ error: "revoked" });
+    expect(await hasD1Membership(ws, c)).toBe(false);
+    expect((await inviteRow(id)).used_count).toBe(0);
+  });
+
+  it("addMember refuses a user removed less than REMOVED_MEMBER_HOLD_MS ago unless the add confirms a newer D1 membership", async () => {
+    const ws = await setup();
+    const x = uid("x");
+    await addMember(ws.workspaceId, x, "member");
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/members/${x}?invites=keep`, ws.ownerCookie)).status).toBe(200);
+    const stub = workspaceStub(env, ws.workspaceId);
+    const profile = { userId: x, name: x, image: null, role: "member" as const, invitedBy: ws.owner };
+    const refused = await stub.addMember(profile);
+    expect(refused).toMatchObject({ added: false, refused: true });
+    const removedAt = refused.removedAt!;
+    expect(removedAt).toBeGreaterThan(0);
+    // A confirmation older than the removal is no confirmation.
+    expect(await stub.addMember({ ...profile, confirmedAfter: removedAt - 1 })).toMatchObject({ refused: true, removedAt });
+    // Past the hold, the removal's own D1 delete and link revocation stand alone.
+    await runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec("UPDATE removed_members SET removed_at = ? WHERE user_id = ?", Date.now() - REMOVED_MEMBER_HOLD_MS - 1, x),
+    );
+    expect(await stub.addMember(profile)).toEqual({ added: true, refused: false });
+    expect(await tombstone(ws, x)).toEqual([]);
+  });
+
+  it("addMember with a confirmation at or after the removal adds the member", async () => {
+    const ws = await setup();
+    const x = uid("x");
+    await addMember(ws.workspaceId, x, "member");
+    expect((await api("DELETE", `/api/w/${ws.workspaceId}/members/${x}`, ws.ownerCookie)).status).toBe(200);
+    const stub = workspaceStub(env, ws.workspaceId);
+    const profile = { userId: x, name: x, image: null, role: "member" as const, invitedBy: ws.owner };
+    const { removedAt } = await stub.addMember(profile);
+    expect(await stub.addMember({ ...profile, confirmedAfter: removedAt! })).toEqual({ added: true, refused: false });
+    expect(await memberRow(ws, x)).toEqual([{ role: "member", name: x }]);
+  });
+});

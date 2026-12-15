@@ -51,8 +51,20 @@ export type InitOptions = {
   firstProject: { key: string; name: string };
 };
 
-/** A member an invite adds (`addMember`): the user's profile from D1, the invite's role and its creator. */
-export type NewMember = { userId: string; name: string; image: string | null; role: Exclude<Role, "owner">; invitedBy: string };
+/**
+ * A member an invite adds (`addMember`): the user's profile from D1, the invite's role and its creator. `confirmedAfter`:
+ * the `removedAt` of an earlier refusal, passed back once the route has written the D1 membership after it.
+ */
+export type NewMember = { userId: string; name: string; image: string | null; role: Exclude<Role, "owner">; invitedBy: string; confirmedAfter?: number };
+
+/** What `addMember` did. `removedAt`: refused because the user was removed then, less than `REMOVED_MEMBER_HOLD_MS` ago. */
+export type AddMemberResult = { added: boolean; refused: boolean; removedAt?: number };
+
+/**
+ * How long after a removal an invite accept must prove (`NewMember.confirmedAfter`) that its D1 membership is newer than
+ * the removal. Longer than any accept's round trips; after it, the removal's D1 delete and link revocation stand alone.
+ */
+export const REMOVED_MEMBER_HOLD_MS = 10 * 60_000;
 
 /** Where an upload may go (`uploadTarget`): the issue's project, or why not. */
 export type UploadTarget = { ok: true; projectId: string } | { ok: false; code: "not_found" | "forbidden" };
@@ -346,8 +358,14 @@ export class WorkspaceObject extends DurableObject<Env> {
    * as they are (`added: false`; an invite never changes a role). `refused` when the invite's creator is
    * no longer an owner or admin, or now holds less than the role the link grants (`creatorStillInvites`):
    * a link outlives neither its creator's membership nor their right to invite.
+   *
+   * Also `refused`, with `removedAt`, for a user removed less than `REMOVED_MEMBER_HOLD_MS` ago (the
+   * `removed_members` tombstone), unless `confirmedAfter` is at or after that removal: the accept route's word that
+   * it wrote the D1 membership, through a link still valid then, after it learned of the removal from this answer.
+   * Without it, an accept that read the D1 directory before a removal would put the removed member back in the
+   * object only, where their agent grant would keep working (final review A-I1).
    */
-  async addMember(m: NewMember): Promise<{ added: boolean; refused: boolean }> {
+  async addMember(m: NewMember): Promise<AddMemberResult> {
     markRoute(this.env, "rpc addMember", isolateStart.next());
     this.requireInitialized();
     const storage = this.ctx.storage;
@@ -356,14 +374,21 @@ export class WorkspaceObject extends DurableObject<Env> {
     const change = storage.transactionSync(() => {
       const db = new CountingSql(storage.sql);
       if (db.first("SELECT 1 AS x FROM members WHERE user_id = ?", m.userId)) return null;
+      // Removed moments ago: the accept may have read the D1 directory before the removal (final review A-I1).
+      const removed = db.first<{ removed_at: number }>("SELECT removed_at FROM removed_members WHERE user_id = ?", m.userId);
+      if (removed !== undefined && removed.removed_at > now - REMOVED_MEMBER_HOLD_MS && !(m.confirmedAfter !== undefined && m.confirmedAfter >= removed.removed_at)) {
+        return { removedAt: removed.removed_at };
+      }
       const creator = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", m.invitedBy);
       if (!creatorStillInvites(creator?.role ?? null, m.role)) return "refused" as const;
       const member: Member = { userId: m.userId, role: m.role, name: m.name, image: m.image, joinedAt: now };
       upsertMember(storage.sql, member);
+      if (removed !== undefined) db.all("DELETE FROM removed_members WHERE user_id = ?", m.userId);
       return logInsert(db, txId, { userId: m.userId, via: null }, "member", member, now);
     });
     if (change === null) return { added: false, refused: false };
     if (change === "refused") return { added: false, refused: true };
+    if ("removedAt" in change) return { added: false, refused: true, removedAt: change.removedAt };
     this.hub.publish(txId, [change], [{ table: "members", userId: m.userId }]);
     return { added: true, refused: false };
   }

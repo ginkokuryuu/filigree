@@ -6,12 +6,15 @@ import { createExecutionContext, evictDurableObject, runInDurableObject, waitOnE
 import { env } from "cloudflare:workers";
 import {
   HTTP_ONLY_OPS,
+  ISSUE_INDEXED_MAX_BYTES,
   ISSUE_MOVE_BASE,
+  ISSUE_MOVE_MAX_BYTES,
   ISSUE_MOVE_MAX_CHILDREN,
   ISSUE_MOVE_PER_CHILD,
   PROTOCOL_VERSION,
   TX_MAX_BYTES,
   TX_MAX_CREATES,
+  TX_MAX_INDEXED_BYTES_SEVERAL,
   TX_MAX_OPS,
   type Actor,
   type Op,
@@ -27,7 +30,8 @@ import { createFiligreeMcpHandler, TOOLS, warmMessagePath } from "../src/mcp/ser
 import { assertDeclared, buildTransaction, chunkOps, type ToolContext } from "../src/mcp/tools/common";
 import type { AgentProps, Scope } from "../src/oauth/grants";
 import { FTS_BACKFILL_KEY } from "../src/workspace/fts-backfill";
-import { addIssues, addMember, addProject, createWorkspace, okSubmit, openSocket, resetQuota, signIn, submit, type Stub } from "./helpers";
+import { app } from "../src/app";
+import { addIssues, addMember, addProject, api, createWorkspace, hookedObjects, okSubmit, openSocket, resetQuota, signIn, submit, type Stub } from "./helpers";
 import { mcpRequest, readAnswer, toolAnswer, type JsonRpcAnswer, type ToolAnswer } from "./mcp-client";
 import { installProviderMock } from "./oauth-mock";
 import { workspaceStub } from "../src/workspace/cross-project";
@@ -64,6 +68,19 @@ async function setup(): Promise<Ws> {
   const owner = uid("owner");
   const { workspaceId, projectId } = await createWorkspace(owner);
   return { workspaceId, projectId, owner, stub: workspaceStub(env, workspaceId) };
+}
+
+/** An open member link by the owner, written straight into D1; its token. */
+async function openLink(ws: Ws): Promise<string> {
+  const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
+  await env.DB.prepare(
+    "INSERT INTO invites (id, workspace_id, token_hash, role, created_by, created_at, expires_at, used_count, max_uses, signups) VALUES (?, ?, ?, 'member', ?, ?, ?, 0, NULL, 0)",
+  )
+    .bind(crypto.randomUUID(), ws.workspaceId, hash, ws.owner, Date.now(), Date.now() + 86_400_000)
+    .run();
+  return token;
 }
 
 const agent = (ws: Ws, userId = ws.owner, scopes: Scope[] = ALL, clientName = CLIENT): AgentProps => ({ userId, workspaceId: ws.workspaceId, scopes, clientName });
@@ -231,6 +248,37 @@ describe("writes", () => {
     expect(await appliedCount(ws)).toBe(before + 1);
   });
 
+  it("text splits transactions by TX_MAX_INDEXED_BYTES_SEVERAL; a text update goes alone (final review A-I2)", async () => {
+    const op = (description: string, projectId = "p"): Op => ({ kind: "issue.create", issueId: crypto.randomUUID(), projectId, title: "t", description });
+    const share = "d".repeat(TX_MAX_INDEXED_BYTES_SEVERAL / 4);
+    // Four creates of a quarter each (plus a 1-byte title) are one byte too many for one transaction.
+    expect(chunkOps([op(share), op(share), op(share), op(share)]).map((c) => c.length)).toEqual([3, 1]);
+    // A create with more text than several ops may share goes alone, its label in the next transaction.
+    const big = op("b".repeat(TX_MAX_INDEXED_BYTES_SEVERAL));
+    const label: Op = { kind: "issue.addLabel", issueId: (big as { issueId: string }).issueId, labelId: "l" };
+    expect(chunkOps([op("a"), big, label]).map((c) => c.map((o) => o.kind))).toEqual([["issue.create"], ["issue.create"], ["issue.addLabel"]]);
+    const text: Op = { kind: "issue.update", issueId: "i", patch: { description: "x" } };
+    const other: Op = { kind: "issue.update", issueId: "i", patch: { priority: 1 } };
+    expect(chunkOps([other, text, label]).map((c) => c.length)).toEqual([1, 1, 1]);
+
+    // The server refuses what the caps refuse, before any op runs.
+    const ws = await setup();
+    const two = [share, share, "x".repeat(TX_MAX_INDEXED_BYTES_SEVERAL / 2)].map((d) => op(d, ws.projectId));
+    expect(await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...two))).toMatchObject({ ok: false, code: "invalid", message: expect.stringMatching(/transaction of several ops/) });
+    const [issue] = await createIssues(ws, 1);
+    const long = "é".repeat(ISSUE_INDEXED_MAX_BYTES / 2);
+    expect(await submit(ws.stub, as(ws.owner), tx(ws.projectId, { kind: "issue.update", issueId: issue!.id, patch: { description: long } }))).toMatchObject({
+      ok: false,
+      code: "invalid",
+      message: expect.stringMatching(new RegExp(`at most ${ISSUE_INDEXED_MAX_BYTES} bytes`)),
+    });
+    // Through the tool: the refusal is the tool's error, which says what to do.
+    const answer = await tool(agent(ws), "update_issue", { key: issue!.key, description: long });
+    expect(answer.isError).toBe(true);
+    expect(answer.text).toMatch(new RegExp(`^invalid: .*at most ${ISSUE_INDEXED_MAX_BYTES} bytes.*shorten it`));
+    await okTool(agent(ws), "update_issue", { key: issue!.key, description: "é".repeat(ISSUE_INDEXED_MAX_BYTES / 2 - 10) });
+  });
+
   it("a 25-issue change lands in three create transactions, or two update transactions", async () => {
     // Fix round 1: creates have their own cap per transaction (`TX_MAX_CREATES`, 10), updates the op cap (`TX_MAX_OPS`, 20).
     const creates: Op[] = Array.from({ length: 25 }, () => ({ kind: "issue.create", issueId: crypto.randomUUID(), projectId: "p", title: "t" }));
@@ -349,6 +397,29 @@ describe("writes", () => {
     // non-member (forbidden).
     expect((await tool(a, "update_issue", { key: issue!.key, title: "x" })).text).toMatch(/^not_found: /);
     expect((await tool(a, "delete_issue", { key: issue!.key })).text).toMatch(/^not_found: /);
+    expect((await tool(a, "create_label", { name: "Ghost" })).text).toBe("forbidden: not a member of this workspace");
+  });
+
+  it("a member removed while their invite accept races the removal loses MCP access (final review A-I1)", async () => {
+    const ws = await setup();
+    const [issue] = await createIssues(ws, 1);
+    const member = uid("member");
+    const cookie = await addMember(ws.workspaceId, member, "member");
+    const ownerCookie = (await signIn(ws.owner)).cookie;
+    const a = agent(ws, member);
+    expect((await tool(a, "get_issue", { key: issue!.key })).isError).toBe(false);
+    // An open link the member accepts in a loop; their accept reads the D1 directory, then the removal lands before its
+    // object call.
+    const token = await openLink(ws);
+    const ns = hookedObjects(env.WORKSPACE, { addMember: () => api("DELETE", `/api/w/${ws.workspaceId}/members/${member}`, ownerCookie) });
+    const accepted = await app.fetch(
+      new Request(`${BASE}/api/invites/${token}/accept`, { method: "POST", headers: { cookie, origin: BASE } }),
+      { ...env, WORKSPACE: ns } as unknown as Env,
+    );
+    expect(accepted.status).toBe(410);
+    expect(await ws.stub.memberRole(member)).toBeNull();
+    expect((await tool(a, "get_issue", { key: issue!.key })).text).toMatch(/^not_found: /);
+    expect((await tool(a, "list_projects", {})).text).toMatch(/^not_found: /);
     expect((await tool(a, "create_label", { name: "Ghost" })).text).toBe("forbidden: not a member of this workspace");
   });
 
@@ -642,6 +713,33 @@ describe("moving an issue", () => {
     expect(await sqlOf(ws, (sql) => sql.exec("SELECT project_id FROM issues WHERE id = ?", issue!.id).one().project_id)).toBe(ws.projectId);
   });
 
+  it("a move over ISSUE_MOVE_MAX_BYTES of text is invalid; at it, the costliest text to escape fits one parameter (final review A-I3)", async () => {
+    const ws = await setup();
+    const [issue] = await createIssues(ws, 1);
+    await okTool(agent(ws), "create_project", { key: "API", name: "API" });
+    // Control characters: 1 byte each, 6 once JSON-escaped and 7 when the change list is escaped again for `json_each`.
+    const title = await sqlOf(ws, (sql) => sql.exec<{ n: number }>("SELECT octet_length(title) + octet_length(description) AS n FROM issues WHERE id = ?", issue!.id).one().n);
+    const room = ISSUE_MOVE_MAX_BYTES - title;
+    const comment = (body: string) =>
+      sqlOf(ws, (sql) =>
+        sql.exec(
+          "INSERT INTO comments (id, issue_id, project_id, author_id, via, body, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, 0, 0)",
+          crypto.randomUUID(),
+          issue!.id,
+          ws.projectId,
+          ws.owner,
+          body,
+        ),
+      );
+    const half = Math.floor(room / 2);
+    await comment("".repeat(half));
+    await comment("".repeat(room - half + 1)); // one byte over
+    const r = await tool(agent(ws), "update_issue", { key: issue!.key, project: "API" });
+    expect(r.text).toBe(`invalid: ops[0] issue.move: issue ${issue!.id} and its comments and attachments hold ${ISSUE_MOVE_MAX_BYTES + 1} bytes of text; a move takes at most ${ISSUE_MOVE_MAX_BYTES}`);
+    await sqlOf(ws, (sql) => sql.exec("UPDATE comments SET body = substr(body, 2) WHERE length(body) = ?", room - half + 1));
+    expect(await okTool(agent(ws), "update_issue", { key: issue!.key, project: "API" })).toMatchObject({ moved: true });
+  });
+
   it("a deleted issue cannot be moved", async () => {
     const ws = await setup();
     const [issue] = await createIssues(ws, 1);
@@ -671,8 +769,12 @@ describe("submit", () => {
     const r = await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops));
     expect(r).toMatchObject({ ok: false, code: "invalid", message: expect.stringMatching(new RegExp(`^transaction is \\d+ bytes; at most ${TX_MAX_BYTES} are allowed$`)) });
     expect(await sqlOf(ws, (sql) => sql.exec("SELECT count(*) AS n FROM issues").one().n)).toBe(0);
-    // Just under the cap is fine.
-    expect((await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops.slice(0, 7)))).ok).toBe(true);
+    // Just under the cap passes this check: creates then meet the text cap (TX_MAX_INDEXED_BYTES, final review A-I2), and
+    // comments, which no index holds, go through.
+    expect(await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops.slice(0, 7)))).toMatchObject({ ok: false, code: "invalid", message: expect.stringMatching(/bytes of text|indexes/) });
+    const [issue] = await createIssues(ws, 1);
+    const comments: Op[] = Array.from({ length: 7 }, () => ({ kind: "comment.create", commentId: crypto.randomUUID(), issueId: issue!.id, body: description }));
+    expect((await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...comments))).ok).toBe(true);
   });
 
   it("a reused txId with a different body is answered conflict", async () => {

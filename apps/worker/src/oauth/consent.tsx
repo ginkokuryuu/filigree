@@ -15,6 +15,7 @@ import type { Env } from "../env";
 import { sessionToken, validateSession, WORKSPACES_PER_USER_MAX, type ValidSession } from "../auth/session";
 import { authorizeQuery, checkCarried, setCarryCookie, type CarriedRequest } from "./carry";
 import { grantedScopes, SCOPE_MEANINGS, type AgentGrantMetadata, type AgentProps, type Scope } from "./grants";
+import { limitText, takeOAuthCall } from "./limits";
 
 type C = Context<{ Bindings: Env }>;
 type Workspace = { id: string; name: string };
@@ -112,6 +113,7 @@ function ConsentPage(p: ConsentProps) {
           </li>
         ))}
       </ul>
+      <p class="note">What it can do also depends on your role in the workspace you choose: a viewer's agent can only read.</p>
       <form method="post" action={p.action}>
         {p.workspaces.length > 0 ? (
           <>
@@ -179,7 +181,7 @@ function pageHeaders(c: C, redirectUri?: string): void {
   c.header("x-content-type-options", "nosniff");
 }
 
-function problem(c: C, status: 400 | 401 | 403 | 404, heading: string, message: string): Response {
+function problem(c: C, status: 400 | 401 | 403 | 404 | 429 | 503, heading: string, message: string): Response {
   pageHeaders(c);
   return c.html(doctype(<ProblemPage heading={heading} message={message} />), status);
 }
@@ -287,6 +289,10 @@ export async function authorizePost(c: C): Promise<Response> {
     .bind(workspaceId, userId)
     .first<{ ok: number }>();
   if (member === null) return problem(c, 403, "That workspace isn't yours", "Choose one of your own workspaces and try again.");
+  // An approval spends a KV list and a write or more: held per user per day (final review A-I4), before anything is written.
+  const verdict = await takeOAuthCall(c.env, "authorize", userId);
+  if (verdict === "limited") return problem(c, 429, "Too many approvals today", `You can approve agents at most ${limitText("authorize")}. Try again tomorrow.`);
+  if (verdict === "unavailable") return problem(c, 503, "Can't connect the agent right now", "Try again in a minute.");
 
   const client = await helpers.lookupClient(request.clientId);
   const clientName = agentClientName(client?.clientName);

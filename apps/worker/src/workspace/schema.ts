@@ -31,6 +31,8 @@ export const TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">
   issues_fts: "project",
   // Task 3.7: per-user rows like `notifications`, but synced (to their owner, or to everyone when shared).
   saved_searches: "workspace",
+  // Phase 3 final review: a removed member's tombstone, kept beside `members`, which it guards (`addMember`).
+  removed_members: "workspace",
 };
 
 // `meta` rows (`workspace_id`, `role`, `pruned_floor`) are written by init, not here, because
@@ -218,6 +220,15 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
         id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, shared INTEGER NOT NULL,
         created_at INTEGER NOT NULL) WITHOUT ROWID`);
       sql.exec("ALTER TABLE sync_log ADD COLUMN audience TEXT");
+    },
+  },
+  {
+    // Phase 3 final review (A-I1): when each removed member was last removed. `member.remove` upserts the row (1 row
+    // written: `WITHOUT ROWID`, no other index); `addMember` refuses an invite accept that raced the removal
+    // (`REMOVED_MEMBER_HOLD_MS`) and deletes the row when the user is let back in. Not synced, never sent.
+    version: 11,
+    up: (sql) => {
+      sql.exec("CREATE TABLE removed_members (user_id TEXT PRIMARY KEY, removed_at INTEGER NOT NULL) WITHOUT ROWID");
     },
   },
 ];

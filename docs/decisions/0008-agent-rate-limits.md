@@ -85,6 +85,31 @@ where its count lives.
   2 writes each while the day's total stays ≤ 10. A re-authorization revokes the previous CI grant (1 list + about 3
   deletes), counted too; a lost or undecryptable cache counts the day as spent (fail closed).
 
+## OAuth KV limits (Phase 3 final review, 2026-12-15)
+
+KV on Free fails every further write (or list) of the UTC day once 1,000 are spent, and every agent's refresh, every
+approval and every revoke need them. Task 3.9 capped anonymous `POST /register`; the authenticated calls are now held
+too, by counters in the existing quota object (`oauth_calls`, `OAUTH_CALL_LIMITS` in `apps/worker/src/quota/object.ts`;
+1 Durable Object request and 1 row written per counted call, no new binding), checked before the call spends anything,
+so a refusal writes no KV:
+
+| Call | Limit | Refusal |
+|---|---|---|
+| `POST /token` with a refresh token (2 KV writes) | 30 an hour per grant | 429, `temporarily_unavailable` (the refresh token stays good), `Retry-After` |
+| An approval on the consent page (1 list, 1 write or more) | 20 a UTC day per user | 429 page |
+| `GET /api/agents` (1 list) | 60 an hour per user | 429, `rate_limited` |
+
+Only a refresh of an existing grant is counted (one KV read first): a made-up token writes no KV in the library and
+must not spend the quota object's rows either. A counter that cannot be read refuses the call (503). Cancel, the consent
+page itself, code exchange and revoke are not counted.
+
+**Residual risk.** The limits slow one user down; they do not stop one from spending a day's KV. One grant refreshing at
+its limit spends 60 writes an hour, about 1,000 in 17 hours; a user's listings spend 1,000 lists in about 17 hours; a
+user approving 20 agents a day spends 20 lists and 20-40 writes. Several grants or several accounts (open sign-up, or
+many members) multiply that, since nothing is counted per deployment. The deployer's allowlist and their members are the
+remaining control. The `oauth_calls` rows are never pruned: one per grant that refreshed and per user that approved or
+listed (Task 4.2's housekeeping may delete old periods).
+
 ## Decision
 
 In memory per connected agent, charged per transaction, warm-started from the last minute of `applied_tx`, with the

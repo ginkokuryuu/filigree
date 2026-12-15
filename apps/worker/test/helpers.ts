@@ -231,6 +231,37 @@ export function countingObjects(target: DurableObjectNamespace<WorkspaceObject>)
   return { ns, rpcs };
 }
 
+/**
+ * A workspace object namespace whose stubs run `before[method]` (once, the first time) before forwarding that RPC: a test
+ * drives an interleaving, such as a removal landing between a route's D1 read and its object call.
+ */
+export function hookedObjects(
+  target: DurableObjectNamespace<WorkspaceObject>,
+  before: Record<string, () => Promise<unknown>>,
+): DurableObjectNamespace<WorkspaceObject> {
+  const pending = new Map(Object.entries(before));
+  const wrap = (stub: Stub): Stub =>
+    new Proxy(stub, {
+      get(t, prop) {
+        const value = Reflect.get(t, prop) as unknown;
+        if (typeof prop !== "string" || typeof value !== "function") return value;
+        return async (...args: unknown[]) => {
+          const hook = pending.get(prop);
+          pending.delete(prop);
+          if (hook !== undefined) await hook();
+          return Reflect.apply(value, t, args) as unknown;
+        };
+      },
+    });
+  return new Proxy(target, {
+    get(t, prop) {
+      if (prop === "getByName") return (...args: Parameters<typeof t.getByName>) => wrap(t.getByName(...args));
+      const value = Reflect.get(t, prop) as unknown;
+      return typeof value === "function" ? value.bind(t) : value;
+    },
+  });
+}
+
 export type UpgradeOptions = {
   /** The `Origin` header; null sends none. Default: `ORIGIN`. */
   origin?: string | null;
@@ -390,8 +421,14 @@ export async function resetQuota(): Promise<void> {
   await evictDurableObject(stub);
 }
 
-/** Back to the shape before version 10 (Task 3.7): no saved searches, no `sync_log.audience`. */
+/** Back to the shape before version 11 (Phase 3 final review): no removed-member tombstones. */
+export function undoV11(sql: SqlStorage): void {
+  sql.exec("DROP TABLE removed_members");
+}
+
+/** Back to the shape before version 10 (Task 3.7): no saved searches, no `sync_log.audience` (and nothing of version 11). */
 export function undoV10(sql: SqlStorage): void {
+  undoV11(sql);
   sql.exec("DROP TABLE saved_searches");
   sql.exec("ALTER TABLE sync_log DROP COLUMN audience");
 }

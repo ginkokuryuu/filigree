@@ -9,6 +9,8 @@ import {
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   EXPECTED_USER_HEADER,
+  ISSUE_INDEXED_MAX_BYTES,
+  TX_MAX_INDEXED_BYTES_SEVERAL,
   type Change,
   type ClientMessage,
   type EntityName,
@@ -658,6 +660,16 @@ describe("sync client", () => {
     expect(() =>
       client.mutate([1, 2, 3, 4].map(() => ({ kind: "issue.update" as const, issueId: "i-p1", patch: { description } }))),
     ).toThrow(/bytes/);
+    // More title and description text than the server indexes in one change (final review A-I2): one issue's text is
+    // at most ISSUE_INDEXED_MAX_BYTES; several ops share TX_MAX_INDEXED_BYTES_SEVERAL.
+    expect(() => client.mutate([{ kind: "issue.update", issueId: "i-p1", patch: { description: "x".repeat(ISSUE_INDEXED_MAX_BYTES) } }])).toThrow(new RegExp(`at most ${ISSUE_INDEXED_MAX_BYTES} bytes`));
+    const share = "y".repeat(TX_MAX_INDEXED_BYTES_SEVERAL / 2);
+    expect(() =>
+      client.mutate([
+        { kind: "issue.create", issueId: uuidv7(), projectId: "p1", title: "X", description: share },
+        { kind: "issue.update", issueId: "i-p1", patch: { description: share } },
+      ]),
+    ).toThrow(/transaction of several ops/);
 
     expect(store.pendingTransactions()).toEqual([]);
     expect(store.issues.get("i-p1")).toMatchObject({ title: "Old title", description: "", pending: false });

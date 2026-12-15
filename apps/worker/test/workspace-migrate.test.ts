@@ -3,7 +3,7 @@ import { DEFAULT_WORKFLOW_STATES } from "@filigree/domain";
 import { describe, expect, it } from "vitest";
 import { migrate, readVersion, type Migration } from "../src/workspace/migrate";
 import { TABLE_PLACEMENT, WORKSPACE_MIGRATIONS } from "../src/workspace/schema";
-import { undoV10, undoV9 } from "./helpers";
+import { undoV10, undoV11, undoV9 } from "./helpers";
 
 const latest = WORKSPACE_MIGRATIONS.at(-1)!.version;
 let n = 0;
@@ -186,6 +186,20 @@ describe("workspace migrations", () => {
       expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'saved_searches'").toArray()).toEqual([]);
       expect(sql.exec("SELECT audience FROM sync_log WHERE tx_id = 't'").toArray()).toEqual([{ audience: null }]);
       expect(TABLE_PLACEMENT.saved_searches).toBe("workspace");
+    });
+  });
+
+  it("an object at version 10 migrates to version 11: an empty removed_members table, one row per removal", async () => {
+    await runInDurableObject(fresh(), async (_instance, state) => {
+      const sql = state.storage.sql;
+      undoV11(sql);
+      sql.exec("UPDATE meta SET value = '10' WHERE key = 'schema_version'");
+
+      expect(migrate(state.storage, WORKSPACE_MIGRATIONS)).toEqual({ from: 10, to: latest });
+      expect(sql.exec("SELECT count(*) AS n FROM removed_members").one()).toEqual({ n: 0 });
+      expect(sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name = 'removed_members'").one().sql).toMatch(/WITHOUT ROWID/);
+      expect(sql.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'removed_members'").toArray()).toEqual([]);
+      expect(TABLE_PLACEMENT.removed_members).toBe("workspace");
     });
   });
 
