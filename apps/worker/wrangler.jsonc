@@ -53,12 +53,13 @@
   // Bindings and vars are NOT inherited by environments, so each environment repeats them.
   // compatibility_*, main, assets, migrations (DO) and observability ARE inherited.
   // No environment declares tail_consumers: Tail Workers are a Workers Paid feature, and Filigree runs on
-  // the Free plan. The CI CPU budget check reads the SQL API invocation datasets instead (Workers Logs from Task 2.10).
+  // the Free plan. The CI CPU budget check reads Workers Logs instead (Task 2.10; `observability` above, head
+  // sampling left at 1 so every invocation has a row).
   "env": {
     "staging": {
       "account_id": "f0f44e6c65a1566581cdd413e87cb650",
       "workers_dev": true,
-      // TRACE_ROUTES: route marks (src/route-mark.ts), for Task 2.10's CPU gate on Workers Logs; staging only.
+      // TRACE_ROUTES: route marks (src/route-mark.ts), for the CPU gate on Workers Logs (Task 2.10); staging only.
       "vars": { "ENVIRONMENT": "staging", "TRACE_ROUTES": "1" },
       "durable_objects": {
         "bindings": [
@@ -85,8 +86,7 @@
         { "binding": "METRICS", "dataset": "filigree_staging_metrics" }
       ]
       // No tail_consumers: Tail Workers need the Workers Paid plan (Cloudflare refused the deploy with
-      // code 100150 on 2026-12-13). The CPU budget check reads events.workersInvocations and
-      // events.durableObjectsInvocations through the SQL API until Task 2.10 moves it to Workers Logs.
+      // code 100150 on 2026-12-13). The CPU budget check reads Workers Logs through the SQL API (Task 2.10).
     },
     // Never deployed: `wrangler dev --env local` (`pnpm dev`, and Playwright's web server) runs the top-level
     // config with R2 on, on Miniflare's local R2, so local work and the e2e tests have attachments. A plain

@@ -1,6 +1,6 @@
 // Route marks (Task 1.9): every invocation names its route in one log line (`markRoute`), for the CPU gate to
-// join on. The interim gate (scripts/check-cpu-budget.ts, on the SQL API's invocation datasets) has no route
-// label and does not read them; Task 2.10's gate on Workers Logs reads them back from the log lines.
+// join on. The gate (scripts/check-cpu-budget.ts, Task 2.10) reads them back from Workers Logs, where each mark is
+// a log line with its invocation's `requestId`.
 //
 // Labels: a Worker request is `<method> <matched Hono route pattern>` (app.ts). A workspace object
 // invocation is labelled by the object: `object GET /api/w/:workspaceId/snapshot` and `…/sync` for the two

@@ -180,8 +180,8 @@ jobs:
           key: mcp-agent-${{ github.run_id }}-${{ github.run_attempt }}-0
       # Warm-ups, then the measured load (snapshot walks, sign-in routes, the invite flow, 50 edits, one bulk
       # edit, attachments, the MCP agent). Prints the measured window (since, until) and the Worker and Durable Object
-      # invocations the load caused (JSON, one line; its routeCounts are for Task 2.10 and not read here). The agent's
-      # failures never fail this step (scripts/load-staging.ts).
+      # invocations the load caused, with the exact counts of the routes it drove to 100+ invocations (routeCounts)
+      # (JSON, one line), for the CPU gate below. The agent's failures never fail this step (scripts/load-staging.ts).
       - name: Load (staging)
         id: load
         env:
@@ -206,10 +206,12 @@ jobs:
           until="$(jq -er .until <<< "$out")"
           worker="$(jq -er .workerInvocations <<< "$out")"
           object="$(jq -er .objectInvocations <<< "$out")"
+          routes="$(jq -ec .routeCounts <<< "$out")"
           echo "since=$since" >> "$GITHUB_OUTPUT"
           echo "until=$until" >> "$GITHUB_OUTPUT"
           echo "worker=$worker" >> "$GITHUB_OUTPUT"
           echo "object=$object" >> "$GITHUB_OUTPUT"
+          echo "routes=$routes" >> "$GITHUB_OUTPUT"
       # Saved whatever the load did (a failed run may still have spent KV operations the next run must count); the plain
       # JSON never leaves the runner.
       - name: Encrypt MCP agent cache
@@ -228,13 +230,15 @@ jobs:
         with:
           path: .mcp-agent/cache.enc
           key: mcp-agent-${{ github.run_id }}-${{ github.run_attempt }}-1
-      # Interim CPU gate (plan Task 1.9 and "Budgets checked in CI"; Task 2.10 moves it to Workers Logs). It reads
-      # every invocation in the window from the SQL API datasets events.workersInvocations and
-      # events.durableObjectsInvocations (cpuTimeUs): a warm invocation over 20 ms fails, more than 1 % of warm
-      # invocations over 10 ms fails (by sample interval; rare GC spikes pass, plan Task 2.11), a cold Worker one
-      # (startupCpuTimeUs > 0) over 50 ms fails, and object rows, which have no cold flag, take the warm rules.
-      # The per-route rule (1 % over 7 ms) is skipped: these datasets have no route. The SQL API needs Account
-      # Analytics Read: set CLOUDFLARE_ANALYTICS_TOKEN when the deploy token lacks it.
+      # CPU gate on Workers Logs (plan Task 2.10 and "Budgets checked in CI"; scripts/check-cpu-budget.ts, rules in
+      # scripts/cpu-gate.ts). It waits until Workers Logs has a row for every invocation the load made, joins each to
+      # its route mark (route, cold or warm), and fails on: any exceededCpu outcome (the tripwire: every route, /mcp
+      # included); a warm invocation at 20 ms or more; more than 1 % of warm invocations at 10 ms or more (rare GC
+      # spikes pass, plan Task 2.11); more than 1 % of a 100+ invocation route's invocations warm at 7 ms or more; a
+      # cold one at 50 ms or more; missing, unreadable or sampled rows, or a listed route with marks missing. CPU is
+      # floored to whole ms, so each line is compared with >=. POST /mcp is held only to the tripwire and printed on
+      # its own line (decision 0008). The token needs Workers Observability Read and Account Analytics Read
+      # (CLOUDFLARE_ANALYTICS_TOKEN when set).
       - name: CPU budget check (staging)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
@@ -243,4 +247,5 @@ jobs:
           UNTIL: ${{ steps.load.outputs.until }}
           WORKER_INVOCATIONS: ${{ steps.load.outputs.worker }}
           OBJECT_INVOCATIONS: ${{ steps.load.outputs.object }}
-        run: node scripts/check-cpu-budget.ts --since "$SINCE" --until "$UNTIL" --worker-invocations "$WORKER_INVOCATIONS" --object-invocations "$OBJECT_INVOCATIONS"
+          ROUTE_COUNTS: ${{ steps.load.outputs.routes }}
+        run: node scripts/check-cpu-budget.ts --since "$SINCE" --until "$UNTIL" --worker-invocations "$WORKER_INVOCATIONS" --object-invocations "$OBJECT_INVOCATIONS" --route-counts "$ROUTE_COUNTS"
