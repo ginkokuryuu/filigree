@@ -6,7 +6,7 @@ import { eventFromRow, type LogEvent } from "./workers-logs.ts";
 
 const AT = "2026-12-15 05:37:00.441";
 let seq = 0;
-type Opts = { start?: "cold" | "warm"; outcome?: string; source?: "worker" | "object"; sampleInterval?: number; marked?: boolean };
+type Opts = { start?: "cold" | "warm"; outcome?: string; source?: "worker" | "object"; sampleInterval?: number; marked?: boolean; first?: boolean };
 /** One invocation on `route` with `cpuMs` floored ms. */
 const inv = (route: string, cpuMs: number, o: Opts = {}): Invocation => ({
   requestId: `r${++seq}`,
@@ -21,6 +21,7 @@ const inv = (route: string, cpuMs: number, o: Opts = {}): Invocation => ({
   route,
   start: o.start ?? "warm",
   marked: o.marked ?? true,
+  first: o.first ?? false,
 });
 const many = (n: number, make: () => Invocation) => Array.from({ length: n }, make);
 const ME = "GET /api/me";
@@ -76,15 +77,15 @@ describe("cpu gate: reading Workers Logs rows", () => {
     const { invocations, orphanMarks } = joinMarks(
       [ev("a", "GET /api/w/:id/snapshot"), ev("b", "GET /api/me"), ev("c", "GET /x")],
       [
-        { requestId: "a", at: AT, mark: { route: "GET /api/w/:workspaceId/snapshot", start: "cold" } },
+        { requestId: "a", at: AT, mark: { route: "GET /api/w/:workspaceId/snapshot", start: "cold", first: true } },
         { requestId: "b", at: AT, mark: { route: "rpc submit", txId: "t9" } },
         { requestId: "z", at: AT, mark: { route: "ws tx", start: "warm" } },
       ],
     );
-    expect(invocations.map((i) => [i.route, i.start, i.marked, i.txId])).toEqual([
-      ["GET /api/w/:workspaceId/snapshot", "cold", true, undefined],
-      ["rpc submit", "warm", true, "t9"],
-      ["GET /x", "warm", false, undefined],
+    expect(invocations.map((i) => [i.route, i.start, i.marked, i.first, i.txId])).toEqual([
+      ["GET /api/w/:workspaceId/snapshot", "cold", true, true, undefined],
+      ["rpc submit", "warm", true, false, "t9"],
+      ["GET /x", "warm", false, false, undefined],
     ]);
     expect(orphanMarks.map((m) => m.requestId)).toEqual(["z"]);
   });
@@ -105,6 +106,8 @@ describe("cpu gate: rules", () => {
       p99Ms: 2,
       maxWarmMs: 2,
       maxColdMs: 19,
+      firstCalls: 0,
+      lineN: 111,
       over7: 0,
       over10: 0,
       lineGated: true,
@@ -157,13 +160,43 @@ describe("cpu gate: rules", () => {
   it("per route: a route with 100+ invocations fails when more than 1 % of them are warm at 7 ms or more", () => {
     // 2 of 111 (1.8 %) fails; 1 of 111 passes; colds count in n but not as over the line.
     const two = evaluateGate([...base(), inv(SNAP, 7), inv(SNAP, 8)]);
-    expect(two.failures).toEqual([`${SNAP}: 2 of 112 invocations warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`]);
+    expect(two.failures).toEqual([`${SNAP}: 2 of 112 invocations (first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`]);
     expect(evaluateGate([...base(), inv(SNAP, 7)]).failures).toEqual([]);
     expect(evaluateGate([...base(), inv(SNAP, 6), inv(SNAP, 12, { start: "cold" }), inv(SNAP, 15, { start: "cold" })]).failures).toEqual([]);
     // Under 100 invocations the 7 ms rule does not apply: 3 of 50 at 8 ms pass.
     const small = evaluateGate([...base(), ...many(47, () => inv("ws tx", 3)), ...many(3, () => inv("ws tx", 8))]);
     expect(small.failures).toEqual([]);
     expect(small.routes.find((r) => r.route === "ws tx")).toMatchObject({ n: 50, over7: 3, lineGated: false });
+  });
+
+  it("first calls of a route are left out of the 7 ms rule, count and share", () => {
+    // After a deploy: the route's first call on each of 4 fresh isolates at 7 to 12 ms, one of them cold.
+    const firsts = [inv(SNAP, 12, { first: true }), inv(SNAP, 9, { first: true }), inv(SNAP, 7, { first: true }), inv(SNAP, 15, { start: "cold", first: true })];
+    const result = evaluateGate([...base(), ...firsts, inv(SNAP, 7)]);
+    expect(result.failures).toEqual([]);
+    expect(result.routes.find((r) => r.route === SNAP)).toMatchObject({ n: 115, firstCalls: 4, lineN: 111, over7: 1, lineGated: true });
+    // The same calls without the flag (a deploy before it, or later calls) are judged: 4 of 112 fails.
+    const unflagged = evaluateGate([...base(), inv(SNAP, 12), inv(SNAP, 9), inv(SNAP, 7), inv(SNAP, 15, { start: "cold" }), inv(SNAP, 7)]);
+    expect(unflagged.failures).toEqual([`${SNAP}: 4 of 115 invocations (first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`]);
+    // The share is of the judged calls: 1 over 7 among 99 judged is not gated (under 100), unless the load lists it.
+    const small = [...many(98, () => inv(ME, 2)), inv(ME, 8), ...many(5, () => inv(ME, 3, { first: true })), ...many(110, () => inv(SNAP, 2))];
+    expect(evaluateGate(small).routes.find((r) => r.route === ME)).toMatchObject({ n: 104, lineN: 99, lineGated: false });
+    expect(evaluateGate(small, { routeCounts: new Map([[ME, 104]]) }).failures).toEqual([
+      `${ME}: 1 of 99 invocations (first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`,
+    ]);
+  });
+
+  it("first calls stay under the 10 ms share, the 20 ms cap, the cold cap and the tripwire", () => {
+    expect(evaluateGate([...base(), inv("GET /a", 20, { first: true })]).failures).toEqual([
+      `warm invocation at the 20 ms cap or more: GET /a (worker fetch, warm) at ${AT} UTC: 20 ms CPU, 40 ms wall, outcome ok`,
+    ]);
+    expect(evaluateGate([...base(), inv("GET /a", 50, { start: "cold", first: true })]).failures).toEqual([expect.stringMatching(/^cold invocation at the 50 ms cap/)]);
+    expect(evaluateGate([...base(), inv("GET /a", 2, { first: true, outcome: "exceededCpu" })]).failures).toEqual([expect.stringMatching(/^limit exceeded on GET \/a/)]);
+    const share = evaluateGate([...many(97, () => inv("GET /a", 2)), inv("GET /a", 11, { first: true }), inv("GET /b", 10, { first: true })], { expectObjects: false });
+    expect(share.warm).toEqual({ invocations: 99, overLimit: 2, share: 2 / 99 });
+    expect(share.failures).toEqual([expect.stringMatching(/^2 of 99 warm invocations at 10 ms or more/)]);
+    // /mcp keeps its exception on a first call too.
+    expect(evaluateGate([...base(), inv(MCP, 30, { first: true })]).failures).toEqual([]);
   });
 
   it("a route the load lists is line-gated even under 100 in the window, and fails when its marks are missing", () => {

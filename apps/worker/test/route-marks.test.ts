@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { PROTOCOL_HEADER, PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
-import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
+import { markRoute, ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
 import type { Env } from "../src/env";
 import { workspaceStub } from "../src/workspace/cross-project";
 import { ORIGIN, createWorkspace, openSocket, signIn, submit } from "./helpers";
@@ -19,10 +19,14 @@ function captureMarks(): () => RouteMark[] {
       .map((m) => JSON.parse(m.slice(ROUTE_MARK_PREFIX.length)) as RouteMark);
 }
 
-/** The marks without their cold/warm flag, after checking every one has it (which one depends on test order). */
-function labels(marks: RouteMark[]): Omit<RouteMark, "start">[] {
-  return marks.map(({ start, ...rest }) => {
+/**
+ * The marks without their cold/warm and first-call flags, after checking every one has a start and `first` is
+ * true or absent (which ones depends on test order).
+ */
+function labels(marks: RouteMark[]): Omit<RouteMark, "start" | "first">[] {
+  return marks.map(({ start, first, ...rest }) => {
     expect(["cold", "warm"]).toContain(start);
+    expect([true, undefined]).toContain(first);
     return rest;
   });
 }
@@ -121,10 +125,13 @@ describe("route marks", () => {
     await fresh.fetch(new Request(`${ORIGIN}/api/health`), env);
     await fresh.fetch(new Request(`${ORIGIN}/api/me`), env);
     await fresh.fetch(new Request(`${ORIGIN}/api/health`), env);
+    await fresh.fetch(new Request(`${ORIGIN}/api/me`), env);
+    // The first call of each route in the isolate is flagged `first`, warm or cold; later calls are not.
     expect(marks()).toEqual([
-      { route: "GET /api/health", start: "cold" },
-      { route: "GET /api/me", start: "warm" },
+      { route: "GET /api/health", start: "cold", first: true },
+      { route: "GET /api/me", start: "warm", first: true },
       { route: "GET /api/health", start: "warm" },
+      { route: "GET /api/me", start: "warm" },
     ]);
   });
 
@@ -144,10 +151,24 @@ describe("route marks", () => {
       ops: [{ kind: "issue.create", issueId: crypto.randomUUID(), projectId: ws.projectId, title: "t" }],
     });
     expect(result.ok).toBe(true);
+    await stub.devSyncLog({ txId: crypto.randomUUID() });
     expect(marks()).toEqual([
-      { route: "rpc init", start: "cold" },
+      { route: "rpc init", start: "cold", first: true },
+      { route: "rpc devSyncLog", start: "warm", first: true },
+      { route: "rpc submit", txId, start: "warm", first: true },
       { route: "rpc devSyncLog", start: "warm" },
-      { route: "rpc submit", txId, start: "warm" },
+    ]);
+  });
+
+  it("first is per route pattern, not per transaction id, and a mark switched off does not use it up", () => {
+    const marks = captureMarks();
+    const route = `test route ${crypto.randomUUID()}`;
+    markRoute({}, route, "warm");
+    markRoute({ TRACE_ROUTES: "1" }, route, "warm", "tx-1");
+    markRoute({ TRACE_ROUTES: "1" }, route, "warm", "tx-2");
+    expect(marks()).toEqual([
+      { route, txId: "tx-1", start: "warm", first: true },
+      { route, txId: "tx-2", start: "warm" },
     ]);
   });
 });

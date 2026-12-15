@@ -18,9 +18,15 @@
 //     15.6 ms on staging (2026-12-14, controller ruling; plan Task 2.11 cuts those spikes): one of them does not turn
 //     CI red, a route that is over 10 ms as a rule does;
 //   - per route (the design line, ported from the Analytics Engine gate): a route with at least P99_MIN_INVOCATIONS
-//     (100) invocations in the window fails when more than OVER_LINE_SHARE (1 %) of them are warm at LINE_MS (7 ms)
-//     or more, its p99 above the line. n counts the route's cold invocations too. Below 100 a nearest-rank p99 is the
-//     maximum, so smaller routes are held to the 10 ms rules only (ruling 2026-12-13);
+//     (100) judged invocations in the window fails when more than OVER_LINE_SHARE (1 %) of them are warm at LINE_MS
+//     (7 ms) or more, its p99 above the line. Below 100 a nearest-rank p99 is the maximum, so smaller routes are held
+//     to the 10 ms rules only (ruling 2026-12-13). A route the load lists (`routeCounts`) is judged whatever its count.
+//     First calls are not judged (controller ruling 2026-12-15): the first call of a route pattern in an isolate
+//     (its mark has `"first": true`, route-mark.ts) pays V8's first-run compilation, and after a deploy every route
+//     has one on each fresh isolate, about the whole 1 % allowance of a 110-call route. They are left out of both
+//     the count and the share, and stay under every other rule. A mark without `first` (every later call, and every
+//     mark from a deploy before the flag) is judged: with no flags in the window the rule applies to every call,
+//     the fail-closed side. n of the rule counts unflagged cold invocations too;
 //   - a cold invocation at COLD_CAP_MS (50 ms) or more fails (a startup or bundle-size regression guard). Fresh
 //     isolates put 10 to 19 ms on 1 to 3 ms routes on staging, so the warm rules count warm invocations only;
 //   - `/mcp` (MCP_ROUTE, decision 0008, user ruling 2026-12-15): its first call on a fresh instance costs up to
@@ -63,6 +69,8 @@ export type Invocation = LogEvent & {
   route: string;
   start: Start;
   marked: boolean;
+  /** The first call of its route in its isolate (the mark's `first`); false when unmarked or not flagged. */
+  first: boolean;
   txId?: string;
 };
 
@@ -103,8 +111,15 @@ export function joinMarks(events: readonly LogEvent[], marks: readonly MarkRow[]
     .sort((a, b) => a.at.localeCompare(b.at))
     .map((e): Invocation => {
       const m = byRequest.get(e.requestId)?.shift();
-      if (m === undefined) return { ...e, route: e.label, start: "warm", marked: false };
-      return { ...e, route: m.mark.route, start: m.mark.start === "cold" ? "cold" : "warm", marked: true, ...(m.mark.txId ? { txId: m.mark.txId } : {}) };
+      if (m === undefined) return { ...e, route: e.label, start: "warm", marked: false, first: false };
+      return {
+        ...e,
+        route: m.mark.route,
+        start: m.mark.start === "cold" ? "cold" : "warm",
+        marked: true,
+        first: m.mark.first === true,
+        ...(m.mark.txId ? { txId: m.mark.txId } : {}),
+      };
     });
   return { invocations, orphanMarks: [...byRequest.values()].flat() };
 }
@@ -136,10 +151,14 @@ export type RouteSummary = {
   p99Ms: number | null;
   maxWarmMs: number | null;
   maxColdMs: number | null;
-  /** Warm invocations at `LINE_MS` or more, and at `LIMIT_MS` or more. */
+  /** First calls of the route in their isolate: not judged by the 7 ms rule. */
+  firstCalls: number;
+  /** The invocations the 7 ms rule judges (n less the first calls), and of those, warm at `LINE_MS` or more. */
+  lineN: number;
   over7: number;
+  /** Warm invocations at `LIMIT_MS` or more, first calls included. */
   over10: number;
-  /** Whether the per-route 7 ms rule applied (n ≥ 100, or listed by the load; never `/mcp`). */
+  /** Whether the per-route 7 ms rule applied (lineN ≥ 100, or listed by the load; never `/mcp`). */
   lineGated: boolean;
   /** Outcomes other than `ok`, as `outcome × n`. */
   outcomes: string;
@@ -221,10 +240,14 @@ export function evaluateGate(invocations: readonly Invocation[], options: GateOp
       const coldCpus = cpus.filter((i) => i.start === "cold").map((i) => i.cpuMs);
       const all = cpus.map((i) => i.cpuMs);
       const n = list.length;
-      const over7 = warmCpus.filter((c) => c >= LINE_MS).length;
-      const lineGated = route !== MCP_ROUTE && (n >= P99_MIN_INVOCATIONS || routeCounts.has(route));
-      if (lineGated && over7 > OVER_LINE_SHARE * n) {
-        failures.push(`${route}: ${over7} of ${n} invocations warm at ${LINE_MS} ms or more, more than ${percent(OVER_LINE_SHARE)} (p99 at or above ${LINE_MS} ms)`);
+      const judged = list.filter((i) => !i.first);
+      const lineN = judged.length;
+      const over7 = judged.filter((i) => i.start === "warm" && readable(i) && i.cpuMs >= LINE_MS).length;
+      const lineGated = route !== MCP_ROUTE && (lineN >= P99_MIN_INVOCATIONS || routeCounts.has(route));
+      if (lineGated && over7 > OVER_LINE_SHARE * lineN) {
+        failures.push(
+          `${route}: ${over7} of ${lineN} invocations (first calls left out) warm at ${LINE_MS} ms or more, more than ${percent(OVER_LINE_SHARE)} (p99 at or above ${LINE_MS} ms)`,
+        );
       }
       const outcomes = new Map<string, number>();
       for (const i of list) if (i.outcome !== "ok") outcomes.set(i.outcome, (outcomes.get(i.outcome) ?? 0) + 1);
@@ -237,6 +260,8 @@ export function evaluateGate(invocations: readonly Invocation[], options: GateOp
         p99Ms: all.length === 0 ? null : percentile(all, 0.99),
         maxWarmMs: maxOf(warmCpus),
         maxColdMs: maxOf(coldCpus),
+        firstCalls: n - lineN,
+        lineN,
         over7,
         over10: warmCpus.filter((c) => c >= LIMIT_MS).length,
         lineGated,
