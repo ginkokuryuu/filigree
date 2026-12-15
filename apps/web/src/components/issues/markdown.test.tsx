@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { FileContext, type FileResolver } from "./file-context";
-import { Markdown } from "./markdown";
+import { Markdown, MARKDOWN_CACHE_SIZE, markdownTree } from "./markdown";
 
 const ana: Member = { userId: "u-ana", role: "member", name: "Ana Ruiz", image: null, joinedAt: 1 };
 const members = new Map([[ana.userId, ana]]);
@@ -117,6 +117,42 @@ describe("Markdown", () => {
     const root = render("| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done");
     expect(root.querySelector("table")).not.toBeNull();
     expect(root.querySelector("input[type=checkbox]")?.hasAttribute("disabled")).toBe(true);
+  });
+
+  describe("the parsed-text cache", () => {
+    it("parses a text once: the same text with the same names gives the same tree", () => {
+      const source = "A **bold** claim, with @[Ana](u-ana) and a [link](https://example.com).";
+      const first = markdownTree(source, JSON.stringify({ "u-ana": "Ana Ruiz" }));
+      expect(markdownTree(source, JSON.stringify({ "u-ana": "Ana Ruiz" }))).toBe(first);
+      // Another name for a mentioned member, or another text, is another tree.
+      expect(markdownTree(source, JSON.stringify({ "u-ana": "Ana Ruiz-Diaz" }))).not.toBe(first);
+      expect(markdownTree(`${source} `, JSON.stringify({ "u-ana": "Ana Ruiz" }))).not.toBe(first);
+    });
+
+    it("keeps the most recently used texts, up to its size", () => {
+      const names = JSON.stringify({});
+      const first = markdownTree("cache entry 0", names);
+      const kept = markdownTree("cache entry 1", names);
+      for (let i = 2; i <= MARKDOWN_CACHE_SIZE; i++) {
+        markdownTree(`cache entry ${i}`, names);
+        // Entry 1 is used again all along, so it stays the most recently used.
+        expect(markdownTree("cache entry 1", names)).toBe(kept);
+      }
+      // One more than it holds: the least recently used (entry 0) went, entry 1 is still there.
+      expect(markdownTree("cache entry 1", names)).toBe(kept);
+      expect(markdownTree("cache entry 0", names)).not.toBe(first);
+    });
+
+    it("renders a cached tree the same, and a mentioned member's new name at once", () => {
+      const source = "Over to @[Ana](u-ana): see *this*.";
+      const before = render(source).innerHTML;
+      expect(render(source).innerHTML).toBe(before);
+      const renamed = new Map([[ana.userId, { ...ana, name: "Ana Ruiz-Diaz" }]]);
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(<Markdown source={source} members={renamed} />);
+      expect(host.querySelector("[data-mention]")?.textContent).toBe("@Ana Ruiz-Diaz");
+      expect(host.querySelector("em")?.textContent).toBe("this");
+    });
   });
 
   describe("attachment references", () => {

@@ -14,8 +14,8 @@
 import { mentionedUserIds, mentionPattern, type Member } from "@filigree/domain";
 import { observer } from "mobx-react-lite";
 import { FileText } from "lucide-react";
-import { createContext, useContext, useMemo, type ContextType, type ReactNode } from "react";
-import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
+import { createContext, useContext, useMemo, type ContextType, type ReactElement, type ReactNode } from "react";
+import renderMarkdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FileContext } from "@/components/issues/file-context";
 import { fileUrl, formatBytes, openOnClick, parseFileUrl } from "@/components/issues/file-references";
@@ -213,6 +213,36 @@ const components: Components = {
   },
 };
 
+/** How many parsed texts `markdownTree` keeps. */
+export const MARKDOWN_CACHE_SIZE = 64;
+
+/** The parsed texts, least recently used first (a `Map` iterates in insertion order). */
+const trees = new Map<string, ReactElement>();
+
+/**
+ * `source` parsed and turned into React elements, with mentions shown under `namesKey` (the JSON of the mentioned
+ * members' names): from a cache of the last `MARKDOWN_CACHE_SIZE` texts. Parsing is most of an issue page's
+ * render on a page change (remark, GFM and the HTML tree: about 0.9 ms traced, perf-headroom), and the same
+ * description, or comment, is shown again and again (back and forth between a list and an issue, the Inbox's pane).
+ * Elements are immutable descriptions, so one tree can be rendered in any number of places; what depends on where it
+ * is shown (an attachment reference's file, through `FileContext`) is read when it renders.
+ */
+export function markdownTree(source: string, namesKey: string): ReactElement {
+  const key = `${namesKey}\u0000${source}`;
+  const cached = trees.get(key);
+  if (cached !== undefined) {
+    trees.delete(key);
+    trees.set(key, cached);
+    return cached;
+  }
+  const { text, tokens } = takeMentions(source);
+  const names = JSON.parse(namesKey) as Record<string, string>;
+  const tree = renderMarkdown({ children: text, remarkPlugins: [remarkGfm, [remarkMentions, { tokens, names }]], urlTransform: allowedUrl, components });
+  trees.set(key, tree);
+  if (trees.size > MARKDOWN_CACHE_SIZE) trees.delete(trees.keys().next().value!);
+  return tree;
+}
+
 /**
  * `source` rendered as markdown in the `markdown` style. `members` names the people it mentions; observed,
  * so a rename shows at once.
@@ -232,15 +262,8 @@ export const Markdown = observer(function Markdown({
     if (name !== undefined) names[id] = name;
   }
   const namesKey = JSON.stringify(names);
-  // The same element (so React skips the parse) until the text, or a mentioned member's name, changes.
-  const rendered = useMemo(() => {
-    const { text, tokens } = takeMentions(source);
-    const shown = JSON.parse(namesKey) as Record<string, string>;
-    return (
-      <ReactMarkdown remarkPlugins={[remarkGfm, [remarkMentions, { tokens, names: shown }]]} urlTransform={allowedUrl} components={components}>
-        {text}
-      </ReactMarkdown>
-    );
-  }, [source, namesKey]);
+  // The same elements (so React skips the parse) until the text, or a mentioned member's name, changes; parsed
+  // once for every mount that shows the same text.
+  const rendered = useMemo(() => markdownTree(source, namesKey), [source, namesKey]);
   return <div className={cn("markdown", className)}>{rendered}</div>;
 });

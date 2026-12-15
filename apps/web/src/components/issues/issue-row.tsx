@@ -52,6 +52,10 @@ export function IssueLink({
         onClick?.(e);
         if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
+        // The page this link is on gives way to the issue's, and the focus goes to the body, as the link's removal
+        // would send it. Let go of here, before the new page renders, it costs a small style update of the old page;
+        // removed while focused, the link forced a style update inside the new page's commit (perf-headroom).
+        if (document.activeElement === e.currentTarget) e.currentTarget.blur();
         void router.navigate({ to: "/w/$slug/issue/$key", params: { slug, key } });
       }}
     />
