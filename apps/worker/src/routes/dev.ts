@@ -137,11 +137,44 @@ devRoutes.post("/seed/rows", async (c) => {
   return c.json({ upserted: rows.data.length });
 });
 
+const pruneBody = z.object({
+  /** Letters and digits, then a dash (`perf-`): no LIKE wildcard can be in it. */
+  slugPrefix: z.string().regex(/^[a-z0-9]{1,20}-$/),
+  olderThanMs: z.number().int().min(0),
+});
+/** Workspaces deleted per prune request: each is one object RPC, well inside a request's subrequests. */
+export const PRUNE_MAX = 20;
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Deletes the workspaces whose slug starts with `slugPrefix` and that are older than `olderThanMs`, at most
+ * `PRUNE_MAX` a request (`more` says whether others are left): each object's storage, then its D1 row, which
+ * cascades to the memberships and invite links. Local only (`wrangler dev` on localhost, `ENVIRONMENT`
+ * development): the e2e global setup drops the perf workspaces earlier runs left, which otherwise pile up in the
+ * local D1 and push the perf owner's `/api/me` past its 200-workspace cap.
+ */
+devRoutes.post("/workspaces/prune", async (c) => {
+  if (c.env.ENVIRONMENT !== "development" || !LOCAL_HOSTS.has(new URL(c.req.url).hostname)) return c.notFound();
+  const body = pruneBody.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: "invalid", message: body.error.issues[0]?.message ?? "invalid" }, 400);
+  const db = c.env.DB;
+  const { results } = await db
+    .prepare("SELECT id FROM workspaces WHERE slug LIKE ? AND created_at < ? ORDER BY created_at LIMIT ?")
+    .bind(`${body.data.slugPrefix}%`, Date.now() - body.data.olderThanMs, PRUNE_MAX + 1)
+    .all<{ id: string }>();
+  const ids = results.slice(0, PRUNE_MAX).map((r) => r.id);
+  for (const id of ids) await workspaceStub(c.env, id).devWipe();
+  if (ids.length > 0) await db.batch(ids.map((id) => db.prepare("DELETE FROM workspaces WHERE id = ?").bind(id)));
+  return c.json({ deleted: ids.length, more: results.length > PRUNE_MAX });
+});
+
 const memberBody = z.object({
   workspaceId: id,
   userId: id,
   role,
   projectIds: z.array(id).max(50).optional(),
+  /** The member's name in the workspace, instead of the user's (an e2e test that tells a name from an id). */
+  name: z.string().trim().min(1).max(100).optional(),
 });
 
 /**
@@ -168,7 +201,7 @@ devRoutes.post("/member", async (c) => {
   const added = await workspaceStub(c.env, workspaceId).devAddMember({
     userId,
     role: body.data.role,
-    name: user.name ?? user.email,
+    name: body.data.name ?? user.name ?? user.email,
     image: user.image,
     projectIds,
   });

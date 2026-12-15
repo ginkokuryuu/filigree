@@ -437,6 +437,17 @@ export class WorkspaceObject extends DurableObject<Env> {
   }
 
   /**
+   * Dev prune (behind the dev-endpoint guard, local only): closes the open sockets and deletes all of the object's
+   * storage, its alarm included. The caller then deletes the D1 directory row, so nothing reaches the object again.
+   */
+  async devWipe(): Promise<void> {
+    markRoute(this.env, "rpc devWipe", isolateStart.next());
+    for (const ws of this.ctx.getWebSockets()) ws.close(1001, "workspace deleted");
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /**
    * Dev sync log (behind the dev-endpoint guard): the `sync_log` changes of one transaction or one
    * entity, oldest first, at most `DEV_SYNC_LOG_MAX` (`truncated` when there were more). A scan of the
    * log; for tests only.

@@ -346,6 +346,10 @@ describe("dev endpoints", () => {
     expect(noProject.status).toBe(400);
     const badRole = await dev("member", { workspaceId: ws.workspaceId, userId: user, role: "king" });
     expect(badRole.status).toBe(400);
+
+    // A member name of its own, for a test that tells a name from an id.
+    expect((await dev("member", { workspaceId: ws.workspaceId, userId: user, role: "viewer", name: "Bea Okafor" })).status).toBe(200);
+    expect(await objectRows(ws.workspaceId, "SELECT name FROM members WHERE user_id = ?", user)).toEqual([{ name: "Bea Okafor" }]);
   });
 
   it("dev member on an existing member sends visibility to their open socket", async () => {
@@ -489,3 +493,49 @@ type Log = {
   changes: { syncId: number; txId: string; entity: string; entityId: string; action: string }[];
   truncated: boolean;
 };
+
+describe("dev workspace prune", () => {
+  const LOCAL = "http://localhost:8787";
+  const prune = (body: unknown, { origin = LOCAL, config = {} }: { origin?: string; config?: Config } = {}) =>
+    Promise.resolve(
+      app.fetch(
+        new Request(`${origin}/api/dev/workspaces/prune`, {
+          method: "POST",
+          headers: { origin, "content-type": "application/json", "x-filigree-dev-key": KEY },
+          body: JSON.stringify(body),
+        }),
+        devEnv(config),
+      ),
+    );
+  const slugOf = async (workspaceId: string) =>
+    (await env.DB.prepare("SELECT slug FROM workspaces WHERE id = ?").bind(workspaceId).first<{ slug: string }>())?.slug ?? null;
+
+  it("deletes old workspaces with the prefix, their memberships and their object's data; local only", async () => {
+    const prefix = `p${crypto.randomUUID().slice(0, 6)}-`;
+    const owner = uid("owner");
+    const old = await createWorkspace(owner);
+    const fresh = await createWorkspace(owner);
+    const other = await createWorkspace(owner);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE workspaces SET slug = ?, created_at = ? WHERE id = ?").bind(`${prefix}old`, Date.now() - 2 * 3_600_000, old.workspaceId),
+      env.DB.prepare("UPDATE workspaces SET slug = ? WHERE id = ?").bind(`${prefix}fresh`, fresh.workspaceId),
+      env.DB.prepare("UPDATE workspaces SET created_at = ? WHERE id = ?").bind(Date.now() - 2 * 3_600_000, other.workspaceId),
+    ]);
+
+    // Not on another host, nor outside development, nor with a prefix that could hold a LIKE wildcard.
+    expect((await prune({ slugPrefix: prefix, olderThanMs: 3_600_000 }, { origin: ORIGIN })).status).toBe(404);
+    expect((await prune({ slugPrefix: prefix, olderThanMs: 3_600_000 }, { config: { ENVIRONMENT: "staging" } })).status).toBe(404);
+    expect((await prune({ slugPrefix: "%-", olderThanMs: 0 })).status).toBe(400);
+    expect(await slugOf(old.workspaceId)).toBe(`${prefix}old`);
+
+    const res = await prune({ slugPrefix: prefix, olderThanMs: 3_600_000 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ deleted: 1, more: false });
+    expect(await slugOf(old.workspaceId)).toBeNull();
+    expect(await slugOf(fresh.workspaceId)).toBe(`${prefix}fresh`);
+    expect(await slugOf(other.workspaceId)).not.toBeNull();
+    const memberships = await env.DB.prepare("SELECT 1 FROM workspace_memberships WHERE workspace_id = ?").bind(old.workspaceId).all();
+    expect(memberships.results).toEqual([]);
+    expect(await objectRows(old.workspaceId, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'issues'")).toEqual([]);
+  });
+});

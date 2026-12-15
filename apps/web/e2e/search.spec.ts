@@ -5,7 +5,7 @@
 // machine, after every other spec, never retried: playwright.config.ts); the other tests in `chromium`.
 import type { Page } from "@playwright/test";
 import { writeFileSync } from "node:fs";
-import { createIssue, expect, issueRow, openLive, openPerf, PERF_TIMEOUT_MS, perfSeed, personAs, test, type Person } from "./fixtures";
+import { createIssue, devCall, expect, issueRow, openLive, openPerf, PERF_TIMEOUT_MS, perfSeed, personAs, test, type Person } from "./fixtures";
 
 const bar = (page: Page) => page.getByRole("searchbox", { name: "Filter issues" });
 const nav = (page: Page) => page.getByRole("navigation", { name: "Workspace" });
@@ -186,8 +186,10 @@ test.describe("the query bar", () => {
     await expect(nav(a.page).getByRole("link", { name: "Login triage" })).toHaveCount(0);
   });
 
-  test("an owner deletes another member's shared view only after confirming (fix round 2)", async ({ team }) => {
+  test("an owner deletes another member's shared view only after confirming (fix round 2)", async ({ team, request }) => {
     const { a, b } = team;
+    // B's member name differs from their user id, so the dialog is seen to name the member.
+    await devCall(request, "POST", "member", { workspaceId: team.workspaceId, userId: b.userId, role: "member", name: "Bea Okafor" });
     await Promise.all([openLive(a.page, team.issuesUrl), openLive(b.page, team.issuesUrl)]);
     await createIssue(b.page, "Crash on login");
     await typeQuery(b.page, "crash");
@@ -201,7 +203,8 @@ test.describe("the query bar", () => {
     await views(a.page).getByRole("button", { name: "Crashes: view options" }).click();
     await a.page.getByRole("menuitem", { name: "Delete view" }).click();
     const dialog = a.page.getByRole("dialog", { name: "Delete view" });
-    await expect(dialog).toContainText(`shared by ${b.userId}`);
+    await expect(dialog).toContainText("shared by Bea Okafor");
+    await expect(dialog).not.toContainText(b.userId);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(views(b.page).getByRole("link", { name: /^Crashes/ })).toBeVisible();
     await views(a.page).getByRole("button", { name: "Crashes: view options" }).click();
