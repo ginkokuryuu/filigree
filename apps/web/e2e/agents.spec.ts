@@ -101,3 +101,28 @@ test("with no agents, the page says what one is and where to connect it", async 
   await expect(page.getByText("No agents are connected.")).toBeVisible();
   await expect(page.getByText(`${BASE_URL}/mcp`)).toBeVisible();
 });
+
+test("a grant for another workspace is listed there; once the user has left, it reads No access", async ({ team, request }) => {
+  const viewer = team.viewer;
+  await connect(viewer, team, request, "Away agent");
+
+  // The viewer opens a workspace of their own, where the team workspace's grant is for "another" workspace.
+  const own = `own-${team.slug}`;
+  const created = await request.post(`${BASE_URL}/api/workspaces`, {
+    headers: { origin: BASE_URL, cookie: `__Host-filigree_session=${viewer.token}` },
+    data: { name: "Own space", slug: own, firstProject: { key: "OWN", name: "Own" } },
+  });
+  expect(created.status()).toBe(201);
+  const page = viewer.page;
+  await openLive(page, `/w/${own}/settings/agents`);
+  const row = page.getByRole("listitem").filter({ hasText: "Away agent" });
+  await expect(row).toContainText("Read, Write, Delete (what it can do depends on your role there)");
+
+  const removed = await request.delete(`${BASE_URL}/api/w/${team.workspaceId}/members/${viewer.userId}`, {
+    headers: { origin: BASE_URL, cookie: `__Host-filigree_session=${team.a.token}` },
+  });
+  expect(removed.ok()).toBe(true);
+  await page.reload();
+  await expect(row).toContainText("No access (you are no longer a member)");
+  await expect(row).not.toContainText("Read, Write");
+});

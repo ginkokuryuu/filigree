@@ -484,7 +484,7 @@ describe("/api/agents", () => {
     expect(listed.status).toBe(200);
     const { agents } = (await listed.json()) as { agents: Record<string, unknown>[] };
     expect(agents).toEqual([
-      expect.objectContaining({ id: a.grantId, clientId: a.clientId, clientName: "Claude Code", workspaceId: a.workspaceId, scopes: ["read", "write"], redirectHosts: ["127.0.0.1:33418"] }),
+      expect.objectContaining({ id: a.grantId, clientId: a.clientId, clientName: "Claude Code", workspaceId: a.workspaceId, scopes: ["read", "write"], redirectHosts: ["127.0.0.1:33418"], member: true }),
     ]);
 
     // Another user cannot revoke it, and a foreign Origin is refused.
@@ -500,6 +500,29 @@ describe("/api/agents", () => {
     const refreshed = await token({ grant_type: "refresh_token", refresh_token: a.tokens.refresh_token, client_id: a.clientId });
     expect(refreshed.status).toBe(400);
     expect((await del(a.cookie, BASE)).status).toBe(404);
+  });
+
+  it("says whether the user is still a member of each grant's workspace, in no extra KV operation", async () => {
+    const a = await connect();
+    await env.DB.prepare("DELETE FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?").bind(a.workspaceId, a.userId).run();
+    const listed = await call(new Request(`${BASE}/api/agents`, { headers: { cookie: a.cookie } }));
+    const { agents } = (await listed.json()) as { agents: Record<string, unknown>[] };
+    expect(agents).toEqual([expect.objectContaining({ id: a.grantId, workspaceId: a.workspaceId, member: false })]);
+  });
+
+  it("a lookup that fails shows no host and does not fail the list", async () => {
+    const a = await connect();
+    const real = env.OAUTH_KV.get.bind(env.OAUTH_KV);
+    const spy = vi.spyOn(env.OAUTH_KV, "get").mockImplementation(((key: string, ...rest: unknown[]) =>
+      key.startsWith("client:") ? Promise.reject(new Error("kv down")) : (real as (...x: unknown[]) => unknown)(key, ...rest)) as never);
+    try {
+      const listed = await call(new Request(`${BASE}/api/agents`, { headers: { cookie: a.cookie } }));
+      expect(listed.status).toBe(200);
+      const { agents } = (await listed.json()) as { agents: Record<string, unknown>[] };
+      expect(agents[0]).toMatchObject({ id: a.grantId, redirectHosts: [] });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("requires a session", async () => {
@@ -548,7 +571,7 @@ describe("KV operations counted", () => {
 
     kv.reset();
     expect((await call(new Request(`${BASE}/api/agents`, { headers: { cookie } }))).status).toBe(200);
-    expect(kv.counts).toMatchObject({ put: 0, list: 1, delete: 0 }); // listing grants: 1 list (and 1 read per distinct client)
+    expect(kv.counts).toMatchObject({ put: 0, list: 1, delete: 0, get: 2 }); // listing grants: 1 list, 1 read for the grant, 1 per distinct client
 
     kv.reset();
     const grantId = tokens.access_token.split(":")[1]!;

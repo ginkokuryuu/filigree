@@ -21,6 +21,8 @@ interface Grant {
   redirectHosts: string[];
   workspaceId: string | null;
   scopes: string[];
+  /** Whether the user is still in the grant's workspace (from D1). */
+  member: boolean;
   createdAt: number;
 }
 
@@ -56,7 +58,8 @@ export const AgentsPage = observer(function AgentsPage() {
   const workspaces = typeof session === "object" && session !== null ? session.workspaces : [];
   const workspaceName = (id: string | null) =>
     id === null ? "No workspace" : id === workspace.id ? workspace.name : (workspaces.find((w) => w.id === id)?.name ?? "Another workspace");
-  // Only this workspace's members are in the local store; a grant for another one is shown without a role.
+  // Roles live in each workspace's own object and only the open workspace's members are in the local store, so a
+  // grant for another workspace is shown with its scopes and no role (the server says only whether you are still in it).
   const roleIn = (id: string | null) => (id === workspace.id ? store.members.get(user.id)?.role : undefined);
 
   return (
@@ -91,13 +94,20 @@ export const AgentsPage = observer(function AgentsPage() {
                   <span className="text-sm text-ink-2">
                     {workspaceName(g.workspaceId)}
                     {" · "}
-                    {effectiveScopes(g.scopes, roleIn(g.workspaceId)).map((s, i) => (
-                      <span key={s.scope} className={cn(!s.allowed && "text-ink-3")}>
-                        {i > 0 && ", "}
-                        {s.label}
-                        {s.note !== null && ` (${s.note})`}
-                      </span>
-                    ))}
+                    {!g.member ? (
+                      "No access (you are no longer a member)"
+                    ) : (
+                      <>
+                        {effectiveScopes(g.scopes, roleIn(g.workspaceId)).map((s, i) => (
+                          <span key={s.scope} className={cn(!s.allowed && "text-ink-3")}>
+                            {i > 0 && ", "}
+                            {s.label}
+                            {s.note !== null && ` (${s.note})`}
+                          </span>
+                        ))}
+                        {g.workspaceId !== workspace.id && " (what it can do depends on your role there)"}
+                      </>
+                    )}
                   </span>
                 </span>
                 {gone ? (

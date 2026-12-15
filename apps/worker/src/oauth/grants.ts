@@ -4,7 +4,7 @@
 // 1 list + (tokens + 1) deletes, against the Free plan's 1,000 of each a day.
 import { Hono } from "hono";
 import type { Env } from "../env";
-import { requireSession, type SessionVariables } from "../auth/session";
+import { requireSession, WORKSPACES_PER_USER_MAX, type SessionVariables } from "../auth/session";
 
 /** The scopes an agent can hold, in the order they are shown and granted. */
 export const OAUTH_SCOPES = ["read", "write", "delete"] as const;
@@ -58,6 +58,18 @@ function callbackHosts(uris: readonly string[]): string[] {
   return [...out].slice(0, 3);
 }
 
+/** Distinct clients looked up per listing: 1 KV list + this many reads stay under the Free plan's 50 subrequests. */
+export const HOST_LOOKUPS_MAX = 40;
+
+/** The ids of the workspaces the user belongs to (one D1 read). */
+async function memberships(db: D1Database, userId: string): Promise<Set<string>> {
+  const { results } = await db
+    .prepare("SELECT workspace_id FROM workspace_memberships WHERE user_id = ? LIMIT ?")
+    .bind(userId, WORKSPACES_PER_USER_MAX)
+    .all<{ workspace_id: string }>();
+  return new Set(results.map((r) => r.workspace_id));
+}
+
 export const agentRoutes = new Hono<{ Bindings: Env; Variables: SessionVariables }>();
 
 /**
@@ -73,12 +85,25 @@ agentRoutes.get("/", requireSession, async (c) => {
     limit: AGENTS_PAGE,
     ...(cursor !== undefined && CURSOR.test(cursor) ? { cursor } : {}),
   });
-  // The hosts each client's registered callbacks go to (one KV read per distinct client), so a lookalike name shows.
-  const hosts = new Map<string, string[]>();
-  for (const clientId of new Set(page.items.map((g) => g.clientId))) {
-    const client = await helpers.lookupClient(clientId);
-    hosts.set(clientId, callbackHosts(client?.redirectUris ?? []));
-  }
+  // The hosts each client's registered callbacks go to (one KV read per distinct client, so a lookalike name shows), and
+  // the workspaces the user is still in (one D1 read; roles live in each workspace's object, not in D1). The lookups run
+  // together; one that fails, or comes past `HOST_LOOKUPS_MAX` (the Free plan allows 50 subrequests a request, the
+  // list takes 1), gives no host.
+  const clientIds = [...new Set(page.items.map((g) => g.clientId))];
+  const [hostLists, memberOf] = await Promise.all([
+    Promise.all(
+      clientIds.map(async (id, i) => {
+        if (i >= HOST_LOOKUPS_MAX) return [];
+        try {
+          return callbackHosts((await helpers.lookupClient(id))?.redirectUris ?? []);
+        } catch {
+          return [];
+        }
+      }),
+    ),
+    memberships(c.env.DB, c.get("user").id),
+  ]);
+  const hosts = new Map(clientIds.map((id, i) => [id, hostLists[i]!]));
   const agents = page.items
     .map((g) => {
       const meta = (g.metadata ?? {}) as Partial<AgentGrantMetadata>;
@@ -87,6 +112,8 @@ agentRoutes.get("/", requireSession, async (c) => {
         clientId: g.clientId,
         clientName: meta.clientName ?? null,
         redirectHosts: hosts.get(g.clientId) ?? [],
+        // Whether the user is still in the grant's workspace (the MCP tools re-check their role on every call).
+        member: g.metadata && (g.metadata as Partial<AgentGrantMetadata>).workspaceId !== undefined ? memberOf.has((g.metadata as AgentGrantMetadata).workspaceId) : false,
         workspaceId: meta.workspaceId ?? null,
         scopes: g.scope,
         createdAt: g.createdAt,
