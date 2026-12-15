@@ -22,6 +22,7 @@ import { formatActor, parseActor } from "@/lib/actor";
 import { cn } from "@/lib/utils";
 import { PRIORITY_LABELS } from "@/lib/display";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
+import { useAfterFirstPaint } from "@/perf/after-first-paint";
 import { uuidv7 } from "@/sync/sync-client";
 import type { IssueView, WorkspaceStore } from "@/store/workspace-store";
 import { CommentComposer } from "./comment-composer";
@@ -351,3 +352,16 @@ export const IssueActivity = observer(function IssueActivity({ issue }: { issue:
     </section>
   );
 });
+
+/**
+ * The issue's activity one frame after the page around it (perf/after-first-paint.ts, user ruling 2026-12-15):
+ * the page's first frame shows the header, title, description and properties, and the comments and the comment
+ * box come in the next. Nothing about them changes but when: they render in the same place (so the tab and reading
+ * order are the same), a copied comment link scrolls once they are on the page (`IssueActivity`'s own mount
+ * effect), and the comment box mounts with them, so no draft or focus exists before it does. The section is the last
+ * thing in its column, so it grows below what is already shown and moves nothing. Its callers are keyed by issue:
+ * another issue starts again with no activity, never the previous issue's.
+ */
+export function DeferredIssueActivity({ issue }: { issue: IssueView }) {
+  return useAfterFirstPaint() ? <IssueActivity issue={issue} /> : null;
+}

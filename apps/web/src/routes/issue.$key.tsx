@@ -10,7 +10,7 @@ import { useLayoutEffect } from "react";
 import { toast } from "sonner";
 import { FileViewerProvider } from "@/components/issues/attachment-viewer";
 import { AttachmentDropZone, IssueAttachments } from "@/components/issues/attachments";
-import { IssueActivity } from "@/components/issues/issue-activity";
+import { DeferredIssueActivity } from "@/components/issues/issue-activity";
 import { IssueDescription } from "@/components/issues/issue-description";
 import { IssueHeader, IssueStateBanner, IssueTitle } from "@/components/issues/issue-header";
 import { ReadOnlyIssue, useCanEdit } from "@/components/issues/pickers";
@@ -149,9 +149,10 @@ const IssueDetailBody = observer(function IssueDetailBody({ issue, pane }: { iss
                 <aside aria-label="Properties" className={cn("border-y py-5", pane ? "@[45rem]:hidden" : "lg:hidden")}>
                   <PropertiesPanel issue={issue} grid />
                 </aside>
-                {/* Beside the panel, a rule parts the activity from the text; stacked, the properties do. */}
+                {/* Beside the panel, a rule parts the activity from the text; stacked, the properties do. The activity
+                    renders a frame after the rest of the page (DeferredIssueActivity). */}
                 <div className={pane ? "@[45rem]:border-t @[45rem]:pt-6" : "lg:border-t lg:pt-6"}>
-                  <IssueActivity issue={issue} />
+                  <DeferredIssueActivity issue={issue} />
                 </div>
               </div>
             </article>

@@ -1,13 +1,13 @@
 import type { Comment, Member } from "@filigree/domain";
 import type { Op, Transaction } from "@filigree/sync";
 import { observable, runInAction } from "mobx";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMe } from "@/lib/session";
 import { WorkspaceRuntimeProvider, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
-import { IssueActivity } from "./issue-activity";
+import { DeferredIssueActivity, IssueActivity } from "./issue-activity";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -20,7 +20,10 @@ let root: Root;
 let sent: { ops: Op[]; onReject?: (tx: Transaction) => void }[];
 let comments: ReturnType<typeof observable.array<Comment>>;
 
-function render(): void {
+/** The runtime the last `render` made, to render again under it. */
+let runtime: WorkspaceRuntime;
+
+function render(content: ReactNode = <IssueActivity issue={issue} />): void {
   setMe({
     user: { id: me.userId, name: me.name, email: "ana@example.com", image: null },
     workspaces: [{ id: "w1", name: "Team", slug: "team" }],
@@ -36,7 +39,7 @@ function render(): void {
     projects: new Map(),
     projectMembers: new Map(),
   };
-  const runtime = {
+  runtime = {
     workspace: { id: "w1", name: "Team", slug: "team" },
     user: { id: me.userId, name: me.name, email: "ana@example.com", image: null },
     store,
@@ -50,10 +53,15 @@ function render(): void {
   act(() =>
     root.render(
       <WorkspaceRuntimeProvider runtime={runtime}>
-        <IssueActivity issue={issue} />
+        {content}
       </WorkspaceRuntimeProvider>,
     ),
   );
+}
+
+/** Renders `content` again under the same runtime (as a React update, not a new mount). */
+function rerender(content: ReactNode): void {
+  act(() => root.render(<WorkspaceRuntimeProvider runtime={runtime}>{content}</WorkspaceRuntimeProvider>));
 }
 
 /** Types `text` into a textarea as a user would (React tracks the value through the native setter). */
@@ -117,5 +125,98 @@ describe("issue activity", () => {
     expect(field("Edit comment")).toBeNull();
     reject(0);
     expect(field("Edit comment").value).toBe("Second");
+  });
+});
+
+describe("the activity a frame after the page (perf-headroom round 2)", () => {
+  /** The rAF callbacks requested, and the tasks (MessageChannel messages) posted, not yet run. */
+  let frameCallbacks: FrameRequestCallback[] = [];
+  let tasks: (() => void)[] = [];
+  /** The browser paints a frame (its rAF callbacks, then its rendering), then runs the tasks queued after it. */
+  const frame = () => {
+    const callbacks = frameCallbacks;
+    frameCallbacks = [];
+    for (const cb of callbacks) cb(performance.now());
+    const queued = tasks;
+    tasks = [];
+    act(() => {
+      for (const task of queued) task();
+    });
+  };
+  class FakeChannel {
+    port1: { onmessage: (() => void) | null; close: () => void } = { onmessage: null, close: () => {} };
+    port2 = { postMessage: () => tasks.push(() => this.port1.onmessage?.()) };
+  }
+  beforeEach(() => {
+    frameCallbacks = [];
+    tasks = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frameCallbacks.push(cb));
+    vi.stubGlobal("MessageChannel", FakeChannel);
+  });
+  let cleanupScroll = () => {};
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.location.hash = "";
+    cleanupScroll();
+    cleanupScroll = () => {};
+  });
+
+  const section = () => host.querySelector("section h2");
+  const otherIssue = { ...issue, id: "i2" } as IssueView;
+
+  it("is not in the page's first commit, and appears in the frame after it", () => {
+    render(<DeferredIssueActivity issue={issue} />);
+    expect(section()).toBeNull();
+    expect(field("Comment")).toBeNull();
+    // The rAF of the frame that paints the page has run, but not the task after it: still not there.
+    const callbacks = frameCallbacks;
+    frameCallbacks = [];
+    for (const cb of callbacks) cb(performance.now());
+    expect(section()).toBeNull();
+    // The first task after that frame: the activity and the comment box render.
+    const queued = tasks;
+    tasks = [];
+    act(() => {
+      for (const task of queued) task();
+    });
+    expect(section()?.textContent).toBe("Activity");
+    expect(field("Comment")).not.toBeNull();
+  });
+
+  it("another issue starts again without activity, never showing the previous issue's", () => {
+    render(<DeferredIssueActivity key={issue.id} issue={issue} />);
+    frame();
+    expect(section()).not.toBeNull();
+    // Keyed by issue (as IssueDetail is): the next issue's first commit has no activity at all.
+    rerender(<DeferredIssueActivity key={otherIssue.id} issue={otherIssue} />);
+    expect(section()).toBeNull();
+    frame();
+    expect(section()).not.toBeNull();
+  });
+
+  it("brings a linked comment into view once the activity is on the page", () => {
+    const comment: Comment = { id: "c9", issueId: "i1", projectId: "p1", authorId: "u1", via: null, body: "Here", createdAt: 2, updatedAt: 2 };
+    window.location.hash = "#comment-c9";
+    const scrolled: string[] = [];
+    // jsdom has no scrollIntoView: one that records which element it was asked of.
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.id);
+    };
+    cleanupScroll = () => delete (Element.prototype as Partial<Element>).scrollIntoView;
+    render(<DeferredIssueActivity issue={issue} />);
+    act(() => runInAction(() => comments.push(comment)));
+    expect(scrolled).toEqual([]);
+    frame();
+    expect(host.querySelector("#comment-c9")).not.toBeNull();
+    expect(scrolled).toEqual(["comment-c9"]);
+  });
+
+  it("does nothing after it is gone (unmounted before the frame)", () => {
+    const error = vi.spyOn(console, "error");
+    render(<DeferredIssueActivity issue={issue} />);
+    act(() => root.unmount());
+    frame();
+    expect(error).not.toHaveBeenCalled();
+    root = createRoot(host);
   });
 });
