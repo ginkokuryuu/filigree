@@ -484,7 +484,7 @@ describe("/api/agents", () => {
     expect(listed.status).toBe(200);
     const { agents } = (await listed.json()) as { agents: Record<string, unknown>[] };
     expect(agents).toEqual([
-      expect.objectContaining({ id: a.grantId, clientId: a.clientId, clientName: "Claude Code", workspaceId: a.workspaceId, scopes: ["read", "write"] }),
+      expect.objectContaining({ id: a.grantId, clientId: a.clientId, clientName: "Claude Code", workspaceId: a.workspaceId, scopes: ["read", "write"], redirectHosts: ["127.0.0.1:33418"] }),
     ]);
 
     // Another user cannot revoke it, and a foreign Origin is refused.
@@ -548,7 +548,7 @@ describe("KV operations counted", () => {
 
     kv.reset();
     expect((await call(new Request(`${BASE}/api/agents`, { headers: { cookie } }))).status).toBe(200);
-    expect(kv.counts).toMatchObject({ put: 0, list: 1, delete: 0 }); // listing grants: 1 list
+    expect(kv.counts).toMatchObject({ put: 0, list: 1, delete: 0 }); // listing grants: 1 list (and 1 read per distinct client)
 
     kv.reset();
     const grantId = tokens.access_token.split(":")[1]!;

@@ -45,11 +45,24 @@ const GRANT_ID = /^[A-Za-z0-9_-]{16}$/;
 /** KV cursors are opaque; this only bounds what is passed on. */
 const CURSOR = /^[\x21-\x7e]{1,1024}$/;
 
+/** The distinct hosts (with port) of a client's registered redirect URIs, at most 3, as the consent page names them. */
+function callbackHosts(uris: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const u of uris) {
+    try {
+      out.add(new URL(u).host);
+    } catch {
+      // A registered URI that does not parse is not shown.
+    }
+  }
+  return [...out].slice(0, 3);
+}
+
 export const agentRoutes = new Hono<{ Bindings: Env; Variables: SessionVariables }>();
 
 /**
  * The signed-in user's agent grants, `AGENTS_PAGE` at a time (`cursor` for the next page): each grant's id, client,
- * the client name and workspace it was approved with, its scopes and its times (seconds since the epoch). A grant
+ * the client name and workspace it was approved with, the hosts its callbacks go to, its scopes and its times (seconds since the epoch). A grant
  * whose code was never exchanged is listed too, until its 10 minutes end.
  */
 agentRoutes.get("/", requireSession, async (c) => {
@@ -60,6 +73,12 @@ agentRoutes.get("/", requireSession, async (c) => {
     limit: AGENTS_PAGE,
     ...(cursor !== undefined && CURSOR.test(cursor) ? { cursor } : {}),
   });
+  // The hosts each client's registered callbacks go to (one KV read per distinct client), so a lookalike name shows.
+  const hosts = new Map<string, string[]>();
+  for (const clientId of new Set(page.items.map((g) => g.clientId))) {
+    const client = await helpers.lookupClient(clientId);
+    hosts.set(clientId, callbackHosts(client?.redirectUris ?? []));
+  }
   const agents = page.items
     .map((g) => {
       const meta = (g.metadata ?? {}) as Partial<AgentGrantMetadata>;
@@ -67,6 +86,7 @@ agentRoutes.get("/", requireSession, async (c) => {
         id: g.id,
         clientId: g.clientId,
         clientName: meta.clientName ?? null,
+        redirectHosts: hosts.get(g.clientId) ?? [],
         workspaceId: meta.workspaceId ?? null,
         scopes: g.scope,
         createdAt: g.createdAt,
