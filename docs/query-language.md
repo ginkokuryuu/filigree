@@ -54,8 +54,8 @@ client predicate and the SQL compiler only compare those, so they cannot disagre
 
 - **Names.** Matching is case-insensitive. `project:` matches a project key. `state:` matches every state of that name
   in every project. Label names are NFC-normalised (`labelNameKey`). `assignee:`/`reporter:` match a member's display
-  name (NFC, case-insensitive) or its first word when exactly one member has it; an ambiguous or unknown name matches
-  nothing. `me` is the signed-in user. An unknown name yields an empty ID list, which matches nothing (under `-` it
+  name (NFC, case-insensitive) or, when no member's full name is that, its first word when exactly one member has it
+  (members "Sam" and "Sam Lee": `Sam` is Sam); an ambiguous or unknown name matches nothing. `me` is the signed-in user. An unknown name yields an empty ID list, which matches nothing (under `-` it
   matches everything, as negation should).
 - **Priority.** `none` 0, `urgent` 1, `high` 2, `medium` 3, `low` 4, as in the domain scale; an unknown name matches nothing.
 - **`empty`.** `assignee: empty` is an issue with no assignee; `label: empty` an issue with no labels; `priority: empty`
@@ -142,7 +142,7 @@ prefix term (`cach` lists what `cach*` would), so a word finds its issues before
 
 ### Server search
 
-The search API (Task 3.6) adds two CPU guards of its own, below the parser's caps. The client compiler has neither.
+The search API (Task 3.6) adds CPU guards of its own, below the parser's caps. The client compiler has none of them.
 `archived=only` (Task 3.7) limits a search to archived issues and archived projects' issues (`i.archived_at IS NOT
 NULL` or the project archived), paged as any search.
 
@@ -153,11 +153,19 @@ NULL` or the project archived), paged as any search.
   `label: empty` lookup (so `label: a, empty` is two), each issue-key term (`WEB-12`, `WEB-1*`) wherever it is, and
   each free-text group under `not` or `or` (`-cache -sync` is two, `-(cache sync)` one). Free text in the
   top-level AND ranks through the FTS5 join and costs nothing; structured fields compare columns and cost nothing.
-  The guard counts as if every label and project key the query names existed (`worstCaseCost`), so the answer is
-  the same for every caller. More is a 400
+  The Worker's guard counts as if every name the query uses existed and no structured clause folded to a constant
+  (`worstCaseCost`: every label and key project resolves; every `project:`, `state:`, `assignee:`, `reporter:`,
+  `priority:` and date clause, relative ranges included, is taken as a real test), so the answer is the same for every
+  caller and an upper bound of the real count. The host then counts the resolved query itself (`costlyClauses`) and
+  refuses over the cap too. More is a 400
   `{ error: { message: "Server search allows at most 2 label filters, issue keys or negated/alternative text terms", offset: 0 } }`.
+- `SERVER_SEARCH_MIN_PREFIX` (3): a free-text prefix term needs at least 3 characters in the token its `*` applies to
+  (`con*`, not `co*`; `foo-ba*` is short too). FTS5 merges every token a prefix starts, and the costly-clause count
+  sees none of it. An issue-key prefix (`WEB-1*`) is exempt: it counts as a costly clause. The web app's live bar,
+  which filters in memory, is not held to it. Less is a 400
+  `{ error: { message: "Server search needs at least 3 characters before * (in \"co*\")", offset: 0 } }`.
 
-The AST carries no source offsets, so both errors are at offset 0. The Worker route checks them before any object
+The AST carries no source offsets, so these errors are at offset 0. The Worker route checks them before any object
 request and the object checks them again before compiling.
 
 ## Errors

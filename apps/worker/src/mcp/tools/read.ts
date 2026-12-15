@@ -13,7 +13,7 @@ import {
   type SearchFailure,
 } from "../../workspace/cross-project";
 import { LIST_PAGE_SIZE, ISSUE_PAGE_SIZE } from "../../workspace/reads";
-import { SERVER_SEARCH_MAX_COSTLY_CLAUSES, SERVER_SEARCH_MAX_TERMS, serverSearchGuard } from "../../workspace/search";
+import { SERVER_SEARCH_MAX_COSTLY_CLAUSES, SERVER_SEARCH_MAX_TERMS, SERVER_SEARCH_MIN_PREFIX, serverSearchGuard } from "../../workspace/search";
 import { ToolError } from "../scope";
 import { decodeCursor, defineTool, encodeCursor, fingerprint, ok, unwrap, UNTRUSTED, type ToolDef } from "./common";
 
@@ -49,7 +49,7 @@ const searchIssues = defineTool({
     "project:, state:, assignee:, reporter:, label:, priority: (none, urgent, high, medium, low), created:, updated:. Values are comma lists (`state: Todo, \"In Progress\"`);",
     "`me` and `empty` work as values (`assignee: me`, `label: empty`); a leading `-` negates (`-state: Done`); `or` and parentheses group; dates take",
     "`>now-7d`, `<2026-01-01`, `2026-01-01..2026-02-01`. Names match case-insensitively.",
-    `Limits: ${QUERY_MAX_LENGTH} characters and ${SERVER_SEARCH_MAX_TERMS} terms, at most ${SERVER_SEARCH_MAX_COSTLY_CLAUSES} label filters, issue keys or negated/or'ed text terms; free-text paging stops after 500 results (\`capped\`).`,
+    `Limits: ${QUERY_MAX_LENGTH} characters and ${SERVER_SEARCH_MAX_TERMS} terms, at most ${SERVER_SEARCH_MAX_COSTLY_CLAUSES} label filters, issue keys or negated/or'ed text terms, at least ${SERVER_SEARCH_MIN_PREFIX} characters before a prefix *; free-text paging stops after 500 results (\`capped\`).`,
     "Returns { issues: [{ key, id, title, stateId, assigneeId, priority, updatedAt, archived }], nextCursor, capped }. get_issue gives an issue's names, labels, comments and history; list_workflow_states and list_members name the ids.",
     UNTRUSTED,
   ].join(" "),

@@ -19,7 +19,16 @@ import {
 } from "../src/workspace/cross-project";
 import { migrate } from "../src/workspace/migrate";
 import { WORKSPACE_MIGRATIONS } from "../src/workspace/schema";
-import { SERVER_SEARCH_MAX_COSTLY_CLAUSES, SERVER_SEARCH_MAX_TERMS, type FacetCount, type HostCursor, type HostSearchPage, type SearchIssue } from "../src/workspace/search";
+import {
+  resolvedRefusal,
+  SERVER_SEARCH_MAX_COSTLY_CLAUSES,
+  SERVER_SEARCH_MAX_TERMS,
+  SERVER_SEARCH_MIN_PREFIX,
+  type FacetCount,
+  type HostCursor,
+  type HostSearchPage,
+  type SearchIssue,
+} from "../src/workspace/search";
 import { addMember, addProject, createWorkspace, okSubmit, ORIGIN, signIn, undoV9, type Stub } from "./helpers";
 
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
@@ -357,6 +366,42 @@ describe("search API", () => {
     expect(await searchAcrossProjects(env, ws.workspaceId, actor, ast(over[0]!), { projectIds: null, cursor: null })).toEqual(refusal);
     // The client compiler has no such cap: the same query compiles for the local store.
     expect(compileToPredicate(resolveQuery(ast(over[0]!), { me: ws.owner, now: Date.now(), projectsByKey: new Map(), membersByName: new Map(), statesByName: new Map(), labelsByName: new Map() }), { tokensOf: () => ({ title: [], description: [], all: new Set() }), includeArchived: false })).toBeTypeOf("function");
+  });
+
+  it("a structured clause that resolves to nothing hides no costly clause (final review C-I1)", async () => {
+    const ws = await setup();
+    await insertIssues(ws, [{ title: "Widget" }]);
+    const message = `Server search allows at most ${SERVER_SEARCH_MAX_COSTLY_CLAUSES} label filters, issue keys or negated/alternative text terms`;
+    // The review's shapes: an unknown project, state or member, or a range reversed at some `now`, used to fold the
+    // group's lookups out of the count.
+    for (const q of ["(project: NOPE -label: a -label: b -label: c) or widget", "-(state: Nosuch -label: a -label: b -label: c)", "(created: now-30d..now-1m label: a label: b label: c) or x"]) {
+      expect(worstCaseCost(ast(q)), q).toBeGreaterThan(SERVER_SEARCH_MAX_COSTLY_CLAUSES);
+      const res = await get(ws, "search", { q });
+      expect(res.status, q).toBe(400);
+      expect(await res.json(), q).toEqual({ error: { message, offset: 0 } });
+    }
+    // The host counts the resolved query itself too, the exact count of what it would run.
+    const resolved = resolveQuery(ast("-label: a -label: b -label: c"), { me: "u", now: 0, projectsByKey: new Map(), membersByName: new Map(), statesByName: new Map(), labelsByName: new Map([["a", "la"], ["b", "lb"], ["c", "lc"]]) });
+    expect(resolvedRefusal(resolved)).toEqual({ error: "too_costly", message, offset: 0 });
+    expect(resolvedRefusal(resolveQuery(ast("-label: a -label: zz"), { me: "u", now: 0, projectsByKey: new Map(), membersByName: new Map(), statesByName: new Map(), labelsByName: new Map([["a", "la"]]) }))).toBeNull();
+  });
+
+  it(`server search needs ${SERVER_SEARCH_MIN_PREFIX} characters before a prefix *, before and in the object (final review C-I2)`, async () => {
+    const ws = await setup();
+    await insertIssues(ws, [{ title: "Important widget" }]);
+    for (const [q, term] of [["im*", "im*"], ["widget -a*", "a*"], ["(x or wid-ge*)", "wid-ge*"], ["é*", "é*"]] as const) {
+      const message = `Server search needs at least ${SERVER_SEARCH_MIN_PREFIX} characters before * (in "${term}")`;
+      for (const path of ["search", "facets"]) {
+        const res = await get(ws, path, { q, field: "state" });
+        expect(res.status, `${path} ${q}`).toBe(400);
+        expect(await res.json(), `${path} ${q}`).toEqual({ error: { message, offset: 0 } });
+      }
+      expect(await ws.stub.search(as(ws.owner), ast(q), { projectIds: null, cursor: null }), q).toEqual({ error: "too_costly", message, offset: 0 });
+    }
+    // Three characters, a whole word, and an issue-key prefix (a costly clause of its own) run.
+    expect(ids((await searchPage(ws, "imp*")).issues)).toHaveLength(1);
+    expect(ids((await searchPage(ws, "widget im")).issues)).toHaveLength(0);
+    for (const q of ["WEB-1*", "w-1*"]) expect((await get(ws, "search", { q })).status, q).toBe(200);
   });
 
   it("a bad cursor answers 400", async () => {

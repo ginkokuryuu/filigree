@@ -51,21 +51,27 @@ const DAY = 24 * HOUR;
 
 const nameKey = (s: string): string => s.trim().normalize("NFC").toLowerCase();
 
-/** Index members by full display name and by first word (NFC, lowercased). More than one ID under a key means ambiguous. */
+/**
+ * Index members by full display name and by first word (NFC, lowercased). A full name wins over a first word: members
+ * "Sam" and "Sam Lee" give `sam` to Sam alone (final review C-I3). A first word counts only where no full name is that
+ * key. More than one ID under a key means ambiguous: two "Sam"s, or "Sam Lee" and "Sam Park" under `sam`.
+ */
 export function memberNameIndex(members: ReadonlyArray<{ id: string; name: string }>): Map<string, string[]> {
-  const index = new Map<string, string[]>();
-  const add = (key: string, id: string) => {
+  const full = new Map<string, string[]>();
+  const first = new Map<string, string[]>();
+  const add = (index: Map<string, string[]>, key: string, id: string) => {
     if (!key) return;
     const ids = index.get(key);
     if (!ids) index.set(key, [id]);
     else if (!ids.includes(id)) ids.push(id);
   };
   for (const m of members) {
-    const full = nameKey(m.name);
-    add(full, m.id);
-    add(full.split(/\s+/)[0] ?? "", m.id);
+    const name = nameKey(m.name);
+    add(full, name, m.id);
+    add(first, name.split(/\s+/)[0] ?? "", m.id);
   }
-  return index;
+  for (const [key, ids] of first) if (!full.has(key)) full.set(key, ids);
+  return full;
 }
 
 function daysIn(y: number, m0: number): number {

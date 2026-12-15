@@ -221,10 +221,39 @@ export function costlyClauses(q: ResolvedQuery): number {
   return costOf(topClauses(q, { join: [] }));
 }
 
+/** A structured leaf that compiles to no constant in either polarity: what `worstCaseCost` puts in place of each. */
+function opaque(q: ResolvedQuery): ResolvedQuery {
+  const SOME = ["worst-case"];
+  switch (q.kind) {
+    case "and":
+    case "or":
+      return { kind: q.kind, children: q.children.map(opaque) };
+    case "not":
+      return { kind: "not", child: opaque(q.child) };
+    case "project":
+    case "state":
+    case "reporter":
+      return { kind: q.kind, ids: SOME };
+    case "assignee":
+      return { kind: "assignee", ids: SOME, none: q.none };
+    case "priority":
+      return { kind: "priority", values: [0] };
+    case "date":
+      return { kind: "date", field: q.field, ranges: [{ from: 0, to: 1 }] };
+    case "label":
+    case "text":
+      return q; // their cost is resolved below from the names themselves
+  }
+}
+
 /**
- * `costlyClauses` of the query resolved as if every label and project key it names existed: the most subqueries
- * it can compile to, whoever asks. The server checks this before resolving (the Worker cannot resolve), so the
- * answer never depends on which labels or projects exist or are visible.
+ * `costlyClauses` of the query as if every name it uses existed and no structured clause folded to a constant: the
+ * most subqueries it can compile to, whoever asks and whenever. Every label and every issue key's project resolves;
+ * every `project:`, `state:`, `assignee:`, `reporter:`, `priority:` and date clause (relative ranges included, whatever
+ * `now` is) becomes a column test, true for some issues and false for others. Constant folding only ever removes costly
+ * clauses (a FALSE in an `and`, a TRUE in an `or`), so no resolution counts more (final review C-I1: an unknown
+ * `state:` folded a group of label clauses out of the count). The Worker checks this before any object request; the
+ * object then counts the resolved query itself (`costlyClauses`), which this bounds.
  */
 export function worstCaseCost(ast: QueryNode): number {
   const labels = new Map<string, string>();
@@ -250,7 +279,7 @@ export function worstCaseCost(ast: QueryNode): number {
   };
   walk(ast);
   const ctx: ResolveContext = { me: "", now: 0, projectsByKey: projects, membersByName: new Map(), statesByName: new Map(), labelsByName: labels };
-  return costlyClauses(resolveQuery(ast, ctx));
+  return costlyClauses(opaque(resolveQuery(ast, ctx)));
 }
 
 /** Whether the query has free text anywhere (a term with tokens or a key): it then needs the FTS5 index. */

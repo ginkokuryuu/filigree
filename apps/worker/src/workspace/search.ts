@@ -10,7 +10,9 @@ import { formatIssueKey, labelNameKey, type Issue, type Role } from "@filigree/d
 import {
   compileFacetSql,
   compileToSql,
+  costlyClauses,
   hasFreeText,
+  KEY_TERM,
   memberNameIndex,
   resolveQuery,
   SEARCH_MAX_OFFSET,
@@ -22,6 +24,7 @@ import {
   type ResolvedQuery,
   type SearchPaging,
   queryTerms,
+  tokenize,
   worstCaseCost,
 } from "@filigree/query";
 import type { Actor } from "@filigree/sync";
@@ -85,23 +88,71 @@ export const SERVER_SEARCH_MAX_COSTLY_CLAUSES = 2;
 export const SERVER_SEARCH_MAX_TERMS = 12;
 
 /**
- * The parse-style error for a query over SERVER_SEARCH_MAX_TERMS or SERVER_SEARCH_MAX_COSTLY_CLAUSES, or null.
- * Costly clauses are counted as if every label and project key named existed, so the answer is the same for every
- * caller. The AST carries no source offsets, so the offset is 0 (the start of the query), not the extra term's.
+ * The fewest characters (code points of the token the `*` applies to) a free-text prefix term needs in server search
+ * (final review C-I2). FTS5 has no prefix index here, so a prefix merges the doclists of every token it starts: at 5,000
+ * issues `a*` measured several times the at-cap worst, while every 3-letter stem timed stays under the design line
+ * (search.timing.ts). Counted 0 by the costly-clause guard, a short prefix needs a rule of its own. The client's live bar
+ * filters in memory and is not held to it. An issue-key prefix (`WEB-1*`) is exempt: each counts as a costly clause.
+ */
+export const SERVER_SEARCH_MIN_PREFIX = 3;
+
+/** The first free-text prefix term whose last token is shorter than `SERVER_SEARCH_MIN_PREFIX`, or null. */
+function shortPrefix(ast: QueryNode): string | null {
+  switch (ast.kind) {
+    case "and":
+    case "or":
+      for (const c of ast.children) {
+        const found = shortPrefix(c);
+        if (found !== null) return found;
+      }
+      return null;
+    case "not":
+      return shortPrefix(ast.child);
+    case "field":
+      return null;
+    case "text":
+      for (const term of ast.terms) {
+        if (!term.endsWith("*") || KEY_TERM.test(term)) continue;
+        const last = tokenize(term.slice(0, -1)).at(-1);
+        if (last !== undefined && [...last].length < SERVER_SEARCH_MIN_PREFIX) return term;
+      }
+      return null;
+  }
+}
+
+/**
+ * The parse-style error for a query over SERVER_SEARCH_MAX_TERMS or SERVER_SEARCH_MAX_COSTLY_CLAUSES, or with a prefix
+ * term under SERVER_SEARCH_MIN_PREFIX, or null. Costly clauses are counted as if every name the query uses existed and
+ * no structured clause folded away (`worstCaseCost`), so the answer is the same for every caller and an upper bound of
+ * what the host then counts. The AST carries no source offsets, so the offset is 0 (the start of the query), not the
+ * extra term's.
  */
 export function serverSearchGuard(ast: QueryNode): { message: string; offset: number } | null {
   if (queryTerms(ast) > SERVER_SEARCH_MAX_TERMS) return { message: `Server search allows at most ${SERVER_SEARCH_MAX_TERMS} terms`, offset: 0 };
+  const short = shortPrefix(ast);
+  if (short !== null) {
+    return { message: `Server search needs at least ${SERVER_SEARCH_MIN_PREFIX} characters before * (in "${short}")`, offset: 0 };
+  }
   if (worstCaseCost(ast) <= SERVER_SEARCH_MAX_COSTLY_CLAUSES) return null;
-  return {
-    message: `Server search allows at most ${SERVER_SEARCH_MAX_COSTLY_CLAUSES} label filters, issue keys or negated/alternative text terms`,
-    offset: 0,
-  };
+  return tooCostly;
 }
+
+const tooCostly = {
+  message: `Server search allows at most ${SERVER_SEARCH_MAX_COSTLY_CLAUSES} label filters, issue keys or negated/alternative text terms`,
+  offset: 0,
+};
 
 const costlyRefusal = (ast: QueryNode): SearchRefusal | null => {
   const over = serverSearchGuard(ast);
   return over === null ? null : { error: "too_costly", ...over };
 };
+
+/**
+ * The host's own count of the resolved query (final review C-I1): exactly the subqueries the statement will run. The
+ * Worker's `worstCaseCost` bounds it, so this refuses only if that bound were ever wrong; it costs no I/O.
+ */
+export const resolvedRefusal = (resolved: ResolvedQuery): SearchRefusal | null =>
+  costlyClauses(resolved) > SERVER_SEARCH_MAX_COSTLY_CLAUSES ? { error: "too_costly", ...tooCostly } : null;
 
 /** Search pages include archived issues (the "Include archived" path); deleted ones never (Task 3.8). */
 const INCLUDE_ARCHIVED = true;
@@ -180,6 +231,8 @@ export function searchHost(sql: SqlStorage, actor: Actor, role: Role, ast: Query
   if (tooCostly !== null) return tooCostly;
   if (cursor !== null && !isHostCursor(cursor)) return { error: "bad_cursor" };
   const { resolved, projectIds, keys } = prepare(sql, actor, role, ast, opts.projectIds);
+  const recount = resolvedRefusal(resolved);
+  if (recount !== null) return recount;
   const mode = searchPaging(resolved);
   if (cursor !== null && cursor.kind !== mode) return { error: "bad_cursor" };
   if (projectIds.length === 0) return { mode, issues: [], ranks: null, full: false };
@@ -222,6 +275,8 @@ export function facetsHost(sql: SqlStorage, actor: Actor, role: Role, ast: Query
   const tooCostly = costlyRefusal(ast);
   if (tooCostly !== null) return tooCostly;
   const { resolved, projectIds } = prepare(sql, actor, role, ast, opts.projectIds);
+  const recount = resolvedRefusal(resolved);
+  if (recount !== null) return recount;
   if (projectIds.length === 0) return { counts: [] };
   const refusal = ftsRefusal(sql, resolved);
   if (refusal !== null) return refusal;

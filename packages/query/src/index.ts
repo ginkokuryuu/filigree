@@ -1,6 +1,6 @@
 export * from "./ast";
 export { parseQuery, queryTerms, QUERY_MAX_LENGTH, QUERY_MAX_TERMS } from "./parse";
-export { resolveQuery, memberNameIndex, EPOCH_MIN, EPOCH_MAX } from "./resolve";
+export { resolveQuery, memberNameIndex, EPOCH_MIN, EPOCH_MAX, KEY_TERM } from "./resolve";
 export type { ResolveContext, ResolvedQuery, ResolvedTerm, DateRange, IssueKeyAlt } from "./resolve";
 export { compileToPredicate, compileTerm } from "./compile-client";
 export type { QueryIssue, IssueTokens, CompileOptions, IssuePredicate, CompiledTerm } from "./compile-client";

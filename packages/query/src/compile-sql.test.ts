@@ -355,6 +355,55 @@ describe("costlyClauses and worstCaseCost", () => {
     expect(both / checked).toBeGreaterThan(0.05);
     expect(costly / checked).toBeGreaterThan(0.5);
   });
+
+  it("a structured clause that folds to a constant hides no costly clause from worstCaseCost (final review C-I1)", () => {
+    // The review's probes: an unknown state, project or member, or a reversed relative range, folded the group's label
+    // and text lookups out of the old worst case.
+    const labels10 = Array.from({ length: 10 }, (_, i) => `-label: l${i}`).join(" ");
+    const labelled = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`l${i}`, `id-l${i}`]));
+    const wide: ResolveContext = { ...ctx, labelsByName: new Map(Object.entries(labelled(10))) };
+    for (const [q, real] of [
+      [`(project: WEB ${labels10}) or imp`, 11],
+      [`-(state: Open ${labels10})`, 10],
+      ["(assignee: bo label: l0 label: l1 label: l2 label: l3 label: l4) or (state: open label: l5 label: l6 label: l7 label: l8)", 9],
+      ["(created: now-30d..now-1m label: l0 label: l1 label: l2) or x", 4],
+    ] as const) {
+      const r = parseQuery(q);
+      if (!r.ok) throw new Error(q);
+      const resolved = resolveQuery(r.ast, { ...wide, statesByName: new Map([["open", ["s-open"]]]), now: Date.UTC(2026, 2, 5) });
+      expect(costlyClauses(resolved), q).toBe(real);
+      expect(worstCaseCost(r.ast), q).toBeGreaterThanOrEqual(real);
+    }
+  });
+
+  it("is an upper bound of the resolved count, over random queries with structured clauses that may fold", () => {
+    // Pieces that resolve to nothing in some contexts (an unknown state, project, member or priority; a relative range
+    // that is empty at some times), beside the costly pieces and the operators that fold them.
+    const FOLDING = ["state: Todo", "state: open", "project: WEB", "project: NOPE", "assignee: bo", "reporter: nobody", "priority: bogus",
+      "created: now-30d..now-1m", "updated: now-1m..now-30d", "-state: done", "(", ")", "or", "-"];
+    const pieces = [...PIECES, ...COST_PIECES, ...FOLDING];
+    const contexts: ResolveContext[] = [
+      ctx,
+      { ...ctx, now: Date.UTC(2026, 2, 5) },
+      { ...ctx, now: 0, statesByName: new Map(), membersByName: new Map(), projectsByKey: new Map() },
+      { ...ctx, labelsByName: new Map(), statesByName: new Map([["todo", ["s-todo"]]]) },
+    ];
+    let checked = 0;
+    let folded = 0;
+    for (const q of [...randomQueries(21, 3000, " ", pieces), ...randomQueries(22, 1500, "", pieces)]) {
+      const r = parseQuery(q);
+      if (!r.ok) continue;
+      const worst = worstCaseCost(r.ast);
+      for (const c of contexts) {
+        const real = costlyClauses(resolveQuery(r.ast, c));
+        expect(real, `${q} (now ${c.now})`).toBeLessThanOrEqual(worst);
+        if (real < worst) folded++;
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(4000);
+    expect(folded).toBeGreaterThan(100); // the contexts do fold clauses away: the bound is tested, not idle
+  });
 });
 
 describe("compileFacetSql", () => {

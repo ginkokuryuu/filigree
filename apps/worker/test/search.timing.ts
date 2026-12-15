@@ -238,3 +238,41 @@ describe("search RPC CPU at both caps", { retry: 2, timeout: 60_000 }, () => {
     });
   }
 });
+
+// Final review C-I2: server search refuses a prefix shorter than SERVER_SEARCH_MIN_PREFIX (3) before `*`, since FTS5 merges
+// the doclists of every token a prefix starts (no prefix index): at 5,000 issues `a*` measured several times the at-cap
+// worst. These time the 3-letter stems that start the most issues' tokens in the seed's vocabulary, alone (bm25 ranks every
+// match), all 12 at the term cap, 2 of them negated (the costly-clause cap) beside 10 more, and one beside all-pass filler.
+// Held to the 10 ms limit like the other at-cap shapes; the report gives each against the 7 ms design line.
+function commonStems(n: number): string[] {
+  const issuesOf = new Map<string, number>();
+  for (const issue of seed.issues) {
+    const stems = new Set<string>();
+    for (const token of `${issue.title} ${issue.description}`.toLowerCase().split(/[^a-z0-9]+/)) if (token.length >= 3) stems.add(token.slice(0, 3));
+    for (const s of stems) issuesOf.set(s, (issuesOf.get(s) ?? 0) + 1);
+  }
+  return [...issuesOf].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, n).map(([s]) => s);
+}
+
+describe("search RPC CPU with 3-letter prefixes (final review C-I2)", { retry: 2, timeout: 60_000 }, () => {
+  const stems = commonStems(SERVER_SEARCH_MAX_TERMS);
+  const filler = ["created: >2025-01-01", "-reporter: me", "updated: <2030-01-01", "-assignee: me", "created: <2030-01-01", "updated: >2025-01-01"];
+  const shapes = [
+    ...stems.slice(0, 5).map((s) => `${s}*`),
+    stems.map((s) => `${s}*`).join(" "),
+    [...stems.slice(0, SERVER_SEARCH_MAX_COSTLY_CLAUSES).map((s) => `-${s}*`), ...stems.slice(SERVER_SEARCH_MAX_COSTLY_CLAUSES).map((s) => `${s}*`)].join(" "),
+    `${stems[0]}* ${Array.from({ length: SERVER_SEARCH_MAX_TERMS - 1 }, (_, i) => filler[i % filler.length]).join(" ")}`,
+  ];
+  for (const q of shapes) {
+    it(`stays under 10 ms: ${q}`, async () => {
+      const parsed = parseQuery(q);
+      expect(parsed.ok, q).toBe(true);
+      if (parsed.ok) {
+        expect(queryTerms(parsed.ast), q).toBeLessThanOrEqual(SERVER_SEARCH_MAX_TERMS);
+        expect(worstCaseCost(parsed.ast), q).toBeLessThanOrEqual(SERVER_SEARCH_MAX_COSTLY_CLAUSES);
+      }
+      const { times, page } = await timeSearch(q);
+      expectUnderLine(times, `3-letter prefixes "${q.length > 90 ? `${q.slice(0, 90)}…` : q}" (${await matches(q)} matches, ${page.issues.length} on the page)`, HARD_LIMIT_MS);
+    });
+  }
+});

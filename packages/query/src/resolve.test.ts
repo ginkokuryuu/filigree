@@ -136,6 +136,18 @@ describe("resolveQuery", () => {
     expect(idx.get("bo")).toEqual(["u-bo"]);
   });
 
+  it("a full name wins over another member's first word; an ambiguous first word still matches nothing (final review C-I3)", () => {
+    const c = ctx({ membersByName: memberNameIndex([{ id: "u-sam", name: "Sam" }, { id: "u-samlee", name: "Sam Lee" }, ...members]) });
+    // The Filter menu writes the name as shown: `assignee: Sam` is Sam, not nobody.
+    expect(res("assignee: Sam", c)).toEqual({ kind: "assignee", ids: ["u-sam"], none: false });
+    expect(res('assignee: "Sam Lee"', c)).toEqual({ kind: "assignee", ids: ["u-samlee"], none: false });
+    // With no full name "Ana", the first word is shared by two members: ambiguous.
+    expect(res("assignee: Ana", c)).toEqual({ kind: "assignee", ids: [], none: false });
+    // The order members come in does not matter.
+    const reversed = ctx({ membersByName: memberNameIndex([{ id: "u-samlee", name: "Sam Lee" }, { id: "u-sam", name: "Sam" }]) });
+    expect(res("reporter: sam", reversed)).toEqual({ kind: "reporter", ids: ["u-sam"] });
+  });
+
   it("priority: urgent resolves to 1", () => {
     expect(res("priority: urgent")).toEqual({ kind: "priority", values: [1] });
     expect(res("priority: None, HIGH, medium, low")).toEqual({ kind: "priority", values: [0, 2, 3, 4] });
