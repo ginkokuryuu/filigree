@@ -11,7 +11,7 @@ import type { AgentProps } from "../../oauth/grants";
 import type { ApplyResult } from "../../workspace/apply";
 import { workspaceStub } from "../../workspace/cross-project";
 import type { ReadRefusal } from "../../workspace/reads";
-import type { CallKind } from "../rate-limit";
+import { CHARGE_MAX, type CallKind } from "../rate-limit";
 import { ToolError } from "../scope";
 
 /** A tool call's context. `declared`: the op kinds the running tool declares (`assertDeclared`). */
@@ -181,6 +181,8 @@ export type Charge = { kind: CallKind; transactions: number };
 export async function submitOps(ctx: ToolContext, projectId: string | null, ops: Op[], kind: CallKind | null): Promise<Applied[]> {
   assertDeclared(ctx, ops);
   const txs = chunkOps(ops).map((chunk) => buildTransaction(projectId, chunk));
+  // One charge covers at most CHARGE_MAX transactions; a call that needs more is refused here, before any is sent.
+  if (kind !== null && txs.length > CHARGE_MAX) throw new ToolError(`invalid: this call would need ${txs.length} transactions; at most ${CHARGE_MAX} a call: do less per call`);
   const applied: Applied[] = [];
   for (const [i, tx] of txs.entries()) {
     const r = await submitTx(ctx, tx, i === 0 && kind !== null ? { kind, transactions: txs.length } : null);

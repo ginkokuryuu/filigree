@@ -8,7 +8,8 @@ import { z } from "zod";
 import { lookup, moveIssue } from "../../workspace/cross-project";
 import type { IssueRef, Resolved, StateRef } from "../../workspace/reads";
 import { ToolError } from "../scope";
-import { assertDeclared, buildTransaction, defineTool, ok, submitOps, unwrap, UNTRUSTED, uuidv7, type ToolContext, type ToolDef } from "./common";
+import { CHARGE_MAX } from "../rate-limit";
+import { assertDeclared, buildTransaction, chunkOps, defineTool, ok, submitOps, unwrap, UNTRUSTED, uuidv7, type ToolContext, type ToolDef } from "./common";
 
 const PRIORITY_NAMES = ["none", "urgent", "high", "medium", "low"] as const;
 const priorityArg = z
@@ -58,7 +59,7 @@ const createIssue = defineTool({
   name: "create_issue",
   title: "Create issues",
   description: [
-    `Create 1 to ${TX_MAX_CREATES} issues in one project, in one atomic transaction when their titles and descriptions total at most ${TX_MAX_INDEXED_BYTES_SEVERAL} bytes (UTF-8), else in several (each atomic, together not). Each gets the next key of the project (returned).`,
+    `Create 1 to ${TX_MAX_CREATES} issues in one project, in one atomic transaction when their titles and descriptions total at most ${TX_MAX_INDEXED_BYTES_SEVERAL} bytes (UTF-8). With more text the call is split, each issue with long text in a transaction of its own and its labels in the next (each atomic, together not), up to ${CHARGE_MAX} transactions a call; a call that needs more is refused before anything is sent: send fewer issues per call. Each gets the next key of the project (returned).`,
     `One issue's title and description together hold at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes.`,
     `The issues and their labels together take at most ${TX_MAX_OPS} operations (one per issue plus one per label): ${TX_MAX_CREATES} issues leave room for ${TX_MAX_OPS - TX_MAX_CREATES} labels in all. For more issues, call again.`,
     "Without a state an issue starts in the project's first unstarted state (Todo). Returns { created: [{ key, id }] }.",
@@ -104,6 +105,14 @@ const createIssue = defineTool({
       });
       for (const name of new Set(i.labels ?? [])) ops.push({ kind: "issue.addLabel", issueId, labelId: labelId.get(name)! });
     }
+    // The transactions this call needs, known before any is sent (`chunkOps`, the server's caps): more than one charge
+    // takes is refused here, in words that say what to reduce, never as the object's bare `a charge of N`.
+    const planned = chunkOps(ops).length;
+    if (planned > CHARGE_MAX) {
+      throw new ToolError(
+        `invalid: too much text for one call: send fewer issues per call (these ${issues.length} issues would need ${planned} transactions, an issue with more than ${TX_MAX_INDEXED_BYTES_SEVERAL} bytes of title and description goes alone and its labels after it; at most ${CHARGE_MAX} a call)`,
+      );
+    }
     const applied = await submitOps(ctx, p.id, ops, "write");
     return ok({ created: applied.flatMap((a) => a.created.map((c) => ({ key: c.key, id: c.issueId }))) });
   },
@@ -117,6 +126,7 @@ const updateIssue = defineTool({
     "`state` is a state name of the issue's project (of the target project when moving).",
     "`project` moves the issue to another project: it keeps its id and gets a new key there (returned); its comments, labels and history move with it, and without `state` it takes the state of the same name (or category).",
     "A move and the other changes are two transactions, not atomic: if the second fails, the issue has moved but its fields have not changed (the error says so).",
+    "A title or description change goes in a transaction of its own, so with label changes (or other fields after a move) the call is not atomic either: the error says how many were applied.",
     `At most ${TX_MAX_OPS - 1} label changes in one call. Returns { key, id, moved }.`,
     UNTRUSTED,
   ].join(" "),
@@ -170,8 +180,9 @@ const updateIssue = defineTool({
       const stateId = (state ?? mappedState(issue.state, r.states ?? [])).id;
       const tx = buildTransaction(null, [{ kind: "issue.move", issueId: issue.id, toProjectId: projectId, stateId }]);
       assertDeclared(ctx, tx.ops);
-      // The move takes the charge for both transactions of the call (the field update after it is one: ops ≤ TX_MAX_OPS).
-      const moved = await moveIssue(ctx.env, ctx.props.workspaceId, ctx.actor, tx, { limit: "write", count: ops.length > 0 ? 2 : 1 });
+      // The move takes the charge for every transaction of the call: itself and the field update's (`chunkOps`: a text change
+      // goes alone, so up to 3).
+      const moved = await moveIssue(ctx.env, ctx.props.workspaceId, ctx.actor, tx, { limit: "write", count: 1 + chunkOps(ops).length });
       if (!moved.ok) throw new ToolError(`${moved.code}: ${moved.message}`);
       const inserted = moved.changes.find((c) => c.entity === "issue" && c.action === "insert");
       if (inserted !== undefined) key = `${projectKeyNow}-${String(inserted.data.number)}`;

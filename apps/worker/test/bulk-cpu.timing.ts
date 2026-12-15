@@ -192,41 +192,45 @@ describe("bulk transaction CPU", { retry: 2 }, () => {
   // Final review A-I2: FTS5 work grows with the text indexed (the v9 triggers tokenize every new document, and an update's
   // old one again), so text has its own caps. The text is random words, a new FTS5 term each, the costliest measured:
   // a run of a dozen common words took half the time. Each run writes new text, so every run indexes and deletes as much.
-  it("several ops at TX_MAX_INDEXED_BYTES_SEVERAL (TX_MAX_CREATES creates sharing it) stay under 7 ms CPU", async () => {
-    // As the create at the cap above, each assigned (one notification each), with the text cap shared among them.
-    const w = await workspaceWith(TX_MAX_CREATES);
-    const sockets = await connectAll(w.stub, w.workspaceId, w.cookies);
-    const times: number[] = [];
-    for (let run = 0; run < RUNS + 1; run++) {
-      const ops = Array.from({ length: TX_MAX_CREATES }, (_, i): Op => ({
-        kind: "issue.create",
-        issueId: crypto.randomUUID(),
-        projectId: w.projectId,
-        title: `T${run}.${i}`,
-        description: randomText(TX_MAX_INDEXED_BYTES_SEVERAL / TX_MAX_CREATES - utf8Length(`T${run}.${i}`), "ascii"),
-        assigneeId: w.b,
-      }));
-      const r = await timed(w.stub, as(w.owner), tx(w.projectId, ops));
-      expect(r.notified).toBe(TX_MAX_CREATES);
-      if (run > 0) times.push(r.ms);
-    }
-    for (const sock of sockets) sock.close();
-    expectUnderLine(times);
-  });
+  // The cap is in bytes and cannot tell scripts apart, so both cases run with ASCII words and with words of 2-byte letters
+  // (about three times the CPU per byte, re-review of the fix wave): the cap is set for the costlier.
+  for (const letters of ["ascii", "wide"] as const) {
+    it(`several ops at TX_MAX_INDEXED_BYTES_SEVERAL (TX_MAX_CREATES creates sharing it, ${letters} text) stay under 7 ms CPU`, async () => {
+      // As the create at the cap above, each assigned (one notification each), with the text cap shared among them.
+      const w = await workspaceWith(TX_MAX_CREATES);
+      const sockets = await connectAll(w.stub, w.workspaceId, w.cookies);
+      const times: number[] = [];
+      for (let run = 0; run < RUNS + 1; run++) {
+        const ops = Array.from({ length: TX_MAX_CREATES }, (_, i): Op => ({
+          kind: "issue.create",
+          issueId: crypto.randomUUID(),
+          projectId: w.projectId,
+          title: `T${run}.${i}`,
+          description: randomText(TX_MAX_INDEXED_BYTES_SEVERAL / TX_MAX_CREATES - utf8Length(`T${run}.${i}`), letters),
+          assigneeId: w.b,
+        }));
+        const r = await timed(w.stub, as(w.owner), tx(w.projectId, ops));
+        expect(r.notified).toBe(TX_MAX_CREATES);
+        if (run > 0) times.push(r.ms);
+      }
+      for (const sock of sockets) sock.close();
+      expectUnderLine(times);
+    });
 
-  it("TX_MAX_OPS description updates indexing TX_MAX_INDEXED_BYTES_SEVERAL (old text and new) stay under 7 ms CPU", async () => {
-    const w = await workspaceWith(TX_MAX_OPS);
-    const share = TX_MAX_INDEXED_BYTES_SEVERAL / TX_MAX_OPS / 2; // each issue's old document and its new one
-    const ids = await createIssues(w.stub, w.owner, w.projectId, TX_MAX_OPS, { title: "x", description: randomText(share - 1, "ascii") });
-    const sockets = await connectAll(w.stub, w.workspaceId, w.cookies);
-    const times: number[] = [];
-    for (let run = 0; run < RUNS + 1; run++) {
-      const r = await timed(w.stub, as(w.owner), tx(w.projectId, ids.map((issueId): Op => ({ kind: "issue.update", issueId, patch: { description: randomText(share - 1, "ascii") } }))));
-      if (run > 0) times.push(r.ms);
-    }
-    for (const sock of sockets) sock.close();
-    expectUnderLine(times);
-  });
+    it(`TX_MAX_OPS description updates indexing TX_MAX_INDEXED_BYTES_SEVERAL (old text and new, ${letters} text) stay under 7 ms CPU`, async () => {
+      const w = await workspaceWith(TX_MAX_OPS);
+      const share = TX_MAX_INDEXED_BYTES_SEVERAL / TX_MAX_OPS / 2; // each issue's old document and its new one
+      const ids = await createIssues(w.stub, w.owner, w.projectId, TX_MAX_OPS, { title: "x", description: randomText(share - 1, letters) });
+      const sockets = await connectAll(w.stub, w.workspaceId, w.cookies);
+      const times: number[] = [];
+      for (let run = 0; run < RUNS + 1; run++) {
+        const r = await timed(w.stub, as(w.owner), tx(w.projectId, ids.map((issueId): Op => ({ kind: "issue.update", issueId, patch: { description: randomText(share - 1, letters) } }))));
+        if (run > 0) times.push(r.ms);
+      }
+      for (const sock of sockets) sock.close();
+      expectUnderLine(times);
+    });
+  }
 
   it("one op at TX_MAX_INDEXED_BYTES (an ISSUE_INDEXED_MAX_BYTES description replaced by another) stays under 7 ms CPU", async () => {
     // 2-byte letters (Latin-1 Supplement): unicode61 with remove_diacritics folds each, about three times the CPU of

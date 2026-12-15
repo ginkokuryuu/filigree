@@ -38,6 +38,13 @@ describe("indexedBytes", () => {
 });
 
 describe("indexedBytesRefusal", () => {
+  it("never says how long another issue's old text is (re-review: the check runs before visibility)", () => {
+    const old: Record<string, IndexedDoc> = { b: { title: 1, description: 77_777 } };
+    const message = indexedBytesRefusal([update("b", { title: "x" })], (id) => old[id] ?? null)!;
+    expect(message).toMatch(/move it to the Trash or ask an admin/);
+    expect(message).not.toMatch(/7777/);
+  });
+
   it("one op may index TX_MAX_INDEXED_BYTES, several TX_MAX_INDEXED_BYTES_SEVERAL", () => {
     const half = "x".repeat(ISSUE_INDEXED_MAX_BYTES - 1);
     const big: Record<string, IndexedDoc> = { b: { title: 1, description: ISSUE_INDEXED_MAX_BYTES - 1 } };
@@ -47,7 +54,7 @@ describe("indexedBytesRefusal", () => {
 
     const share = "y".repeat(TX_MAX_INDEXED_BYTES_SEVERAL / 2 - 1);
     expect(indexedBytesRefusal([create("a", "t", share), create("b", "t", share)], none)).toBeNull();
-    expect(indexedBytesRefusal([create("a", "t", share), create("b", "tt", share)], none)).toMatch(new RegExp(`at most ${TX_MAX_INDEXED_BYTES_SEVERAL} are allowed in a transaction of several ops`));
+    expect(indexedBytesRefusal([create("a", "t", share), create("b", "tt", share)], none)).toMatch(new RegExp(`than the ${TX_MAX_INDEXED_BYTES_SEVERAL} bytes allowed in a transaction of several ops`));
     // Ops that index nothing never count, but they make the transaction one of several.
     expect(indexedBytesRefusal([create("a", "t", "z".repeat(TX_MAX_INDEXED_BYTES_SEVERAL + 1))], none)).toBeNull();
     expect(indexedBytesRefusal([create("a", "t", "z".repeat(TX_MAX_INDEXED_BYTES_SEVERAL)), { kind: "issue.addLabel", issueId: "a", labelId: "l" }], none)).not.toBeNull();

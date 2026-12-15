@@ -231,7 +231,8 @@ export const ISSUE_INDEXED_MAX_BYTES = ISSUE_TEXT_MAX_BYTES;
  * The most bytes of FTS5 text a transaction of more than one op may index (counted as for `TX_MAX_INDEXED_BYTES`).
  * Indexing in several documents costs more per byte than in one, and the other ops cost too: measured as above (random
  * ASCII words), 8th of 9 runs, `TX_MAX_CREATES` creates sharing 8 KB 6 ms, 12 KB 6 ms, 16 KB 7 ms, 100 KB 13 ms;
- * `TX_MAX_OPS` description updates indexing 8 KB 6 ms (one spike to 9), 10 KB 6-8 ms, 14 KB 7 ms. The cap keeps a margin
+ * `TX_MAX_OPS` description updates indexing 8 KB 6 ms (one spike to 9), 10 KB 6-8 ms, 14 KB 7 ms. At 8 KB with words of
+ * 2-byte letters (the costliest text per byte for one document; re-review): the creates 6 ms, the updates 6 ms. The cap keeps a margin
  * for a slower Cloudflare CPU, as `BULK_TX_MAX_ISSUES` does. The web app sends every create and every title or
  * description edit as a transaction of its own; the MCP tools split by it (`chunkOps`).
  */
@@ -278,11 +279,14 @@ export function indexedBytes(ops: readonly Op[], doc: (issueId: string) => Index
 export function indexedBytesRefusal(ops: readonly Op[], doc: (issueId: string) => IndexedDoc | null): string | null {
   const { total, largest } = indexedBytes(ops, doc);
   if (largest > ISSUE_INDEXED_MAX_BYTES) {
-    return issueTextTooLong(largest);
+    // An updated document's size holds the field the patch keeps, which is not the caller's to learn: no count then.
+    const ownText = ops.every((o) => o.kind !== "issue.update" || (o.patch.title === undefined && o.patch.description === undefined));
+    return ownText ? issueTextTooLong(largest) : `${issueTextTooLong(ISSUE_INDEXED_MAX_BYTES + 1).split(";")[0]}; this change would leave an issue over it: shorten the text (an issue already over it cannot be edited: move it to the Trash or ask an admin)`;
   }
   const max = ops.length === 1 ? TX_MAX_INDEXED_BYTES : TX_MAX_INDEXED_BYTES_SEVERAL;
   if (total <= max) return null;
   return ops.length === 1
-    ? `this change indexes ${total} bytes of title and description text (the old text and the new); at most ${max} are allowed: shorten the text`
-    : `transaction indexes ${total} bytes of title and description text (old and new); at most ${max} are allowed in a transaction of several ops: send each issue's text change as a transaction of its own`;
+    ? // No byte count: the old text's size is not the caller's to learn (the check runs before visibility).
+      `this change indexes more title and description text (the old text and the new) than the ${max} bytes allowed: shorten the text; an issue whose text is already over ${ISSUE_TEXT_MAX_BYTES} bytes cannot be edited, so move it to the Trash or ask an admin`
+    : `transaction indexes more title and description text (old and new) than the ${max} bytes allowed in a transaction of several ops: send each issue's text change as a transaction of its own`;
 }

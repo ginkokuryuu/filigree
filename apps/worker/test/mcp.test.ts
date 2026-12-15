@@ -25,7 +25,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/env";
-import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, uuidv7Prefix } from "../src/mcp/rate-limit";
+import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, CHARGE_MAX, uuidv7Prefix } from "../src/mcp/rate-limit";
 import { ToolError } from "../src/mcp/scope";
 import { createFiligreeMcpHandler, TOOLS, warmMessagePath } from "../src/mcp/server";
 import { assertDeclared, buildTransaction, chunkOps, type ToolContext } from "../src/mcp/tools/common";
@@ -276,12 +276,31 @@ describe("writes", () => {
     // Through the tool: the refusal is the tool's error, which says what to do.
     const answer = await tool(agent(ws), "update_issue", { key: issue!.key, description: long });
     expect(answer.isError).toBe(true);
-    expect(answer.text).toMatch(new RegExp(`^invalid: .*at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes.*shorten it`));
+    expect(answer.text).toMatch(new RegExp(`^invalid: .*at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes.*shorten the text`));
     await okTool(agent(ws), "update_issue", { key: issue!.key, description: "é".repeat(ISSUE_INDEXED_MAX_BYTES / 2 - 10) });
     // create_issue says it before any request, in the domain's words (the web app's too).
     const over = await tool(agent(ws), "create_issue", { project: "WEB", issues: [{ title: "Long", description: "x".repeat(ISSUE_TEXT_MAX_BYTES - 3) }] });
     expect(over.isError).toBe(true);
     expect(over.text).toBe(`invalid: "Long": ${issueTextTooLong(ISSUE_TEXT_MAX_BYTES + 1)}`);
+  });
+
+  it("create_issue refuses a call whose text needs more transactions than one charge, before sending anything (re-review)", async () => {
+    const ws = await setup();
+    await okTool(agent(ws), "create_label", { name: "Bug" });
+    const issuesBefore = await sqlOf(ws, (sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM issues").one().n);
+    const long = "d".repeat(TX_MAX_INDEXED_BYTES_SEVERAL + 1);
+    // Each long issue goes alone and its label after it: 6 issues, 12 transactions, over CHARGE_MAX.
+    const six = Array.from({ length: 6 }, (_, i) => ({ title: `Long ${i}`, description: long, labels: ["Bug"] }));
+    const r = await tool(agent(ws), "create_issue", { project: "WEB", issues: six });
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe(
+      `invalid: too much text for one call: send fewer issues per call (these 6 issues would need 12 transactions, an issue with more than ${TX_MAX_INDEXED_BYTES_SEVERAL} bytes of title and description goes alone and its labels after it; at most ${CHARGE_MAX} a call)`,
+    );
+    expect(r.text).not.toMatch(/a charge of/);
+    expect(await sqlOf(ws, (sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM issues").one().n)).toBe(issuesBefore);
+    // Five fit: 10 transactions, each atomic.
+    const five = await okTool<{ created: unknown[] }>(agent(ws), "create_issue", { project: "WEB", issues: six.slice(0, 5) });
+    expect(five.created).toHaveLength(5);
   });
 
   it("a 25-issue change lands in three create transactions, or two update transactions", async () => {
