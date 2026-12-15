@@ -19,14 +19,17 @@ const ORIGIN = "https://filigree.test";
 const token = (c: string) => c.repeat(43);
 const future = () => Date.now() + 60_000;
 
-/** A D1 stand-in: `first` answers `row`, `run` and `batch` succeed; no I/O. */
+/**
+ * A D1 stand-in: `first` answers `row`, `run` and `batch` succeed; no I/O. The write batch's third statement (its read
+ * after the writes, final review A-I1) finds the user in the directory.
+ */
 function instantD1(row: Record<string, unknown>): D1Database {
   const ok = { results: [], success: true, meta: {} };
   const statement = () => {
     const s = { bind: () => s, first: async () => row, run: async () => ok, all: async () => ok, raw: async () => [] };
     return s;
   };
-  return { prepare: statement, batch: async (stmts: unknown[]) => stmts.map(() => ok) } as unknown as D1Database;
+  return { prepare: statement, batch: async (stmts: unknown[]) => stmts.map((_, i) => (i === 2 ? { ...ok, results: [{ member: 1 }] } : ok)) } as unknown as D1Database;
 }
 
 /** A workspace namespace stand-in whose `addMember` adds at once. */

@@ -732,8 +732,8 @@ describe("moving an issue", () => {
         ),
       );
     const half = Math.floor(room / 2);
-    await comment("".repeat(half));
-    await comment("".repeat(room - half + 1)); // one byte over
+    await comment("\u0001".repeat(half));
+    await comment("\u0001".repeat(room - half + 1)); // one byte over
     const r = await tool(agent(ws), "update_issue", { key: issue!.key, project: "API" });
     expect(r.text).toBe(`invalid: ops[0] issue.move: issue ${issue!.id} and its comments and attachments hold ${ISSUE_MOVE_MAX_BYTES + 1} bytes of text; a move takes at most ${ISSUE_MOVE_MAX_BYTES}`);
     await sqlOf(ws, (sql) => sql.exec("UPDATE comments SET body = substr(body, 2) WHERE length(body) = ?", room - half + 1));

@@ -120,7 +120,7 @@ export const ISSUE_MOVE_MAX_CHILDREN = 100;
  * Workflow path. Measured in the workers pool as the whole commit event (`apps/worker/test/move-cpu.timing.ts`,
  * `ISSUE_MOVE_MAX_CHILDREN` children carrying the text, with quotes and line breaks to escape), 8th of 9 runs: 100 KB 6-7 ms;
  * 200 KB 7-8 ms; 400 KB 10-11 ms (100 children of short comments: 4-5 ms). The `json_each` parameter then holds this text
- * plus about 30 KB, and at most about 7 times it when every byte is a control character (JSON-escaped twice, `\u0001`):
+ * plus about 30 KB, and at most about 7 times it when every byte is a control character (JSON-escaped twice, `\\u0001`):
  * under 0.75 MB, against Durable Object SQLite's 2 MB limit on a string or row (`apps/worker/test/mcp.test.ts` moves that).
  */
 export const ISSUE_MOVE_MAX_BYTES = 100_000;
