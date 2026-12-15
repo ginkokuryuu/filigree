@@ -1,5 +1,6 @@
 // Task 2.6: the issue page (layout spec §5): title and description edited in place, activity, comments with
 // mentions, the properties panel and attachments. The e2e server runs `env.local`, which has R2 on.
+import { ISSUE_TEXT_MAX_BYTES } from "@filigree/domain";
 import type { Page } from "@playwright/test";
 import {
   createIssue,
@@ -129,6 +130,37 @@ test("rejected change reverts with a toast", async ({ team, request }) => {
   restoreSocket(b);
   await expect(b.page.getByText("You don't have permission to change this issue")).toBeVisible({ timeout: 15_000 });
   await expect(b.page.getByText("Written before the downgrade")).toHaveCount(0);
+});
+
+test("text over the issue's byte cap is refused before sending, in the editor and the New issue dialog", async ({ team }) => {
+  const { a } = team;
+  await openNewIssue(team, "Long text", [a]);
+  // Words of 2-byte letters, 50,004 bytes in 27,780 characters: under the field's 50,000-character ceiling, over the byte cap.
+  const tooLong = "éééé ".repeat(Math.ceil((ISSUE_TEXT_MAX_BYTES + 1) / 9));
+  await a.page.getByRole("button", { name: "Add a description…" }).click();
+  const field = a.page.getByRole("textbox", { name: "Description" });
+  await field.fill(tooLong);
+  await expect(a.page.getByRole("article").getByRole("alert")).toContainText("together hold at most 50,000 bytes");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(a.page.getByRole("button", { name: "Save" })).toBeDisabled();
+  await field.press("Control+Enter");
+  await expect(field).toBeVisible(); // still editing: nothing was sent
+  await field.fill("Short enough");
+  await expect(a.page.getByRole("article").getByRole("alert")).toHaveCount(0);
+  await field.press("Control+Enter");
+  await expect(a.page.getByRole("article").locator(".markdown")).toHaveText("Short enough");
+
+  await a.page.goto(team.issuesUrl);
+  await a.page.getByRole("main").getByRole("button", { name: "New issue" }).first().click();
+  const dialog = a.page.getByRole("dialog", { name: "New issue" });
+  await dialog.getByLabel("Title").fill("Too long to file");
+  await dialog.getByRole("textbox", { name: "Description" }).fill(tooLong);
+  // The field stops growing at half the screen, so the footer (its alert and the buttons) stays in view.
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("together hold at most 50,000 bytes");
+  await expect(dialog).toBeVisible();
+  await dialog.press("Escape");
+  await expect(issueRow(a.page, "Too long to file")).toHaveCount(0);
 });
 
 test("a viewer gets no edit affordances", async ({ team }) => {

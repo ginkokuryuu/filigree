@@ -32,7 +32,7 @@
 //      attachment load with a warning (4 a push, the warm-up's included, leave room for 7 pushes an hour and 75
 //      a day); any other failure fails the run.
 //    - server search (Task 3.6): the 20 `SEARCHES` (`GET /api/w/:id/search`), 14 structured and 6 with free text,
-//      among them `imp*`, which matches about 20 % of the loadtest issues (bm25 ranks the whole match set: the
+//      among them `repo*`, which matches about 20 % of the loadtest issues (bm25 ranks the whole match set: the
 //      worst case), with a second page of one structured and one free-text query; then the 4 `FACETS`
 //      (`GET /api/w/:id/facets`). Each is one Worker and one object invocation (`rpc search`, `rpc facets`).
 //      While the object's FTS5 backfill runs (Task 3.4), free text answers 503 `index_building`: such a request
@@ -167,7 +167,7 @@ const SEARCHES: { q: string; free: boolean; pages?: 2 }[] = [
   { q: "(state: Todo or priority: urgent) -assignee: empty", free: false },
   { q: "reporter: me", free: false },
   { q: "assignee: me state: Todo, Backlog", free: false },
-  { q: "imp*", free: true, pages: 2 }, // about 20 % of the issues (implement, import, improve)
+  { q: "repo*", free: true, pages: 2 }, // about 20 % of the issues (report, repository); server search needs 4 characters before *
   { q: "support", free: true },
   { q: "WEB-42", free: true },
   { q: "-cache", free: true },
@@ -178,7 +178,7 @@ const FACETS: { q: string; field: "state" | "assignee" | "priority" | "label"; f
   { q: "", field: "state", free: false },
   { q: "priority: urgent", field: "assignee", free: false },
   { q: "", field: "label", free: false },
-  { q: "imp*", field: "priority", free: true },
+  { q: "repo*", field: "priority", free: true },
 ];
 /** Tries of a free-text search that meets `index_building`, `INDEX_WAIT_MS` apart, before it is skipped. */
 const INDEX_TRIES = 3;
@@ -366,7 +366,7 @@ const AGENT_SEARCHES: { query: string; free: boolean }[] = [
   { query: "assignee: me", free: false },
   { query: "priority: urgent, high -state: Done", free: false },
   { query: "updated: >now-7d", free: false },
-  { query: "imp*", free: true },
+  { query: "repo*", free: true },
   { query: "support", free: true },
   { query: "login bug", free: true },
 ];

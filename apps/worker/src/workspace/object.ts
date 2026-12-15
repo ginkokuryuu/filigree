@@ -7,7 +7,7 @@ import type { Env } from "../env";
 import { txLog } from "../log";
 import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, AgentRateLimiter, CHARGE_MAX, recentAgentCalls, type CallKind } from "../mcp/rate-limit";
 import { IsolateStart, markRoute } from "../route-mark";
-import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, type ApplyResult, type MirrorRow } from "./apply";
+import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, removeMemberRows, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ftsBackfillNext, ftsBackfillStep } from "./fts-backfill";
 import { ACTOR_HEADER, armAtOrBefore, Hub, parseActorHeader } from "./hub";
@@ -391,6 +391,30 @@ export class WorkspaceObject extends DurableObject<Env> {
     if ("removedAt" in change) return { added: false, refused: true, removedAt: change.removedAt };
     this.hub.publish(txId, [change], [{ table: "members", userId: m.userId }]);
     return { added: true, refused: false };
+  }
+
+  /**
+   * Takes back a join `addMember` just made (final review follow-up): the invite accept calls it when its D1 write found
+   * the link closed after the object had added the user, so no member is left in the object only. The same removal
+   * `member.remove` makes (`removeMemberRows`: the row, the tombstone, their project memberships, logged, sockets
+   * refreshed), attributed to the user as their join was. False when they are not a member (or are an owner, which no
+   * invite makes).
+   */
+  async cancelJoin(userId: string): Promise<boolean> {
+    markRoute(this.env, "rpc cancelJoin", isolateStart.next());
+    this.requireInitialized();
+    const storage = this.ctx.storage;
+    const now = Date.now();
+    const txId = `invite-undo:${crypto.randomUUID()}`;
+    const removed = storage.transactionSync(() => {
+      const db = new CountingSql(storage.sql);
+      const member = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", userId);
+      if (member === undefined || member.role === "owner") return null;
+      return removeMemberRows(db, txId, { userId, via: null }, userId, now);
+    });
+    if (removed === null) return false;
+    this.hub.publish(txId, removed.changes, removed.mirrored);
+    return true;
   }
 
   /**

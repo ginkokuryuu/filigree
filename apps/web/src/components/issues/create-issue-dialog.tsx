@@ -1,6 +1,6 @@
 // The create issue dialog (UI layout spec §6): title, description, then property chips (project,
 // status). `Ctrl/⌘ Enter` creates. The issue appears at once with a provisional `KEY-?` key.
-import type { Project } from "@filigree/domain";
+import { issueTextError, type Project } from "@filigree/domain";
 import { ChevronDown } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { createContext, useCallback, useContext, useMemo, useState, type FormEvent, type ReactNode } from "react";
@@ -106,6 +106,12 @@ const CreateIssueForm = observer(function CreateIssueForm({
       setError("Choose a project.");
       return;
     }
+    // The full-text index's cap on an issue's text (`ISSUE_TEXT_MAX_BYTES`), said here before anything is sent.
+    const tooLong = issueTextError(trimmed, description);
+    if (tooLong !== null) {
+      setError(tooLong);
+      return;
+    }
     try {
       client.mutate([
         {
@@ -153,8 +159,12 @@ const CreateIssueForm = observer(function CreateIssueForm({
             aria-label="Description"
             placeholder="Add a description…"
             value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className="min-h-24 resize-none border-0 bg-transparent px-0 focus-visible:ring-0"
+            onChange={(e) => {
+              setDescription(e.target.value);
+              setError(null);
+            }}
+            aria-invalid={error !== null && issueTextError(title.trim(), description) !== null}
+            className="max-h-[50dvh] min-h-24 resize-none overflow-y-auto border-0 bg-transparent px-0 focus-visible:ring-0"
           />
         </div>
         <div className="flex flex-wrap items-center gap-2 px-5 pt-2 pb-4">

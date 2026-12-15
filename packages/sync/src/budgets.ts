@@ -1,3 +1,4 @@
+import { ISSUE_TEXT_MAX_BYTES, issueTextTooLong, utf8Length } from "@filigree/domain";
 import type { Op } from "./protocol";
 
 /**
@@ -220,11 +221,11 @@ export function countsTowardTxMax(op: Op): boolean {
 export const TX_MAX_INDEXED_BYTES = 100_000;
 
 /**
- * The most bytes one issue's FTS5 document (its title and description, UTF-8) may hold: half of `TX_MAX_INDEXED_BYTES`,
- * so that an update, which indexes the old document and the new one, can always be made. Below the 100,000 characters
- * `issueDescription` allows when the text is not plain ASCII; the server refuses a longer one with `invalid`.
+ * The most bytes one issue's FTS5 document (its title and description, UTF-8) may hold: the domain's
+ * `ISSUE_TEXT_MAX_BYTES`, half of `TX_MAX_INDEXED_BYTES`, so that an update, which indexes the old document and the new
+ * one, can always be made. The server refuses a longer one with `invalid` and the domain's message.
  */
-export const ISSUE_INDEXED_MAX_BYTES = TX_MAX_INDEXED_BYTES / 2;
+export const ISSUE_INDEXED_MAX_BYTES = ISSUE_TEXT_MAX_BYTES;
 
 /**
  * The most bytes of FTS5 text a transaction of more than one op may index (counted as for `TX_MAX_INDEXED_BYTES`).
@@ -236,20 +237,8 @@ export const ISSUE_INDEXED_MAX_BYTES = TX_MAX_INDEXED_BYTES / 2;
  */
 export const TX_MAX_INDEXED_BYTES_SEVERAL = 8_000;
 
-/** UTF-8 bytes of `s`, counted without encoding it (a lone surrogate counts 3, as `TextEncoder` writes U+FFFD). */
-export function utf8Length(s: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      n += 4;
-      i++;
-    } else n += 3;
-  }
-  return n;
-}
+/** Re-exported for the callers that count indexed text (`indexedBytes`, the MCP tools). */
+export { utf8Length };
 
 /** An issue's FTS5 document as the index holds it: its title's and description's UTF-8 bytes. */
 export type IndexedDoc = { title: number; description: number };
@@ -289,7 +278,7 @@ export function indexedBytes(ops: readonly Op[], doc: (issueId: string) => Index
 export function indexedBytesRefusal(ops: readonly Op[], doc: (issueId: string) => IndexedDoc | null): string | null {
   const { total, largest } = indexedBytes(ops, doc);
   if (largest > ISSUE_INDEXED_MAX_BYTES) {
-    return `an issue's title and description together hold at most ${ISSUE_INDEXED_MAX_BYTES} bytes of text (UTF-8); this one would hold ${largest}: shorten it`;
+    return issueTextTooLong(largest);
   }
   const max = ops.length === 1 ? TX_MAX_INDEXED_BYTES : TX_MAX_INDEXED_BYTES_SEVERAL;
   if (total <= max) return null;

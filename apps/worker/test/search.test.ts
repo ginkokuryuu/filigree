@@ -389,7 +389,7 @@ describe("search API", () => {
   it(`server search needs ${SERVER_SEARCH_MIN_PREFIX} characters before a prefix *, before and in the object (final review C-I2)`, async () => {
     const ws = await setup();
     await insertIssues(ws, [{ title: "Important widget" }]);
-    for (const [q, term] of [["im*", "im*"], ["widget -a*", "a*"], ["(x or wid-ge*)", "wid-ge*"], ["é*", "é*"]] as const) {
+    for (const [q, term] of [["imp*", "imp*"], ["widget -a*", "a*"], ["(x or wid-get*)", "wid-get*"], ["éèà*", "éèà*"]] as const) {
       const message = `Server search needs at least ${SERVER_SEARCH_MIN_PREFIX} characters before * (in "${term}")`;
       for (const path of ["search", "facets"]) {
         const res = await get(ws, path, { q, field: "state" });
@@ -398,8 +398,9 @@ describe("search API", () => {
       }
       expect(await ws.stub.search(as(ws.owner), ast(q), { projectIds: null, cursor: null }), q).toEqual({ error: "too_costly", message, offset: 0 });
     }
-    // Three characters, a whole word, and an issue-key prefix (a costly clause of its own) run.
-    expect(ids((await searchPage(ws, "imp*")).issues)).toHaveLength(1);
+    // Four characters, a whole word, and an issue-key prefix (a costly clause of its own) run.
+    expect(ids((await searchPage(ws, "impo*")).issues)).toHaveLength(1);
+    expect(ids((await searchPage(ws, "éèàù*")).issues)).toHaveLength(0);
     expect(ids((await searchPage(ws, "widget im")).issues)).toHaveLength(0);
     for (const q of ["WEB-1*", "w-1*"]) expect((await get(ws, "search", { q })).status, q).toBe(200);
   });

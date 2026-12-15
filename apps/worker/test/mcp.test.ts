@@ -20,6 +20,7 @@ import {
   type Op,
   type Transaction,
 } from "@filigree/sync";
+import { ISSUE_TEXT_MAX_BYTES, issueTextTooLong } from "@filigree/domain";
 import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
@@ -270,13 +271,17 @@ describe("writes", () => {
     expect(await submit(ws.stub, as(ws.owner), tx(ws.projectId, { kind: "issue.update", issueId: issue!.id, patch: { description: long } }))).toMatchObject({
       ok: false,
       code: "invalid",
-      message: expect.stringMatching(new RegExp(`at most ${ISSUE_INDEXED_MAX_BYTES} bytes`)),
+      message: expect.stringMatching(new RegExp(`at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes`)),
     });
     // Through the tool: the refusal is the tool's error, which says what to do.
     const answer = await tool(agent(ws), "update_issue", { key: issue!.key, description: long });
     expect(answer.isError).toBe(true);
-    expect(answer.text).toMatch(new RegExp(`^invalid: .*at most ${ISSUE_INDEXED_MAX_BYTES} bytes.*shorten it`));
+    expect(answer.text).toMatch(new RegExp(`^invalid: .*at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes.*shorten it`));
     await okTool(agent(ws), "update_issue", { key: issue!.key, description: "é".repeat(ISSUE_INDEXED_MAX_BYTES / 2 - 10) });
+    // create_issue says it before any request, in the domain's words (the web app's too).
+    const over = await tool(agent(ws), "create_issue", { project: "WEB", issues: [{ title: "Long", description: "x".repeat(ISSUE_TEXT_MAX_BYTES - 3) }] });
+    expect(over.isError).toBe(true);
+    expect(over.text).toBe(`invalid: "Long": ${issueTextTooLong(ISSUE_TEXT_MAX_BYTES + 1)}`);
   });
 
   it("a 25-issue change lands in three create transactions, or two update transactions", async () => {
@@ -769,9 +774,9 @@ describe("submit", () => {
     const r = await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops));
     expect(r).toMatchObject({ ok: false, code: "invalid", message: expect.stringMatching(new RegExp(`^transaction is \\d+ bytes; at most ${TX_MAX_BYTES} are allowed$`)) });
     expect(await sqlOf(ws, (sql) => sql.exec("SELECT count(*) AS n FROM issues").one().n)).toBe(0);
-    // Just under the cap passes this check: creates then meet the text cap (TX_MAX_INDEXED_BYTES, final review A-I2), and
+    // Just under the cap passes this check: creates then meet the issue text cap (ISSUE_TEXT_MAX_BYTES in the domain's validation), and
     // comments, which no index holds, go through.
-    expect(await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops.slice(0, 7)))).toMatchObject({ ok: false, code: "invalid", message: expect.stringMatching(/bytes of text|indexes/) });
+    expect(await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...ops.slice(0, 7)))).toMatchObject({ ok: false, code: "invalid", message: expect.stringMatching(/^ops.0.description: /) });
     const [issue] = await createIssues(ws, 1);
     const comments: Op[] = Array.from({ length: 7 }, () => ({ kind: "comment.create", commentId: crypto.randomUUID(), issueId: issue!.id, body: description }));
     expect((await submit(ws.stub, as(ws.owner), tx(ws.projectId, ...comments))).ok).toBe(true);

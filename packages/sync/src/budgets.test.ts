@@ -42,7 +42,7 @@ describe("indexedBytesRefusal", () => {
     const half = "x".repeat(ISSUE_INDEXED_MAX_BYTES - 1);
     const big: Record<string, IndexedDoc> = { b: { title: 1, description: ISSUE_INDEXED_MAX_BYTES - 1 } };
     expect(indexedBytesRefusal([update("b", { description: half })], (id) => big[id] ?? null)).toBeNull();
-    expect(indexedBytesRefusal([update("b", { description: `${half}x` })], (id) => big[id] ?? null)).toMatch(new RegExp(`at most ${ISSUE_INDEXED_MAX_BYTES} bytes`));
+    expect(indexedBytesRefusal([update("b", { description: `${half}x` })], (id) => big[id] ?? null)).toMatch(new RegExp(`at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes`));
     expect(TX_MAX_INDEXED_BYTES).toBe(2 * ISSUE_INDEXED_MAX_BYTES);
 
     const share = "y".repeat(TX_MAX_INDEXED_BYTES_SEVERAL / 2 - 1);

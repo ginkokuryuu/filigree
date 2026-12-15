@@ -4,7 +4,49 @@ import { isValidProjectKey } from "./keys";
 import type { Role } from "./roles";
 
 export const issueTitle = z.string().trim().min(1).max(255);
-export const issueDescription = z.string().max(100_000);
+
+/**
+ * The most bytes of text (UTF-8) an issue's title and description hold together (Phase 3 final review, A-I2 follow-up):
+ * the full-text index tokenizes both on every create and every title or description edit, and the old text again to
+ * delete it, so the text is held to what one transaction can index within the CPU line (`TX_MAX_INDEXED_BYTES`, old and
+ * new, in @filigree/sync, is twice this, so any edit of an issue within this cap fits). 50,000 ASCII characters, 25,000
+ * two-byte ones, about 16,000 CJK.
+ */
+export const ISSUE_TEXT_MAX_BYTES = 50_000;
+
+/** UTF-8 bytes of `s`, counted without encoding it (a lone surrogate counts 3, as `TextEncoder` writes U+FFFD). */
+export function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+/** The one message for an issue's text over `ISSUE_TEXT_MAX_BYTES` (`bytes`: what it would hold), everywhere it is refused. */
+export const issueTextTooLong = (bytes: number): string =>
+  `An issue's title and description together hold at most ${ISSUE_TEXT_MAX_BYTES.toLocaleString("en-US")} bytes of text (UTF-8); this one would hold ${bytes.toLocaleString("en-US")}: shorten it`;
+
+/** Why an issue with this title and description is too long (`issueTextTooLong`), or null. */
+export function issueTextError(title: string, description: string): string | null {
+  const bytes = utf8Length(title) + utf8Length(description);
+  return bytes > ISSUE_TEXT_MAX_BYTES ? issueTextTooLong(bytes) : null;
+}
+
+/** At most `ISSUE_TEXT_MAX_BYTES` (with the title, which `issueTextError` and the server check together). */
+export const issueDescription = z
+  .string()
+  .max(ISSUE_TEXT_MAX_BYTES)
+  .superRefine((s, ctx) => {
+    const bytes = utf8Length(s);
+    if (bytes > ISSUE_TEXT_MAX_BYTES) ctx.addIssue({ code: "custom", message: issueTextTooLong(bytes) });
+  });
 /** 0 none, 1 urgent, 2 high, 3 medium, 4 low. */
 export const issuePriority = z.literal(PRIORITIES);
 

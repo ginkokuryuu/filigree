@@ -11,7 +11,15 @@ import { generateWorkspace, PRESETS } from "@filigree/seed";
 import { parseQuery, queryTerms, worstCaseCost, type FacetField } from "@filigree/query";
 import { describe, expect, it } from "vitest";
 import { workspaceStub } from "../src/workspace/cross-project";
-import { facetsHost, searchHost, SERVER_SEARCH_MAX_COSTLY_CLAUSES, SERVER_SEARCH_MAX_TERMS, type HostCursor, type HostSearchPage } from "../src/workspace/search";
+import {
+  facetsHost,
+  searchHost,
+  SERVER_SEARCH_MAX_COSTLY_CLAUSES,
+  SERVER_SEARCH_MAX_TERMS,
+  SERVER_SEARCH_MIN_PREFIX,
+  type HostCursor,
+  type HostSearchPage,
+} from "../src/workspace/search";
 import { createWorkspace, type Stub } from "./helpers";
 
 const DESIGN_LINE_MS = 7;
@@ -155,20 +163,20 @@ describe("search RPC CPU", { retry: 2, timeout: 60_000 }, () => {
   });
 
   it("a free-text page matching about 20 % of the issues stays under 7 ms CPU", async () => {
-    const n = await matches("imp*");
+    const n = await matches("repo*");
     expect(n).toBeGreaterThan(ISSUES * 0.15);
     expect(n).toBeLessThan(ISSUES * 0.25);
     for (const offset of [0, 450]) {
-      const { times, page } = await timeSearch("imp*", { kind: "offset", offset });
+      const { times, page } = await timeSearch("repo*", { kind: "offset", offset });
       expect(page.ranks).not.toBeNull();
       expect(page.issues).toHaveLength(50);
-      expectUnderLine(times, `free text "imp*" at offset ${offset} (bm25 over ${n} matches)`);
+      expectUnderLine(times, `free text "repo*" at offset ${offset} (bm25 over ${n} matches)`);
     }
     const support = await timeSearch("support");
     expectUnderLine(support.times, `free text "support" (bm25 over ${await matches("support")} matches)`);
-    const unranked = await timeSearch("-imp*");
+    const unranked = await timeSearch("-repo*");
     expect(unranked.page.ranks).toBeNull();
-    expectUnderLine(unranked.times, `free text "-imp*" (no rank, ${await matches("-imp*")} matches)`);
+    expectUnderLine(unranked.times, `free text "-repo*" (no rank, ${await matches("-repo*")} matches)`);
   });
 
   it("facets stay under 7 ms CPU (the label facet of every issue under 10 ms)", async () => {
@@ -178,7 +186,7 @@ describe("search RPC CPU", { retry: 2, timeout: 60_000 }, () => {
       // facets on the client, so the server facets path serves only "Include archived" and MCP.
       ["", "label", HARD_LIMIT_MS],
       ["", "assignee", DESIGN_LINE_MS],
-      ["imp*", "assignee", DESIGN_LINE_MS],
+      ["repo*", "assignee", DESIGN_LINE_MS],
       ["-label: empty", "state", DESIGN_LINE_MS],
     ] as const) {
       expectUnderLine(await timeFacets(q, field), `facets ${field} of "${q}"`, lineMs);
@@ -220,7 +228,7 @@ function atCapShapes(): string[] {
     head,
     `${head} ${allPass(terms - headTerms)}`,
     `${head} ${selective(terms - headTerms)}`,
-    `${head} imp* ${allPass(terms - headTerms - 1)}`,
+    `${head} repo* ${allPass(terms - headTerms - 1)}`,
   ]);
 }
 
@@ -239,22 +247,25 @@ describe("search RPC CPU at both caps", { retry: 2, timeout: 60_000 }, () => {
   }
 });
 
-// Final review C-I2: server search refuses a prefix shorter than SERVER_SEARCH_MIN_PREFIX (3) before `*`, since FTS5 merges
+// Final review C-I2: server search refuses a prefix shorter than SERVER_SEARCH_MIN_PREFIX (4) before `*`, since FTS5 merges
 // the doclists of every token a prefix starts (no prefix index): at 5,000 issues `a*` measured several times the at-cap
-// worst. These time the 3-letter stems that start the most issues' tokens in the seed's vocabulary, alone (bm25 ranks every
+// worst, and the commonest 3-letter stems 8-10 ms (`con*`, `pro*`). These time the 4-letter stems that start the most
+// issues' tokens in the seed's vocabulary, alone (bm25 ranks every
 // match), all 12 at the term cap, 2 of them negated (the costly-clause cap) beside 10 more, and one beside all-pass filler.
 // Held to the 10 ms limit like the other at-cap shapes; the report gives each against the 7 ms design line.
 function commonStems(n: number): string[] {
   const issuesOf = new Map<string, number>();
   for (const issue of seed.issues) {
     const stems = new Set<string>();
-    for (const token of `${issue.title} ${issue.description}`.toLowerCase().split(/[^a-z0-9]+/)) if (token.length >= 3) stems.add(token.slice(0, 3));
+    for (const token of `${issue.title} ${issue.description}`.toLowerCase().split(/[^a-z0-9]+/)) {
+      if (token.length >= SERVER_SEARCH_MIN_PREFIX) stems.add(token.slice(0, SERVER_SEARCH_MIN_PREFIX));
+    }
     for (const s of stems) issuesOf.set(s, (issuesOf.get(s) ?? 0) + 1);
   }
   return [...issuesOf].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, n).map(([s]) => s);
 }
 
-describe("search RPC CPU with 3-letter prefixes (final review C-I2)", { retry: 2, timeout: 60_000 }, () => {
+describe("search RPC CPU with prefixes at SERVER_SEARCH_MIN_PREFIX (final review C-I2)", { retry: 2, timeout: 60_000 }, () => {
   const stems = commonStems(SERVER_SEARCH_MAX_TERMS);
   const filler = ["created: >2025-01-01", "-reporter: me", "updated: <2030-01-01", "-assignee: me", "created: <2030-01-01", "updated: >2025-01-01"];
   const shapes = [
@@ -272,7 +283,7 @@ describe("search RPC CPU with 3-letter prefixes (final review C-I2)", { retry: 2
         expect(worstCaseCost(parsed.ast), q).toBeLessThanOrEqual(SERVER_SEARCH_MAX_COSTLY_CLAUSES);
       }
       const { times, page } = await timeSearch(q);
-      expectUnderLine(times, `3-letter prefixes "${q.length > 90 ? `${q.slice(0, 90)}…` : q}" (${await matches(q)} matches, ${page.issues.length} on the page)`, HARD_LIMIT_MS);
+      expectUnderLine(times, `${SERVER_SEARCH_MIN_PREFIX}-letter prefixes "${q.length > 90 ? `${q.slice(0, 90)}…` : q}" (${await matches(q)} matches, ${page.issues.length} on the page)`, HARD_LIMIT_MS);
     });
   }
 });

@@ -662,7 +662,7 @@ describe("sync client", () => {
     ).toThrow(/bytes/);
     // More title and description text than the server indexes in one change (final review A-I2): one issue's text is
     // at most ISSUE_INDEXED_MAX_BYTES; several ops share TX_MAX_INDEXED_BYTES_SEVERAL.
-    expect(() => client.mutate([{ kind: "issue.update", issueId: "i-p1", patch: { description: "x".repeat(ISSUE_INDEXED_MAX_BYTES) } }])).toThrow(new RegExp(`at most ${ISSUE_INDEXED_MAX_BYTES} bytes`));
+    expect(() => client.mutate([{ kind: "issue.update", issueId: "i-p1", patch: { description: "x".repeat(ISSUE_INDEXED_MAX_BYTES) } }])).toThrow(new RegExp(`at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes`));
     const share = "y".repeat(TX_MAX_INDEXED_BYTES_SEVERAL / 2);
     expect(() =>
       client.mutate([

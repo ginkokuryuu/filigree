@@ -266,9 +266,11 @@ inviteRoutes.post("/invites/:token/accept", async (c) => {
   if (row.member === 1) return c.json(joined);
   const joinedNow = await joinDirectory(db, row.inviteId, row.workspaceId, user.id);
   if (joinedNow !== true) {
-    // The link closed between the read and the write: the object holds a member the directory does not (they cannot
-    // open the workspace; an admin sees and can remove them). Rare: it needs a revocation within one accept.
-    console.error(`invite ${row.inviteId}: ${joinedNow} after the object added ${user.id}`);
+    // The link closed between the read and the write (a revocation within one accept): take back the join this accept
+    // made in the object, with the removal `member.remove` makes, so no member is left there and not in the directory.
+    // Only a join this accept made: a member the object already held is left as it was.
+    const undone = added.added ? await stub.cancelJoin(user.id) : false;
+    console.warn(`invite ${row.inviteId}: ${joinedNow} at the write; ${undone ? `took back the join of ${user.id} in the object` : "no join to take back"}`);
     return c.json({ error: joinedNow }, 410);
   }
   return c.json(joined);

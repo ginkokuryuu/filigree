@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentClientName, attachmentName, commentBody, storedFileName, issueDescription, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
+import { agentClientName, attachmentName, commentBody, storedFileName, issueDescription, ISSUE_TEXT_MAX_BYTES, issueTextError, issueTextTooLong, utf8Length, issuePriority, issueTitle, labelColor, labelName, labelNameKey } from "./validate";
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_TYPES, AVATAR_TYPES, DEFAULT_WORKFLOW_STATES, LABEL_COLORS } from "./entities";
 
 describe("issueTitle", () => {
@@ -15,10 +15,24 @@ describe("issueTitle", () => {
   });
 });
 
+describe("issueTextError", () => {
+  it("counts the title and the description together, in UTF-8 bytes", () => {
+    expect(issueTextError("Title", "x".repeat(ISSUE_TEXT_MAX_BYTES - 5))).toBeNull();
+    expect(issueTextError("Title", "x".repeat(ISSUE_TEXT_MAX_BYTES - 4))).toBe(issueTextTooLong(ISSUE_TEXT_MAX_BYTES + 1));
+    expect(issueTextTooLong(50_001)).toBe("An issue's title and description together hold at most 50,000 bytes of text (UTF-8); this one would hold 50,001: shorten it");
+    expect(utf8Length("é日𝄞")).toBe(9);
+  });
+});
+
 describe("issueDescription", () => {
-  it("accepts 100,000 chars, rejects 100,001", () => {
-    expect(issueDescription.parse("a".repeat(100_000))).toHaveLength(100_000);
-    expect(() => issueDescription.parse("a".repeat(100_001))).toThrow();
+  it("accepts ISSUE_TEXT_MAX_BYTES of UTF-8, rejects one byte more with the shared message (final review follow-up)", () => {
+    expect(issueDescription.parse("a".repeat(ISSUE_TEXT_MAX_BYTES))).toHaveLength(ISSUE_TEXT_MAX_BYTES);
+    expect(() => issueDescription.parse("a".repeat(ISSUE_TEXT_MAX_BYTES + 1))).toThrow();
+    // Bytes, not characters: 25,000 two-byte letters fit, one more does not.
+    expect(issueDescription.safeParse("é".repeat(ISSUE_TEXT_MAX_BYTES / 2)).success).toBe(true);
+    const over = issueDescription.safeParse(`${"é".repeat(ISSUE_TEXT_MAX_BYTES / 2)}x`);
+    expect(over.success).toBe(false);
+    expect(over.error?.issues[0]?.message).toBe(issueTextTooLong(ISSUE_TEXT_MAX_BYTES + 1));
   });
   it("accepts empty", () => {
     expect(issueDescription.parse("")).toBe("");

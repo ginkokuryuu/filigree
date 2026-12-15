@@ -649,7 +649,7 @@ describe("an accept racing a removal (final review A-I1)", () => {
     expect((await inviteRow(id)).used_count).toBe(0);
   });
 
-  it("the write batch re-checks the link: revoked between the read and the write, it admits nobody to the directory", async () => {
+  it("the write batch re-checks the link: revoked between the read and the write, it admits nobody, and the object's join is taken back", async () => {
     const ws = await setup();
     const c = uid("c");
     const cookie = (await signIn(c)).cookie;
@@ -662,6 +662,30 @@ describe("an accept racing a removal (final review A-I1)", () => {
     expect(await res.json()).toEqual({ error: "revoked" });
     expect(await hasD1Membership(ws, c)).toBe(false);
     expect((await inviteRow(id)).used_count).toBe(0);
+    // No member is left in the object only (coordinator ruling): the join is undone with member.remove's removal,
+    // logged as an insert then a delete, so every client that saw the join sees it end.
+    expect(await memberRow(ws, c)).toEqual([]);
+    const logged = await runInDurableObject(workspaceStub(env, ws.workspaceId), (_i, state) =>
+      state.storage.sql.exec<{ action: string }>("SELECT action FROM sync_log WHERE entity = 'member' AND entity_id = ? ORDER BY sync_id", c).toArray(),
+    );
+    expect(logged.map((r) => r.action)).toEqual(["insert", "delete"]);
+  });
+
+  it("a member the object already held is not taken out when the write finds the link closed", async () => {
+    const ws = await setup();
+    const c = uid("c");
+    const cookie = (await signIn(c)).cookie;
+    // In the object only (not in the directory), as a lost D1 write would leave them; the accept would repair it.
+    await runInDurableObject(workspaceStub(env, ws.workspaceId), (_i, state) =>
+      state.storage.sql.exec("INSERT INTO members (user_id, role, name, image, joined_at) VALUES (?, 'member', ?, NULL, 0)", c, c),
+    );
+    const { token, id } = await link(ws);
+    const ns = hookedObjects(env.WORKSPACE, {
+      addMember: () => env.DB.prepare("UPDATE invites SET revoked_at = ? WHERE id = ?").bind(Date.now(), id).run(),
+    });
+    const res = await worker({ WORKSPACE: ns })(new Request(`${ORIGIN}/api/invites/${token}/accept`, { method: "POST", headers: { cookie, origin: ORIGIN } }));
+    expect(res.status).toBe(410);
+    expect(await memberRow(ws, c)).toEqual([{ role: "member", name: c }]);
   });
 
   it("addMember refuses a user removed less than REMOVED_MEMBER_HOLD_MS ago unless the add confirms a newer D1 membership", async () => {

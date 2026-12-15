@@ -2,6 +2,7 @@
 // a click on it (not on a link, and not the end of a text selection) or the Edit button opens the source in
 // a field. Ctrl/⌘ Enter saves, Escape cancels. A viewer gets the text alone. A description the server has
 // not confirmed yet carries the `unconfirmed` underline.
+import { ISSUE_TEXT_MAX_BYTES, issueTextError } from "@filigree/domain";
 import { Pencil } from "lucide-react";
 import type { MouseEvent } from "react";
 import { useId, useRef, useState } from "react";
@@ -13,8 +14,8 @@ import { useWorkspace } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
 import { Markdown } from "./markdown";
 
-/** The most a description holds (`issueDescription` in @filigree/domain). */
-const DESCRIPTION_MAX = 100_000;
+/** A ceiling on what the field takes: no description holds more characters than the issue's byte cap. */
+const DESCRIPTION_MAX = ISSUE_TEXT_MAX_BYTES;
 
 /** Whether a click on rendered text means "edit": not on a link or a control, and not a selection made by dragging. */
 export function clickMeansEdit(e: MouseEvent): boolean {
@@ -40,11 +41,15 @@ export function IssueDescription({
   const { store } = useWorkspace();
   const [draft, setDraft] = useState<string | null>(null);
   const hintId = useId();
+  const errorId = useId();
+  // The full-text index's cap on the issue's text (`ISSUE_TEXT_MAX_BYTES`, with the title): said under the field, and
+  // Save waits, so the draft is never sent to be refused.
+  const tooLong = draft === null ? null : issueTextError(issue.title, draft);
   const field = useRef<HTMLTextAreaElement>(null);
   const files = useFileInsert({ issue, field, label: "Attach files to the description", edit: (change) => setDraft((d) => (d === null ? d : change(d))) });
   const uploading = files.uploading;
   const save = () => {
-    if (uploading > 0) return;
+    if (uploading > 0 || tooLong !== null) return;
     if (draft !== null && draft !== description) onSave(draft);
     setDraft(null);
   };
@@ -56,7 +61,8 @@ export function IssueDescription({
         <Textarea
           ref={field}
           aria-label="Description"
-          aria-describedby={hintId}
+          aria-describedby={tooLong === null ? hintId : `${errorId} ${hintId}`}
+          aria-invalid={tooLong !== null}
           autoFocus
           value={draft}
           maxLength={DESCRIPTION_MAX}
@@ -73,6 +79,9 @@ export function IssueDescription({
           className={cn("min-h-40 leading-relaxed md:text-base", files.dragging && "border-water")}
         />
         </div>
+        <p id={errorId} role="alert" className="text-sm text-destructive empty:hidden">
+          {tooLong}
+        </p>
         <div className="flex items-center justify-between gap-2">
           {files.attachButton}
           <span id={hintId} className="min-w-0 text-xs text-ink-2">
@@ -86,7 +95,7 @@ export function IssueDescription({
             <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>
               Cancel
             </Button>
-            <Button size="sm" disabled={uploading > 0} onClick={save}>
+            <Button size="sm" disabled={uploading > 0 || tooLong !== null} onClick={save}>
               Save
             </Button>
           </div>

@@ -89,12 +89,13 @@ export const SERVER_SEARCH_MAX_TERMS = 12;
 
 /**
  * The fewest characters (code points of the token the `*` applies to) a free-text prefix term needs in server search
- * (final review C-I2). FTS5 has no prefix index here, so a prefix merges the doclists of every token it starts: at 5,000
- * issues `a*` measured several times the at-cap worst, while every 3-letter stem timed stays under the design line
- * (search.timing.ts). Counted 0 by the costly-clause guard, a short prefix needs a rule of its own. The client's live bar
- * filters in memory and is not held to it. An issue-key prefix (`WEB-1*`) is exempt: each counts as a costly clause.
+ * (final review C-I2; 4 by controller ruling). FTS5 has no prefix index here, so a prefix merges the doclists of every
+ * token it starts: at 5,000 issues `a*` measured several times the at-cap worst, and the commonest 3-letter stems 8-10 ms
+ * (`con*` 58 % of the issues, `pro*`), over the 7 ms line; the 4-letter stems are timed in search.timing.ts. Counted 0
+ * by the costly-clause guard, a short prefix needs a rule of its own. The client's live bar filters in memory and is not
+ * held to it. An issue-key prefix (`WEB-1*`) is exempt: each counts as a costly clause.
  */
-export const SERVER_SEARCH_MIN_PREFIX = 3;
+export const SERVER_SEARCH_MIN_PREFIX = 4;
 
 /** The first free-text prefix term whose last token is shorter than `SERVER_SEARCH_MIN_PREFIX`, or null. */
 function shortPrefix(ast: QueryNode): string | null {

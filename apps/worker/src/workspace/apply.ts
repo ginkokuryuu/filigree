@@ -501,25 +501,9 @@ function applyWorkspaceOps(
       }
       case "member.remove": {
         checkRemovalOf(db, at, role, op.userId);
-        db.all("DELETE FROM members WHERE user_id = ?", op.userId);
-        // The tombstone `addMember` checks (final review A-I1): an invite accept that read the D1 directory before this
-        // removal must not put them back. Not logged; 1 row written.
-        db.all(
-          "INSERT INTO removed_members (user_id, removed_at) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET removed_at = excluded.removed_at",
-          op.userId,
-          now,
-        );
-        changes.push(
-          appendChange(db, { txId: tx.id, actor, entity: "member", entityId: op.userId, projectId: null, action: "delete", data: {} }, now),
-        );
-        mirrored.push({ table: "members", userId: op.userId });
-        // Their private-project memberships go too: a later re-invite must not restore them. One scan by
-        // user, decided row by row (split-decomposable, rule 2).
-        const left = db.all<{ project_id: string }>("DELETE FROM project_members WHERE user_id = ? RETURNING project_id", op.userId);
-        for (const { project_id: projectId } of left.sort((a, b) => a.project_id.localeCompare(b.project_id))) {
-          changes.push(logProjectMemberDelete(db, tx.id, actor, { projectId, userId: op.userId }, now));
-          mirrored.push({ table: "project_members", userId: op.userId, projectId });
-        }
+        const removed = removeMemberRows(db, tx.id, actor, op.userId, now);
+        changes.push(...removed.changes);
+        mirrored.push(...removed.mirrored);
         break;
       }
       case "project.create": {
@@ -848,6 +832,34 @@ export function checkRemoval(sql: SqlStorage, actorUserId: string, targetUserId:
     if (e instanceof Reject) return { ok: false, code: e.code, message: e.message };
     throw e;
   }
+}
+
+/**
+ * What `member.remove` writes, once its checks passed: the member row, the `removed_members` tombstone, their
+ * private-project memberships, and the logged changes. The one copy: apply's `member.remove` and the invite accept's
+ * compensation (`WorkspaceObject.cancelJoin`) both call it.
+ */
+export function removeMemberRows(db: CountingSql, txId: string, actor: Actor, userId: string, now: number): { changes: LoggedChange[]; mirrored: MirrorRow[] } {
+  const changes: LoggedChange[] = [];
+  const mirrored: MirrorRow[] = [];
+  db.all("DELETE FROM members WHERE user_id = ?", userId);
+  // The tombstone `addMember` checks (final review A-I1): an invite accept that read the D1 directory before this
+  // removal must not put them back. Not logged; 1 row written.
+  db.all(
+    "INSERT INTO removed_members (user_id, removed_at) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET removed_at = excluded.removed_at",
+    userId,
+    now,
+  );
+  changes.push(appendChange(db, { txId, actor, entity: "member", entityId: userId, projectId: null, action: "delete", data: {} }, now));
+  mirrored.push({ table: "members", userId });
+  // Their private-project memberships go too: a later re-invite must not restore them. One scan by
+  // user, decided row by row (split-decomposable, rule 2).
+  const left = db.all<{ project_id: string }>("DELETE FROM project_members WHERE user_id = ? RETURNING project_id", userId);
+  for (const { project_id: projectId } of left.sort((a, b) => a.project_id.localeCompare(b.project_id))) {
+    changes.push(logProjectMemberDelete(db, txId, actor, { projectId, userId }, now));
+    mirrored.push({ table: "project_members", userId, projectId });
+  }
+  return { changes, mirrored };
 }
 
 /** The target is a member; an owner is removed only by an owner, and never the last one. */

@@ -3,7 +3,7 @@
 // re-checks membership; the transaction then goes through `submit` → apply, which checks the user's role (a viewer's
 // agent is refused) and refuses a removed member.
 import { ISSUE_INDEXED_MAX_BYTES, TX_MAX_CREATES, TX_MAX_INDEXED_BYTES_SEVERAL, TX_MAX_OPS, type Op } from "@filigree/sync";
-import { commentBody, issueDescription, issueTitle, LABEL_COLORS, labelName, projectKey, projectName, projectVisibility, type IssuePatch } from "@filigree/domain";
+import { commentBody, issueDescription, issueTextError, issueTitle, LABEL_COLORS, labelName, projectKey, projectName, projectVisibility, type IssuePatch } from "@filigree/domain";
 import { z } from "zod";
 import { lookup, moveIssue } from "../../workspace/cross-project";
 import type { IssueRef, Resolved, StateRef } from "../../workspace/reads";
@@ -47,7 +47,7 @@ function mappedState(current: StateRef | null, states: readonly StateRef[]): Sta
 
 const newIssue = z.object({
   title: issueTitle.describe("1-255 characters."),
-  description: issueDescription.optional().describe(`Markdown, up to 100,000 characters; with the title at most ${ISSUE_INDEXED_MAX_BYTES} bytes (UTF-8).`),
+  description: issueDescription.optional().describe(`Markdown; with the title at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes (UTF-8).`),
   state: stateArg.optional(),
   assignee: assigneeArg.optional(),
   labels: z.array(z.string().min(1).max(64)).max(TX_MAX_OPS - 1).optional().describe("Label names (or ids); list_labels lists them."),
@@ -59,7 +59,7 @@ const createIssue = defineTool({
   title: "Create issues",
   description: [
     `Create 1 to ${TX_MAX_CREATES} issues in one project, in one atomic transaction when their titles and descriptions total at most ${TX_MAX_INDEXED_BYTES_SEVERAL} bytes (UTF-8), else in several (each atomic, together not). Each gets the next key of the project (returned).`,
-    `One issue's title and description together hold at most ${ISSUE_INDEXED_MAX_BYTES} bytes.`,
+    `One issue's title and description together hold at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes.`,
     `The issues and their labels together take at most ${TX_MAX_OPS} operations (one per issue plus one per label): ${TX_MAX_CREATES} issues leave room for ${TX_MAX_OPS - TX_MAX_CREATES} labels in all. For more issues, call again.`,
     "Without a state an issue starts in the project's first unstarted state (Todo). Returns { created: [{ key, id }] }.",
     UNTRUSTED,
@@ -72,6 +72,11 @@ const createIssue = defineTool({
     const opCount = issues.reduce((n, i) => n + 1 + new Set(i.labels ?? []).size, 0);
     if (opCount > TX_MAX_OPS) {
       throw new ToolError(`invalid: these issues and labels need ${opCount} operations; at most ${TX_MAX_OPS} fit in one call (${issues.length} issues leave room for ${TX_MAX_OPS - issues.length} labels)`);
+    }
+    // The domain's cap on one issue's text, with its message (the web app says the same), before any request.
+    for (const i of issues) {
+      const tooLong = issueTextError(i.title, i.description ?? "");
+      if (tooLong !== null) throw new ToolError(`invalid: "${i.title.slice(0, 60)}": ${tooLong}`);
     }
     const labelNames = [...new Set(issues.flatMap((i) => i.labels ?? []))];
     const assignees = [...new Set(issues.flatMap((i) => (i.assignee === undefined ? [] : [i.assignee])))];
@@ -119,7 +124,7 @@ const updateIssue = defineTool({
   input: z.object({
     key: z.string().min(3).max(32).describe('The issue key, e.g. "WEB-123".'),
     title: issueTitle.optional(),
-    description: issueDescription.optional().describe(`Markdown; with the title at most ${ISSUE_INDEXED_MAX_BYTES} bytes (UTF-8).`),
+    description: issueDescription.optional().describe(`Markdown; with the title at most ${ISSUE_INDEXED_MAX_BYTES.toLocaleString("en-US")} bytes (UTF-8).`),
     state: stateArg.optional(),
     assignee: assigneeArg.nullable().optional(),
     labels: labelsArg.optional(),

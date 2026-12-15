@@ -812,10 +812,10 @@ describe("hub", () => {
     expect((await badShape.closed).code).toBe(1007);
 
     const oversized = await openSocket(ws.workspaceId, ws.ownerCookie);
-    // Valid field by field (descriptions under 100,000 characters), but over TX_MAX_BYTES as a whole.
+    // Valid field by field (each description within ISSUE_TEXT_MAX_BYTES), but over TX_MAX_BYTES as a whole.
     const big = tx(
       ws.projectId,
-      Array.from({ length: 9 }, () => createOp(ws.projectId, { description: "x".repeat(95_000) })),
+      Array.from({ length: 17 }, () => createOp(ws.projectId, { description: "x".repeat(49_000) })),
     );
     expect(transaction.safeParse(big).success).toBe(true);
     const frame = JSON.stringify({ t: "tx", tx: big });

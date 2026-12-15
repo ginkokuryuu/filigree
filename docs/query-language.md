@@ -159,11 +159,11 @@ NULL` or the project archived), paged as any search.
   caller and an upper bound of the real count. The host then counts the resolved query itself (`costlyClauses`) and
   refuses over the cap too. More is a 400
   `{ error: { message: "Server search allows at most 2 label filters, issue keys or negated/alternative text terms", offset: 0 } }`.
-- `SERVER_SEARCH_MIN_PREFIX` (3): a free-text prefix term needs at least 3 characters in the token its `*` applies to
-  (`con*`, not `co*`; `foo-ba*` is short too). FTS5 merges every token a prefix starts, and the costly-clause count
+- `SERVER_SEARCH_MIN_PREFIX` (4): a free-text prefix term needs at least 4 characters in the token its `*` applies to
+  (`cach*`, not `cac*`; `foo-bar*` is short too). FTS5 merges every token a prefix starts, and the costly-clause count
   sees none of it. An issue-key prefix (`WEB-1*`) is exempt: it counts as a costly clause. The web app's live bar,
   which filters in memory, is not held to it. Less is a 400
-  `{ error: { message: "Server search needs at least 3 characters before * (in \"co*\")", offset: 0 } }`.
+  `{ error: { message: "Server search needs at least 4 characters before * (in \"cac*\")", offset: 0 } }`.
 
 The AST carries no source offsets, so these errors are at offset 0. The Worker route checks them before any object
 request and the object checks them again before compiling.
