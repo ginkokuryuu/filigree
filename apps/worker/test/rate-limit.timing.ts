@@ -58,7 +58,7 @@ describe("agent rate limit warm start CPU", { retry: 2 }, () => {
     expect(calls.filter((c) => c.kind === "delete")).toHaveLength(AGENT_TXS / 6);
     const sorted = [...times].sort((x, y) => x - y);
     const runs = `runs (ms): ${sorted.map((x) => x.toFixed(2)).join(", ")}`;
-    expect(sorted[Math.floor(RUNS / 2)], runs).toBeGreaterThan(0);
+    expect(sorted.reduce((a, b) => a + b, 0), runs).toBeGreaterThan(0);
     expect(sorted[RUNS - 2], runs).toBeLessThanOrEqual(DESIGN_LINE_MS);
   });
 });

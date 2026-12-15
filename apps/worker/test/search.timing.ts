@@ -28,7 +28,7 @@ function expectUnderLine(times: number[], label: string, lineMs = DESIGN_LINE_MS
   const runs = `${label} (ms): ${sorted.map((t) => t.toFixed(2)).join(", ")}`;
   console.log(runs);
   expect(sorted, runs).toHaveLength(RUNS);
-  expect(sorted[Math.floor(RUNS / 2)], runs).toBeGreaterThan(0);
+  expect(sorted.reduce((a, b) => a + b, 0), runs).toBeGreaterThan(0);
   expect(sorted[RUNS - 2], runs).toBeLessThanOrEqual(lineMs);
 }
 

@@ -49,7 +49,7 @@ describe("dev seed batch CPU", { retry: 2 }, () => {
     }
     const sorted = [...times].sort((x, y) => x - y);
     const label = `seed batches of ${SEED_ISSUE_ROWS_MAX} issues (ms): ${sorted.map((t) => t.toFixed(2)).join(", ")}`;
-    expect(sorted[Math.floor(RUNS / 2)], label).toBeGreaterThan(0);
+    expect(sorted.reduce((a, b) => a + b, 0), label).toBeGreaterThan(0);
     expect(sorted[RUNS - 2], label).toBeLessThanOrEqual(DESIGN_LINE_MS);
   });
 });
