@@ -1,0 +1,35 @@
+name: CPU weekly
+
+# The long-term CPU watch (decision 0008): every Monday, the last 7 days of Workers Logs per route, `POST /mcp` on its
+# own line, written to the job summary (scripts/cpu-weekly.ts). Red when any invocation ended in `exceededCpu` (or
+# another limit); `canceled` and disconnected sockets are normal. Workers Logs keeps 7 days on the Free plan, so a
+# weekly run sees every invocation. GitHub pauses scheduled workflows after 60 days without a commit to the repo:
+# re-enable it in the Actions tab (or run it by hand) after a quiet spell.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-weekly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # No install: the script and the modules it imports use Node's built-ins only (Node runs the TypeScript as is).
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      # The Worker scripts to watch: one `--script` each (staging only for now). The token needs Workers Observability
+      # Read and Account Analytics Read; CLOUDFLARE_ANALYTICS_TOKEN when set, else the deploy token. `shell: bash` runs
+      # with pipefail, so the script's exit code survives the tee.
+      - name: CPU per route, last 7 days (Workers Logs)
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/cpu-weekly.ts --script filigree-staging | tee -a "$GITHUB_STEP_SUMMARY"

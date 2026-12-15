@@ -1,5 +1,6 @@
 // Reading Workers Logs through the account's SQL API (`POST /accounts/{id}/analytics/sql`, a text/plain body,
-// dataset `logs.workersLogs`), for the CI CPU gate (check-cpu-budget.ts, Task 2.10). The token needs Workers Observability Read (and Account Analytics Read for the SQL API).
+// dataset `logs.workersLogs`), shared by the CI CPU gate (check-cpu-budget.ts, Task 2.10) and the weekly CPU watch
+// (cpu-weekly.ts). The token needs Workers Observability Read (and Account Analytics Read for the SQL API).
 //
 // What the dataset holds (measured on staging, 2026-12-15): one `cf-worker-event` row per invocation, with
 // `attributes['$workers.cpuTimeMs']` (CPU, floored to whole ms), `['$workers.wallTimeMs']`, `['$workers.outcome']`
