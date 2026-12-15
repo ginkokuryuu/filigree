@@ -271,6 +271,10 @@ const PaletteContent = observer(function PaletteContent({
     void to().finally(() => {
       settleNavStart(start);
       for (const el of [overlay.current, content.current]) el?.style.setProperty("display", "none");
+      // Hidden, it no longer takes keys: the keymap treats it as closed, and its field gives up the focus, so a
+      // Mod+K pressed before it unmounts opens a new palette instead of closing this one (keyboard.spec flake).
+      content.current?.setAttribute("data-leaving", "");
+      if (content.current?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
       afterNextFrame(onClose);
     });
   };

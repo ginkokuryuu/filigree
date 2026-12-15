@@ -194,9 +194,14 @@ export function isTyping(target: EventTarget | null): boolean {
   return role === "textbox" || role === "combobox" || role === "searchbox";
 }
 
-/** Whether a dialog, menu or listbox is open: it owns the keys until it closes. */
+/**
+ * Whether a dialog, menu or listbox is open: it owns the keys until it closes. One marked `data-leaving` (with the
+ * listbox inside it) does not: the
+ * palette that opened a page is hidden in that page's frame and unmounts a frame later, and a key pressed meanwhile
+ * (Mod+K again, S on the new issue) is the page's.
+ */
 export function overlayOpen(doc: Document = document): boolean {
-  return doc.querySelector("[role=dialog], [role=alertdialog], [role=menu], [role=listbox]") !== null;
+  return doc.querySelector(":is([role=dialog], [role=alertdialog], [role=menu], [role=listbox]):not([data-leaving], [data-leaving] *)") !== null;
 }
 
 /** Whether the key press lands on an element that answers Enter itself (a link, a button, a checkbox). */

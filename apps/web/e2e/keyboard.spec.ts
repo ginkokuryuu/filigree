@@ -125,6 +125,26 @@ test("each shortcut does its action", async ({ team }) => {
   await expect(page).toHaveURL(new RegExp(`/w/${team.slug}/inbox`));
 });
 
+test("Mod+K pressed while the palette that opened an issue is still leaving opens it again on that issue", async ({ team }) => {
+  // The palette hides in the frame its page shows and unmounts a frame later (command-palette.tsx `goTo`). Slowed
+  // frames hold that window open, as a loaded machine did when this flaked in "each shortcut does its action".
+  const page = team.a.page;
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => raf((t) => void setTimeout(() => cb(t), 300));
+  });
+  await openLive(page, team.issuesUrl);
+  await createIssue(page, "Delta keyboard issue");
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await page.keyboard.type("delta");
+  await expect(palette.getByRole("option", { name: /Delta keyboard issue/ })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await expect(issueTitle(page)).toHaveText("Delta keyboard issue");
+  await page.keyboard.press("Control+k");
+  await expect(palette.getByRole("option", { name: /Change status/ })).toBeVisible();
+});
+
 test("typing c inside the title field types a c", async ({ team }) => {
   const page = team.a.page;
   await openLive(page, team.issuesUrl);

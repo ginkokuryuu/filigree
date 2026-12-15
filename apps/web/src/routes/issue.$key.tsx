@@ -6,7 +6,7 @@ import type { Issue, IssuePatch } from "@filigree/domain";
 import { workspaceObjectName } from "@filigree/sync";
 import { Link, useParams, useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { toast } from "sonner";
 import { FileViewerProvider } from "@/components/issues/attachment-viewer";
 import { AttachmentDropZone, IssueAttachments } from "@/components/issues/attachments";
@@ -90,9 +90,11 @@ const IssueDetailBody = observer(function IssueDetailBody({ issue, pane }: { iss
   const router = useRouter();
   const pending = store.pendingFieldsOf(issue.id);
   const save = (patch: Partial<Pick<Issue, "title" | "description">>) => update(client, issue, patch);
-  // S, P, A and L change this issue (shortcuts.ts); keyed by issue, so this registers once per issue shown. Not a
+  // S, P, A and L (and the palette's field actions) change this issue (shortcuts.ts); keyed by issue, so this registers
+  // once per issue shown. In the commit, before the page paints: a Mod+K pressed as soon as the page shows (before
+  // passive effects ran) would otherwise open the palette with no issue (keyboard.spec flake, Phase 3 polish). Not a
   // deleted one: it takes no change.
-  useEffect(() => (deleted ? undefined : registerFocusedIssue(issue.id)), [issue.id, deleted]);
+  useLayoutEffect(() => (deleted ? undefined : registerFocusedIssue(issue.id)), [issue.id, deleted]);
   // Esc goes back where the page was opened from, or to the issue's project when it was opened directly.
   // In the Inbox's pane, Esc is the Inbox's (it closes the pane).
   useShortcutLayer(

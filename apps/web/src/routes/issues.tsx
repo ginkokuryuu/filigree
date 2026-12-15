@@ -12,7 +12,7 @@ import { workspaceObjectName } from "@filigree/sync";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { Search, X } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { activeProjects, useCreateIssue } from "@/components/issues/create-issue-dialog";
 import { Board } from "@/components/issues/board";
 import { BulkBar } from "@/components/issues/bulk-bar";
@@ -270,7 +270,9 @@ const IssueListPage = observer(function IssueListPage({
   const errorId = useId();
   /** A legend click's jump, done once the list shows the query it was made with. */
   const [jump, setJump] = useState<{ groupId: string; query: string } | null>(null);
-  useEffect(() => registerSelection(selection), [selection]);
+  // In the commit, as the issue page registers its issue: a shortcut right after a page change never sees the
+  // previous page's selection (or no target at all).
+  useLayoutEffect(() => registerSelection(selection), [selection]);
   // `/` focuses the query bar (the keymap's list layer, shortcuts.ts); below 1024px it opens it first.
   const header = useRef<HTMLDivElement>(null);
   useShortcutLayer({

@@ -98,6 +98,17 @@ describe("the keymap", () => {
     expect(globals.openPalette).toHaveBeenCalledTimes(1);
   });
 
+  it("Mod+K opens a new palette while the palette that just opened a page is leaving (keyboard.spec flake)", () => {
+    // The palette hides in the frame its page shows and unmounts a frame later: it no longer owns the keys.
+    const leaving = document.body.appendChild(document.createElement("div"));
+    leaving.setAttribute("role", "dialog");
+    leaving.setAttribute("data-leaving", "");
+    // Its results list is a listbox.
+    leaving.appendChild(document.createElement("div")).setAttribute("role", "listbox");
+    expect(press(document.body, "k", { ctrlKey: true })).toBe(true);
+    expect(globals.openPalette).toHaveBeenCalledTimes(1);
+  });
+
   it("keys are ignored while a menu is open", () => {
     const s = new Selection();
     s.setOrder(["a", "b"]);
