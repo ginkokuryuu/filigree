@@ -2,19 +2,31 @@
 // once, is approved with the owner's dev session for scopes `read` and `write` only (never `delete`), and keeps its
 // registration and tokens in a JSON cache that CI stores encrypted between runs (.github/workflows/ci.yml).
 //
-// KV on the Free plan allows 1,000 writes a day, so the agent spends at most `AGENT_KV_WRITES_PER_DAY` (10) per UTC day,
-// counted in the cache itself: a registration 1 (once per `REGISTRATION_MAX_AGE_DAYS`), a (re)authorization 3 (the
-// grant 1, the code exchange 2; plus 1 KV list) when there is no usable grant, then refreshes at 2 each while the day's
-// total stays within 10 (4 refreshes on an ordinary day, 3 on an authorization day). A token that is not needed is not
-// refreshed. Nothing here prints a token.
+// KV on the Free plan allows 1,000 writes, 1,000 lists and 1,000 deletes a day, so the agent spends at most 10 of each per
+// UTC day, counted in the cache itself: a registration 1 write (once per `REGISTRATION_MAX_AGE_DAYS`); a
+// (re)authorization 3 writes and 1 list (the grant 1, the code exchange 2) when there is no usable grant, after which the
+// previous CI grant is revoked (1 list and about 3 deletes) so grants do not pile up; then refreshes at 2 writes each
+// while the day's total stays within 10 (4 refreshes on an ordinary day, 3 on an authorization day). A token that is not
+// needed is not refreshed. A cache that is lost or cannot be decrypted counts the day as spent (CI writes
+// `spentMarker`'s shape): fail closed. Nothing here prints a token.
 
 export const AGENT_KV_WRITES_PER_DAY = 10;
-/** KV writes per operation (Task 3.9, measured with a counting binding). */
+export const AGENT_KV_LISTS_PER_DAY = 10;
+export const AGENT_KV_DELETES_PER_DAY = 10;
+/** KV operations per step (Task 3.9, measured with a counting binding; a revoke deletes the grant and its live tokens). */
+export const KV_COST = {
+  register: { writes: 1, lists: 0, deletes: 0 },
+  authorize: { writes: 3, lists: 1, deletes: 0 },
+  refresh: { writes: 2, lists: 0, deletes: 0 },
+  revoke: { writes: 0, lists: 1, deletes: 3 },
+} as const;
+export type KvStep = keyof typeof KV_COST;
+/** KV writes per step, as the budget counts them. */
 export const KV_WRITES = { register: 1, authorize: 3, refresh: 2 } as const;
 /** A registration is redone after this long (the cache may outlive a client the deployment dropped). */
 export const REGISTRATION_MAX_AGE_DAYS = 90;
-/** An access token this close to its expiry is refreshed before use. */
-export const ACCESS_MARGIN_MS = 5 * 60_000;
+/** An access token this close to its expiry is refreshed before use: more than one load run lasts (fix round 1). */
+export const ACCESS_MARGIN_MS = 30 * 60_000;
 export const AGENT_CLIENT_NAME = "Filigree CI agent";
 export const AGENT_REDIRECT = "http://127.0.0.1:53682/callback";
 
@@ -22,19 +34,24 @@ export type AgentCache = {
   clientId: string | null;
   /** The workspace the grant was approved for: another one needs a new authorization. */
   workspaceId: string | null;
+  /** The current grant (from the access token), revoked when a later authorization replaces it. */
+  grantId: string | null;
   registeredAt: number | null;
   accessToken: string | null;
   accessExpiresAt: number;
   refreshToken: string | null;
   refreshExpiresAt: number;
-  /** The UTC day `kvWrites` counts. */
+  /** The UTC day the `kv*` counts are for. */
   day: string;
   kvWrites: number;
+  kvLists: number;
+  kvDeletes: number;
 };
 
 export const emptyCache = (): AgentCache => ({
   clientId: null,
   workspaceId: null,
+  grantId: null,
   registeredAt: null,
   accessToken: null,
   accessExpiresAt: 0,
@@ -42,9 +59,20 @@ export const emptyCache = (): AgentCache => ({
   refreshExpiresAt: 0,
   day: "",
   kvWrites: 0,
+  kvLists: 0,
+  kvDeletes: 0,
 });
 
 const utcDay = (now: number): string => new Date(now).toISOString().slice(0, 10);
+
+/** The cache CI writes when the real one is lost or cannot be decrypted: today's KV budget counted as spent. */
+export const spentMarker = (now: number): AgentCache => ({
+  ...emptyCache(),
+  day: utcDay(now),
+  kvWrites: AGENT_KV_WRITES_PER_DAY,
+  kvLists: AGENT_KV_LISTS_PER_DAY,
+  kvDeletes: AGENT_KV_DELETES_PER_DAY,
+});
 
 /** A cache read from JSON: every field checked, anything else treated as empty (a corrupt cache costs a re-auth). */
 export function parseCache(json: string | null): AgentCache {
@@ -60,6 +88,7 @@ export function parseCache(json: string | null): AgentCache {
   return {
     clientId: str(raw.clientId),
     workspaceId: str(raw.workspaceId),
+    grantId: str(raw.grantId),
     registeredAt: typeof raw.registeredAt === "number" ? raw.registeredAt : null,
     accessToken: str(raw.accessToken),
     accessExpiresAt: num(raw.accessExpiresAt),
@@ -67,7 +96,15 @@ export function parseCache(json: string | null): AgentCache {
     refreshExpiresAt: num(raw.refreshExpiresAt),
     day: typeof raw.day === "string" ? raw.day : "",
     kvWrites: num(raw.kvWrites),
+    kvLists: num(raw.kvLists),
+    kvDeletes: num(raw.kvDeletes),
   };
+}
+
+/** Today's counts (all 0 on a new UTC day). */
+function today(cache: AgentCache, now: number): { writes: number; lists: number; deletes: number } {
+  if (cache.day !== utcDay(now)) return { writes: 0, lists: 0, deletes: 0 };
+  return { writes: cache.kvWrites, lists: cache.kvLists, deletes: cache.kvDeletes };
 }
 
 /**
@@ -75,16 +112,32 @@ export function parseCache(json: string | null): AgentCache {
  * registration comes first in the day's budget, so 4 refreshes fit on an ordinary day and 3 after an authorization).
  */
 export function spentToday(cache: AgentCache, now: number): number {
-  const spent = cache.day === utcDay(now) ? cache.kvWrites : 0;
+  const spent = today(cache, now).writes;
   const registeredToday = cache.registeredAt !== null && utcDay(cache.registeredAt) === utcDay(now);
   return registeredToday ? spent : spent + KV_WRITES.register;
 }
 
-/** Records `kind`'s writes against today. */
-export function spend(cache: AgentCache, now: number, kind: keyof typeof KV_WRITES): void {
-  cache.kvWrites = (cache.day === utcDay(now) ? cache.kvWrites : 0) + KV_WRITES[kind];
+/** Records `step`'s KV operations against today. */
+export function spend(cache: AgentCache, now: number, step: KvStep): void {
+  const t = today(cache, now);
+  const cost = KV_COST[step];
   cache.day = utcDay(now);
-  if (kind === "register") cache.registeredAt = now;
+  cache.kvWrites = t.writes + cost.writes;
+  cache.kvLists = t.lists + cost.lists;
+  cache.kvDeletes = t.deletes + cost.deletes;
+  if (step === "register") cache.registeredAt = now;
+}
+
+/** Whether today's lists and deletes leave room to revoke the previous grant. */
+export function canRevoke(cache: AgentCache, now: number): boolean {
+  const t = today(cache, now);
+  return t.lists + KV_COST.revoke.lists <= AGENT_KV_LISTS_PER_DAY && t.deletes + KV_COST.revoke.deletes <= AGENT_KV_DELETES_PER_DAY;
+}
+
+/** The grant an access token belongs to (the library's tokens are `userId:grantId:secret`), or null. */
+export function grantOf(accessToken: string): string | null {
+  const parts = accessToken.split(":");
+  return parts.length === 3 && /^[A-Za-z0-9_-]{1,64}$/.test(parts[1]!) ? parts[1]! : null;
 }
 
 export const needsRegistration = (c: AgentCache, now: number): boolean =>
@@ -93,17 +146,21 @@ export const accessUsable = (c: AgentCache, now: number): boolean => c.accessTok
 export const refreshUsable = (c: AgentCache, now: number): boolean => c.refreshToken !== null && c.refreshExpiresAt > now;
 
 /**
- * What a run does with its cache, before any request: `register` and `authorize` when the cache has no usable
- * client or grant (or the grant is for another workspace), `refresh` when the access token is (nearly) expired, or `skip` when today's writes cannot pay for
- * what is needed (the access token is expired and the budget is spent). Each step spends from the budget when taken.
+ * What a run does with its cache, before any request: `register` and `authorize` when the cache has no usable client
+ * or grant (or the grant is for another workspace), `refresh` when the access token is (nearly) expired, or `skip` when
+ * today's KV budget cannot pay for what is needed (the access token is expired and the budget is spent). Each step
+ * spends from the budget when taken.
  */
 export function planAgent(cache: AgentCache, now: number, workspaceId: string): { steps: ("register" | "authorize" | "refresh")[] } | { skip: string } {
   const steps: ("register" | "authorize" | "refresh")[] = [];
   const register = needsRegistration(cache, now);
+  const t = today(cache, now);
   // A registration today pays its own write instead of the one `spentToday` keeps for it.
-  let writes = register ? (cache.day === utcDay(now) ? cache.kvWrites : 0) : spentToday(cache, now);
-  const need = (kind: keyof typeof KV_WRITES) => {
-    writes += KV_WRITES[kind];
+  let writes = register ? t.writes : spentToday(cache, now);
+  let lists = t.lists;
+  const need = (kind: "register" | "authorize" | "refresh") => {
+    writes += KV_COST[kind].writes;
+    lists += KV_COST[kind].lists;
     steps.push(kind);
   };
   if (register) {
@@ -115,8 +172,8 @@ export function planAgent(cache: AgentCache, now: number, workspaceId: string): 
     if (refreshUsable(cache, now)) need("refresh");
     else need("authorize");
   }
-  if (steps.length > 0 && writes > AGENT_KV_WRITES_PER_DAY) {
-    return { skip: `today's ${AGENT_KV_WRITES_PER_DAY} KV writes are spent (${cache.day === utcDay(now) ? cache.kvWrites : 0} spent so far) and the cached access token has expired` };
+  if (steps.length > 0 && (writes > AGENT_KV_WRITES_PER_DAY || lists > AGENT_KV_LISTS_PER_DAY)) {
+    return { skip: `today's KV budget is spent (${t.writes} writes and ${t.lists} lists so far) and the cached access token has expired` };
   }
   return { steps };
 }

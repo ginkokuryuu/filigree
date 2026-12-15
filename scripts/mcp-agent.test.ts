@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_KV_WRITES_PER_DAY, emptyCache, parseCache, planAgent, spend, spentToday, type AgentCache } from "./mcp-agent.ts";
+import { AGENT_KV_WRITES_PER_DAY, canRevoke, emptyCache, grantOf, parseCache, planAgent, spend, spentMarker, spentToday, type AgentCache } from "./mcp-agent.ts";
 
 const NOW = Date.UTC(2026, 11, 15, 12, 0, 0);
 const HOUR = 3_600_000;
@@ -52,7 +52,7 @@ describe("the scripted agent's KV budget (Task 3.10)", () => {
     expect(planAgent(ready(), NOW, "another workspace")).toEqual({ steps: ["authorize"] });
     // A spent day still uses a valid token.
     expect(planAgent(ready({ day: "2026-12-15", kvWrites: 10 }), NOW, "w1")).toEqual({ steps: [] });
-    expect(planAgent(ready({ day: "2026-12-15", kvWrites: 9, accessExpiresAt: NOW }), NOW, "w1")).toMatchObject({ skip: expect.stringMatching(/KV writes are spent/) });
+    expect(planAgent(ready({ day: "2026-12-15", kvWrites: 9, accessExpiresAt: NOW }), NOW, "w1")).toMatchObject({ skip: expect.stringMatching(/KV budget is spent/) });
     // The next UTC day starts from 0.
     expect(planAgent(ready({ day: "2026-12-14", kvWrites: 10, accessExpiresAt: NOW }), NOW, "w1")).toEqual({ steps: ["refresh"] });
   });
@@ -61,5 +61,29 @@ describe("the scripted agent's KV budget (Task 3.10)", () => {
     expect(parseCache("not json")).toEqual(emptyCache());
     expect(parseCache(null)).toEqual(emptyCache());
     expect(parseCache(JSON.stringify({ clientId: 3, kvWrites: -1 }))).toEqual(emptyCache());
+  });
+});
+
+describe("the scripted agent fails closed (fix round 1)", () => {
+  it("a lost or undecryptable cache counts the day as spent", () => {
+    // CI writes this shape when the decrypt fails, and saves it before the load, so a failed final save leaves it newest.
+    const marker = parseCache(JSON.stringify(spentMarker(NOW)));
+    expect(planAgent(marker, NOW, "w1")).toMatchObject({ skip: expect.stringMatching(/KV budget is spent/) });
+    expect(canRevoke(marker, NOW)).toBe(false);
+    // The next UTC day starts afresh.
+    expect(planAgent(marker, NOW + 24 * HOUR, "w1")).toEqual({ steps: ["register", "authorize"] });
+  });
+
+  it("counts a revoke's list and deletes, and finds the grant in an access token", () => {
+    const c = ready();
+    expect(canRevoke(c, NOW)).toBe(true);
+    spend(c, NOW, "authorize");
+    spend(c, NOW, "revoke");
+    expect([c.kvWrites, c.kvLists, c.kvDeletes]).toEqual([3, 2, 3]);
+    spend(c, NOW, "revoke");
+    spend(c, NOW, "revoke");
+    expect(canRevoke(c, NOW)).toBe(false); // 9 deletes: a fourth revoke would pass 10
+    expect(grantOf("user-1:AbCd_123-xyzXYZ00:secret")).toBe("AbCd_123-xyzXYZ00");
+    expect(grantOf("not a token")).toBeNull();
   });
 });

@@ -47,7 +47,10 @@
 //      Its registration, grant and any refresh its expired token needs run in the setup, before the warm-ups; the
 //      warm-up makes one call of each kind. The agent spends at most 10 KV writes a UTC day (registration 1, an
 //      authorization 3, refreshes 2 each); when its access token has expired and the day's writes are spent, its load
-//      is skipped and the output says so (`agent`). Approved with the owner's dev session, for `read` and `write` only.
+//      is skipped and the output says so (`agent`). Approved with the owner's dev session, for `read` and `write` only; a
+//      re-authorization revokes the previous CI grant. A failure of the agent (setup, warm-up or measured: a refused
+//      token, a tool error) skips the rest of its load with a line and never fails the run; a refused token is
+//      forgotten, so the next run authorizes again within the day's KV budget.
 //
 // Prints `{"since":"<iso>","until":"<iso>","invocations":<n>,"workerInvocations":<n>,"objectInvocations":<n>,
 // "routeCounts":{"<route>":<n>,…},"agent":"ran: …" | "skipped: …"}` on stdout. `since` and `until` bound the measured load for
@@ -80,6 +83,8 @@ import { inviteFlow, redactTokens, type Step } from "./invite-flow.ts";
 import {
   AGENT_CLIENT_NAME,
   AGENT_KV_WRITES_PER_DAY,
+  canRevoke,
+  grantOf,
   AGENT_REDIRECT,
   KV_WRITES,
   mcpHeaders,
@@ -447,6 +452,21 @@ async function agentSetup(path: string, ownerToken: string): Promise<Agent> {
         if (!exchanged.ok) throw new Error(`code exchange → ${exchanged.status}`);
         storeTokens(cache, (await exchanged.json()) as Parameters<typeof storeTokens>[1], now);
         cache.workspaceId = workspaceId;
+        const previous = cache.grantId;
+        cache.grantId = grantOf(cache.accessToken!);
+        writeAgentCache(path, cache);
+        // The replaced CI grant is revoked, so grants do not pile up in KV and in Connected agents (fix round 1).
+        if (previous !== null && previous !== cache.grantId && canRevoke(cache, now)) {
+          spend(cache, now, "revoke");
+          writeAgentCache(path, cache);
+          const revoked = await fetch(`${origin}/api/agents/${encodeURIComponent(previous)}`, {
+            method: "DELETE",
+            headers: { origin, cookie: `${SESSION_COOKIE}=${ownerToken}` },
+          });
+          // 404: already gone (expired or revoked by hand). Either way it is not retried.
+          if (!revoked.ok && revoked.status !== 404) console.error(`agent: revoking the previous grant → ${revoked.status}`);
+          await revoked.body?.cancel();
+        }
       } else {
         await refreshAgent(cache, false);
       }
@@ -469,7 +489,11 @@ async function refreshAgent(cache: AgentCache, counted: boolean): Promise<void> 
   const res = await oauthPost("/token", new URLSearchParams({ grant_type: "refresh_token", refresh_token: cache.refreshToken!, client_id: cache.clientId! }));
   // A refused refresh may still have written: count it either way.
   spend(cache, now, "refresh");
-  if (!res.ok) throw new Error(`refresh → ${res.status}`);
+  if (!res.ok) {
+    // A refused refresh (a revoked grant, a rotated token): forget the tokens, so the next run authorizes again.
+    Object.assign(cache, { accessToken: null, refreshToken: null, workspaceId: null });
+    throw new Error(`refresh → ${res.status}`);
+  }
   storeTokens(cache, (await res.json()) as Parameters<typeof storeTokens>[1], now);
 }
 
@@ -482,7 +506,7 @@ async function agentRpc(cache: AgentCache, method: string, params: Record<string
   for (const route of objectRoutes) count(route);
   const res = await fetch(`${origin}/mcp`, { method: "POST", headers: mcpHeaders(cache.accessToken!), body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
   if (res.status === 401) throw new AgentUnauthorized();
-  if (!res.ok) fail(`POST /mcp ${method} → ${res.status} ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) throw new Error(`POST /mcp ${method} → ${res.status} ${(await res.text()).slice(0, 300)}`);
   return readRpc(res);
 }
 
@@ -502,7 +526,7 @@ async function agentTool(cache: AgentCache, name: string, args: Record<string, u
       console.error(`agent ${name} ${JSON.stringify(args)}: skipped: ${text.slice(0, 120)}`);
       return null;
     }
-    fail(`agent ${name} ${JSON.stringify(args)}: ${text.slice(0, 300)}`);
+    throw new Error(`agent ${name} ${JSON.stringify(args)}: ${text.slice(0, 300)}`);
   }
 }
 
@@ -529,7 +553,7 @@ async function agentLoad(agent: Agent, stamp: string, measured: boolean): Promis
     answered++;
     if (keys.length === 0) keys = (JSON.parse(text) as { issues: { key: string }[] }).issues.map((i) => i.key);
   }
-  if (keys.length < AGENT_READS + AGENT_EDITS) fail(`the agent's first search returned ${keys.length} issues, fewer than ${AGENT_READS + AGENT_EDITS}`);
+  if (keys.length < AGENT_READS + AGENT_EDITS) throw new Error(`the agent's first search returned ${keys.length} issues, fewer than ${AGENT_READS + AGENT_EDITS}`);
   for (const key of keys.slice(0, measured ? AGENT_READS : 1)) {
     await agentTool(agent.cache, "get_issue", { key }, [ROUTE.issueByKey]);
     answered++;
@@ -769,11 +793,13 @@ if (agent !== null && agent.skip === null) {
   try {
     await agentLoad(agent, `${stamp} warm-up`, false);
   } catch (e) {
-    if (!(e instanceof AgentUnauthorized)) throw e;
-    // A revoked grant: skip the agent this run; the next authorizes again.
-    Object.assign(agent.cache, { accessToken: null, refreshToken: null, workspaceId: null });
+    // A revoked grant: the next run authorizes again. Any other failure skips the agent this run too, never the run.
+    if (e instanceof AgentUnauthorized) Object.assign(agent.cache, { accessToken: null, refreshToken: null, workspaceId: null });
     writeAgentCache(values["agent-cache"]!, agent.cache);
-    agent.skip = "the cached grant was refused (revoked?); the next run authorizes again";
+    agent.skip =
+      e instanceof AgentUnauthorized
+        ? "the cached grant was refused (revoked?); the next run authorizes again"
+        : `warm-up failed: ${redactTokens(e instanceof Error ? e.message : String(e))}`;
     console.error(`MCP agent load skipped: ${agent.skip}`);
   }
 }
@@ -804,9 +830,16 @@ const searched = await searchLoad(mainToken);
 console.error(`search: ${searched.answered} answered, ${searched.skipped} skipped (index building)`);
 let agentReport = agent === null ? "skipped: no --agent-cache" : agent.skip === null ? "" : `skipped: ${agent.skip}`;
 if (agent !== null && agent.skip === null) {
-  const done = await agentLoad(agent, stamp, true);
+  // Any agent failure here (a token refused mid-run, a tool error) skips the rest of the agent load with a line, never
+  // the run: the requests already sent are counted, the rest are not sent (fix round 1).
+  try {
+    const done = await agentLoad(agent, stamp, true);
+    agentReport = `ran: ${done.answered} calls answered, ${done.skipped} searches skipped (index building), ${spentToday(agent.cache, Date.now())} of ${AGENT_KV_WRITES_PER_DAY} KV writes counted today`;
+  } catch (e) {
+    if (e instanceof AgentUnauthorized) Object.assign(agent.cache, { accessToken: null, refreshToken: null, workspaceId: null });
+    agentReport = `stopped: ${redactTokens(e instanceof Error ? e.message || e.constructor.name : String(e))}`;
+  }
   writeAgentCache(values["agent-cache"]!, agent.cache);
-  agentReport = `ran: ${done.answered} calls answered, ${done.skipped} searches skipped (index building), ${spentToday(agent.cache, Date.now())} of ${AGENT_KV_WRITES_PER_DAY} KV writes counted today`;
 }
 console.error(`agent: ${agentReport}`);
 const uploaded = attachmentsOn ? await attachmentLoad(mainToken, walk.issues[0]!, stamp) : [];
