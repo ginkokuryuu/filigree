@@ -7,9 +7,10 @@
 // to `--until` in Workers Logs (workers-logs.ts), joins each to its route mark (apps/worker/src/route-mark.ts) and
 // exits 1 when the rules in cpu-gate.ts fail: an `exceededCpu` outcome anywhere (the tripwire); a warm invocation at
 // 20 ms or more; more than 1 % of the window's warm invocations at 10 ms or more; more than 1 % of a 100+ invocation
-// route's invocations warm at 7 ms or more (its first call in each isolate left out); a cold one at 50 ms or more;
-// no rows, a row without CPU, a sampled row, or a route `--route-counts` lists with fewer invocations than the load
-// sent. `POST /mcp` is held to the tripwire only and printed on its own line (decision 0008).
+// route's invocations warm at 7 ms or more (up to 5 first calls per route left out); a cold one at 50 ms or more;
+// no rows, a row without CPU or outcome, a sampled row, more than 5 % of calls without a route mark, or a route
+// `--route-counts` lists with fewer marked invocations than the load sent. `POST /mcp` is held to the tripwire only and
+// printed on its own line (decision 0008).
 //
 // `--since` and `--until` are load-staging.ts's window; `--route-counts` its `routeCounts`. The runner's clock can
 // differ from Cloudflare's, so the window is widened by `SKEW_MS` on each side, then to whole seconds;
@@ -24,6 +25,7 @@
 import { parseArgs } from "node:util";
 import {
   COLD_CAP_MS,
+  FIRST_EXCLUDED_MAX,
   evaluateGate,
   joinMarks,
   LIMIT_MS,
@@ -32,6 +34,7 @@ import {
   MCP_ROUTE,
   OVER_LIMIT_SHARE,
   P99_MIN_INVOCATIONS,
+  UNMARKED_MAX_SHARE,
   parseRouteCounts,
   waitDecision,
   WARM_CAP_MS,
@@ -159,12 +162,12 @@ const eventRows = await read(
 );
 const markRows = await read(
   (since, until) =>
-    `SELECT timestamp, requestId, message FROM logs.workersLogs WHERE ${inWindow(since, until)} AND logType != 'cf-worker-event' AND message LIKE 'filigree.route %' ORDER BY timestamp LIMIT ${MAX_ROWS}`,
+    `SELECT timestamp, requestId, attributes['$workers.executionModel'] AS model, message FROM logs.workersLogs WHERE ${inWindow(since, until)} AND logType != 'cf-worker-event' AND message LIKE 'filigree.route %' ORDER BY timestamp LIMIT ${MAX_ROWS}`,
 );
 const events: LogEvent[] = eventRows.map(eventFromRow);
 const marks = markRows.map(markFromRow).filter((m): m is MarkRow => m !== null);
 const { invocations, orphanMarks } = joinMarks(events, marks);
-const { routes, mcp, warm, failures } = evaluateGate(invocations, { expectObjects: expected.object > 0, routeCounts });
+const { routes, mcp, warm, unmarked, failures } = evaluateGate(invocations, { expectObjects: expected.object > 0, routeCounts });
 
 const percent = (share: number) => `${Math.round(share * 10_000) / 100} %`;
 const blank = (v: number | null) => (v === null ? "" : v);
@@ -179,10 +182,11 @@ console.table(
     p99: blank(r.p99Ms),
     "max warm": blank(r.maxWarmMs),
     "max cold": blank(r.maxColdMs),
+    unmarked: r.unmarked,
     "first (not in 7 ms)": r.firstCalls,
     [`judged ≥ ${LINE_MS}`]: `${r.over7} of ${r.lineN}`,
     [`warm ≥ ${LIMIT_MS}`]: r.over10,
-    [`${LINE_MS} ms rule`]: r.route === MCP_ROUTE ? "exempt" : r.lineGated ? "yes" : "",
+    [`${LINE_MS} ms rule`]: r.route === MCP_ROUTE ? "exempt" : r.allFirst ? "yes, all first: suspicious" : r.lineGated ? "yes" : "",
     "not ok": r.outcomes,
   })),
 );
@@ -195,17 +199,17 @@ console.log(
   `${MCP_ROUTE} (decision 0008: held only to the exceededCpu tripwire): ${mcp.n} calls, p50 ${mcp.p50Ms ?? "-"} ms, p90 ${mcp.p90Ms ?? "-"} ms, ` +
     `max ${mcp.maxMs ?? "-"} ms, ${mcp.over10} at ${LIMIT_MS} ms or more.`,
 );
-const unmarked = invocations.filter((i) => !i.marked).length;
 console.log(
   `${events.length} invocations (${invocations.filter((i) => i.source === "worker").length} Worker, ${invocations.filter((i) => i.source === "object").length} object), ` +
-    `${unmarked} without a route mark (held as warm), ${orphanMarks.length} marks without an invocation row. ` +
-    `The ${LINE_MS} ms rule judges warm calls other than a route's first call in its isolate, on routes with ${P99_MIN_INVOCATIONS}+ judged calls` +
+    `${unmarked} without a route mark (held as warm, judged by every rule but the per-route one; at most ${percent(UNMARKED_MAX_SHARE)} allowed), ` +
+    `${orphanMarks.length} marks without an invocation row. ` +
+    `The ${LINE_MS} ms rule judges marked calls, less up to ${FIRST_EXCLUDED_MAX} first calls per route, on routes with ${P99_MIN_INVOCATIONS}+ marked calls` +
     `${routeCounts.size > 0 ? ` and the load's ${routeCounts.size} listed routes` : ""}.`,
 );
 const firsts = invocations.filter((i) => i.first).length;
 console.log(
   firsts > 0
-    ? `${firsts} first calls flagged by the route marks, left out of the ${LINE_MS} ms rule only.`
+    ? `${firsts} first calls flagged by the route marks; up to ${FIRST_EXCLUDED_MAX} per route left out of the ${LINE_MS} ms rule only (Workers Logs has no isolate id to count isolates by).`
     : `No first calls flagged (marks from a deploy before the flag): the ${LINE_MS} ms rule judges every call, the fail-closed side.`,
 );
 

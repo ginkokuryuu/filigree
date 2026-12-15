@@ -2,8 +2,10 @@ name: CPU weekly
 
 # The long-term CPU watch (decision 0008): every Monday, the last 7 days of Workers Logs per route, `POST /mcp` on its
 # own line, written to the job summary (scripts/cpu-weekly.ts). Red when any invocation ended in `exceededCpu` (or
-# another limit); `canceled` and disconnected sockets are normal. Workers Logs keeps 7 days on the Free plan, so a
-# weekly run sees every invocation. GitHub pauses scheduled workflows after 60 days without a commit to the repo:
+# another limit), and, failing closed, on a row without outcome or CPU, a sampled row, or a week with no invocations;
+# `canceled` and disconnected sockets are normal. The summary holds route patterns from request paths (ids as `:id`,
+# rare routes folded into one row): readable by anyone who can read this repository's Actions runs. Workers Logs
+# keeps 7 days on the Free plan, so a weekly run sees about every invocation. GitHub pauses scheduled workflows after 60 days without a commit to the repo:
 # re-enable it in the Actions tab (or run it by hand) after a quiet spell.
 
 on:
@@ -20,6 +22,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # No install: the script and the modules it imports use Node's built-ins only (Node runs the TypeScript as is).
       - uses: actions/setup-node@v7
         with:

@@ -58,7 +58,7 @@ describe("cpu gate: reading Workers Logs rows", () => {
       label: "object GET /api/w/:id/snapshot",
     });
     const rpc = eventFromRow({ ...row, cpuMs: null, model: "durableObject", eventType: "jsrpc", path: null, method: null, rpcMethod: "reserve", entrypoint: "QuotaObject", outcome: null });
-    expect(rpc).toMatchObject({ label: "QuotaObject rpc reserve", outcome: "unknown" });
+    expect(rpc).toMatchObject({ label: "QuotaObject rpc reserve", outcome: "" });
     expect(rpc.cpuMs).toBeNaN();
     expect(eventFromRow({ ...row, model: "stateless", sampleInterval: undefined })).toMatchObject({ source: "worker", label: "GET /api/w/:id/snapshot" });
   });
@@ -69,7 +69,7 @@ describe("cpu gate: reading Workers Logs rows", () => {
     expect(parseMark("filigree.route not json")).toBeNull();
     expect(parseMark('filigree.route {"start":"warm"}')).toBeNull();
     expect(parseMark("GET https://x/api/me")).toBeNull();
-    expect(markFromRow({ requestId: "q", timestamp: AT, message: 'filigree.route {"route":"ws tx"}' })).toEqual({ requestId: "q", at: AT, mark: { route: "ws tx" } });
+    expect(markFromRow({ requestId: "q", timestamp: AT, message: 'filigree.route {"route":"ws tx"}' })).toEqual({ requestId: "q", source: "worker", at: AT, mark: { route: "ws tx" } });
   });
 
   it("joins marks to invocations by requestId; an unmarked invocation keeps its path label and counts as warm", () => {
@@ -77,9 +77,9 @@ describe("cpu gate: reading Workers Logs rows", () => {
     const { invocations, orphanMarks } = joinMarks(
       [ev("a", "GET /api/w/:id/snapshot"), ev("b", "GET /api/me"), ev("c", "GET /x")],
       [
-        { requestId: "a", at: AT, mark: { route: "GET /api/w/:workspaceId/snapshot", start: "cold", first: true } },
-        { requestId: "b", at: AT, mark: { route: "rpc submit", txId: "t9" } },
-        { requestId: "z", at: AT, mark: { route: "ws tx", start: "warm" } },
+        { requestId: "a", source: "worker", at: AT, mark: { route: "GET /api/w/:workspaceId/snapshot", start: "cold", first: true } },
+        { requestId: "b", source: "worker", at: AT, mark: { route: "rpc submit", txId: "t9" } },
+        { requestId: "z", source: "worker", at: AT, mark: { route: "ws tx", start: "warm" } },
       ],
     );
     expect(invocations.map((i) => [i.route, i.start, i.marked, i.first, i.txId])).toEqual([
@@ -88,6 +88,24 @@ describe("cpu gate: reading Workers Logs rows", () => {
       ["GET /x", "warm", false, false, undefined],
     ]);
     expect(orphanMarks.map((m) => m.requestId)).toEqual(["z"]);
+  });
+
+  it("joins on requestId and source: a Worker mark never labels an object invocation, whatever the time order", () => {
+    const ev = (source: "worker" | "object", at: string): LogEvent => ({ requestId: "same", at, source, eventType: "fetch", outcome: "ok", cpuMs: 3, wallMs: 9, sampleInterval: 1, label: source });
+    // The object's mark is logged first, the Worker's event is earlier: pairing by time alone would swap them.
+    const { invocations, orphanMarks } = joinMarks(
+      [ev("worker", "2026-12-15 05:37:00.100"), ev("object", "2026-12-15 05:37:00.200")],
+      [
+        { requestId: "same", source: "object", at: "2026-12-15 05:37:00.050", mark: { route: "object GET /api/w/:workspaceId/snapshot", start: "warm" } },
+        { requestId: "same", source: "worker", at: "2026-12-15 05:37:00.300", mark: { route: "GET /api/w/:workspaceId/snapshot", start: "cold", first: true } },
+      ],
+    );
+    expect(invocations.map((i) => [i.source, i.route, i.start, i.first])).toEqual([
+      ["worker", "GET /api/w/:workspaceId/snapshot", "cold", true],
+      ["object", "object GET /api/w/:workspaceId/snapshot", "warm", false],
+    ]);
+    expect(orphanMarks).toEqual([]);
+    expect(markFromRow({ requestId: "q", timestamp: AT, model: "durableObject", message: 'filigree.route {"route":"ws tx"}' })).toMatchObject({ source: "object" });
   });
 });
 
@@ -106,11 +124,13 @@ describe("cpu gate: rules", () => {
       p99Ms: 2,
       maxWarmMs: 2,
       maxColdMs: 19,
+      unmarked: 0,
       firstCalls: 0,
       lineN: 111,
       over7: 0,
       over10: 0,
       lineGated: true,
+      allFirst: false,
       outcomes: "",
     });
     expect(result.routes[2]).toMatchObject({ n: 3, lineGated: false });
@@ -160,7 +180,7 @@ describe("cpu gate: rules", () => {
   it("per route: a route with 100+ invocations fails when more than 1 % of them are warm at 7 ms or more", () => {
     // 2 of 111 (1.8 %) fails; 1 of 111 passes; colds count in n but not as over the line.
     const two = evaluateGate([...base(), inv(SNAP, 7), inv(SNAP, 8)]);
-    expect(two.failures).toEqual([`${SNAP}: 2 of 112 invocations (first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`]);
+    expect(two.failures).toEqual([`${SNAP}: 2 of 112 judged invocations (marked, first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`]);
     expect(evaluateGate([...base(), inv(SNAP, 7)]).failures).toEqual([]);
     expect(evaluateGate([...base(), inv(SNAP, 6), inv(SNAP, 12, { start: "cold" }), inv(SNAP, 15, { start: "cold" })]).failures).toEqual([]);
     // Under 100 invocations the 7 ms rule does not apply: 3 of 50 at 8 ms pass.
@@ -177,18 +197,64 @@ describe("cpu gate: rules", () => {
     expect(result.routes.find((r) => r.route === SNAP)).toMatchObject({ n: 115, firstCalls: 4, lineN: 111, over7: 1, lineGated: true });
     // The same calls without the flag (a deploy before it, or later calls) are judged: 4 of 112 fails.
     const unflagged = evaluateGate([...base(), inv(SNAP, 12), inv(SNAP, 9), inv(SNAP, 7), inv(SNAP, 15, { start: "cold" }), inv(SNAP, 7)]);
-    expect(unflagged.failures).toEqual([`${SNAP}: 4 of 115 invocations (first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`]);
-    // The share is of the judged calls: 1 over 7 among 99 judged is not gated (under 100), unless the load lists it.
+    expect(unflagged.failures).toEqual([`${SNAP}: 4 of 115 judged invocations (marked, first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`]);
+    // Gated on the route's marked calls (104), the share on the judged ones (99): 1 over 7 among 99 fails.
     const small = [...many(98, () => inv(ME, 2)), inv(ME, 8), ...many(5, () => inv(ME, 3, { first: true })), ...many(110, () => inv(SNAP, 2))];
-    expect(evaluateGate(small).routes.find((r) => r.route === ME)).toMatchObject({ n: 104, lineN: 99, lineGated: false });
-    expect(evaluateGate(small, { routeCounts: new Map([[ME, 104]]) }).failures).toEqual([
-      `${ME}: 1 of 99 invocations (first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`,
+    const smallResult = evaluateGate(small);
+    expect(smallResult.routes.find((r) => r.route === ME)).toMatchObject({ n: 104, lineN: 99, lineGated: true });
+    expect(smallResult.failures).toEqual([
+      `${ME}: 1 of 99 judged invocations (marked, first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`,
     ]);
+  });
+
+  it("at most 5 first calls per route are left out; flagged calls past the cap are judged", () => {
+    // 8 flagged first calls at 9 ms: the earliest 5 are left out, the other 3 judged (3 of 113 fails).
+    const result = evaluateGate([...base(), ...many(8, () => inv(SNAP, 9, { first: true }))]);
+    expect(result.routes.find((r) => r.route === SNAP)).toMatchObject({ n: 118, firstCalls: 5, lineN: 113, over7: 3 });
+    expect(result.failures).toEqual([`${SNAP}: 3 of 113 judged invocations (marked, first calls left out) warm at 7 ms or more, more than 1 % (p99 at or above 7 ms)`]);
+    // 6 flagged: 1 judged, 1 of 111 passes.
+    expect(evaluateGate([...base(), ...many(6, () => inv(SNAP, 9, { first: true }))]).failures).toEqual([]);
+  });
+
+  it("a gated route whose every call is flagged first is suspicious, and fails when more than half are at 7 ms or more", () => {
+    const route = "GET /api/invites/:token/accept";
+    const listed = { routeCounts: new Map([[route, 3]]) };
+    const calm = evaluateGate([...base(), ...many(3, () => inv(route, 2, { first: true }))], listed);
+    expect(calm.failures).toEqual([]);
+    expect(calm.routes.find((r) => r.route === route)).toMatchObject({ allFirst: true, firstCalls: 3, lineN: 0 });
+    const slow = evaluateGate([...base(), inv(route, 2, { first: true }), inv(route, 7, { first: true }), inv(route, 12, { first: true, start: "cold" })], listed);
+    expect(slow.failures).toEqual([`${route}: suspicious, every one of its 3 calls is flagged first, and 2 of them are at 7 ms or more (more than half)`]);
+    // An ungated small route whose calls are all first is not suspicious: its one call is often on a fresh isolate.
+    const single = evaluateGate([...base(), inv("POST /api/w/:workspaceId/invites", 9, { first: true })]);
+    expect(single.failures).toEqual([]);
+    expect(single.routes.find((r) => r.route === "POST /api/w/:workspaceId/invites")).toMatchObject({ allFirst: false, lineGated: false });
+  });
+
+  it("unmarked calls are judged by every rule but the per-route one; more than 5 % unmarked fails", () => {
+    // 3 unmarked GET /api/me at 8 ms: not counted against the route's 7 ms line (the 110 marked ones are clean).
+    const result = evaluateGate([...base(), ...many(3, () => inv(ME, 8, { marked: false }))], { routeCounts: new Map([[ME, 110]]) });
+    expect(result.failures).toEqual([]);
+    expect(result.unmarked).toBe(3);
+    expect(result.routes.find((r) => r.route === ME)).toMatchObject({ n: 113, unmarked: 3, lineN: 110, over7: 0 });
+    // But they count for the 10 ms share and the caps.
+    expect(evaluateGate([...base(), inv(ME, 20, { marked: false })]).failures).toEqual([
+      expect.stringMatching(/^warm invocation at the 20 ms cap or more: GET \/api\/me \(worker fetch, unmarked, held as warm\)/),
+    ]);
+    // A listed route's unmarked calls do not count as seen: its marks are lost.
+    const lost = [...many(100, () => inv(ME, 2)), ...many(10, () => inv(ME, 2, { marked: false })), ...many(200, () => inv(SNAP, 2))];
+    expect(evaluateGate(lost, { routeCounts: new Map([[ME, 110]]) }).failures).toEqual([
+      `${ME}: the load sent 110, the window has 100 invocations with its mark: route marks lost?`,
+    ]);
+    // 12 of 232 unmarked (5.17 %) fails; 11 of 231 (4.76 %) passes.
+    expect(evaluateGate([...base(), ...many(12, () => inv("GET /x", 1, { marked: false }))]).failures).toEqual([
+      "12 of 232 invocations have no route mark (5.17 %), more than 5 %: is route-mark logging (TRACE_ROUTES) broken, or are marks still ingesting?",
+    ]);
+    expect(evaluateGate([...base(), ...many(11, () => inv("GET /x", 1, { marked: false }))]).failures).toEqual([]);
   });
 
   it("first calls stay under the 10 ms share, the 20 ms cap, the cold cap and the tripwire", () => {
     expect(evaluateGate([...base(), inv("GET /a", 20, { first: true })]).failures).toEqual([
-      `warm invocation at the 20 ms cap or more: GET /a (worker fetch, warm) at ${AT} UTC: 20 ms CPU, 40 ms wall, outcome ok`,
+      `warm invocation at the 20 ms cap or more: GET /a (worker fetch, warm, first call of the route in its isolate) at ${AT} UTC: 20 ms CPU, 40 ms wall, outcome ok`,
     ]);
     expect(evaluateGate([...base(), inv("GET /a", 50, { start: "cold", first: true })]).failures).toEqual([expect.stringMatching(/^cold invocation at the 50 ms cap/)]);
     expect(evaluateGate([...base(), inv("GET /a", 2, { first: true, outcome: "exceededCpu" })]).failures).toEqual([expect.stringMatching(/^limit exceeded on GET \/a/)]);
@@ -239,8 +305,8 @@ describe("cpu gate: rules", () => {
     expect(evaluateGate([...base(), inv("GET /mcp", 21)]).failures).toHaveLength(1);
   });
 
-  it("fails closed on a CPU that is missing or not finite, and leaves it out of the tallies", () => {
-    for (const bad of [NaN, Infinity]) {
+  it("fails closed on a CPU that is missing, negative or not finite, and leaves it out of the tallies", () => {
+    for (const bad of [NaN, Infinity, -1]) {
       const result = evaluateGate([...base(), inv("GET /a", bad)]);
       expect(result.failures).toEqual([expect.stringMatching(/^no readable CPU: GET \/a \(worker fetch, warm\)/)]);
       expect(result.warm.invocations).toBe(220);
@@ -248,6 +314,19 @@ describe("cpu gate: rules", () => {
     }
     // On /mcp too: the exemption is for its CPU, not for missing data.
     expect(evaluateGate([...base(), inv(MCP, NaN)]).failures).toEqual([expect.stringMatching(/^no readable CPU: POST \/mcp/)]);
+  });
+
+  it("fails closed on a missing outcome: the tripwire would be blind to it, /mcp included", () => {
+    expect(evaluateGate([...base(), inv("GET /a", 2, { outcome: "" })]).failures).toEqual([
+      `no outcome, so the exceeded* tripwire cannot see it: GET /a (worker fetch, warm) at ${AT} UTC: 2 ms CPU, 40 ms wall, outcome (none)`,
+    ]);
+    const mcp = evaluateGate([...base(), inv(MCP, 4, { outcome: "" })]);
+    expect(mcp.failures).toEqual([expect.stringMatching(/^no outcome, so the exceeded\* tripwire cannot see it: POST \/mcp/)]);
+    expect(mcp.routes.find((r) => r.route === MCP)).toMatchObject({ outcomes: "(none) × 1" });
+  });
+
+  it("the /mcp exemption is exactly POST /mcp: a path under it is judged", () => {
+    expect(evaluateGate([...base(), inv("POST /mcp/*", 21)]).failures).toEqual([expect.stringMatching(/^warm invocation at the 20 ms cap or more: POST \/mcp\/\*/)]);
   });
 
   it("fails closed on sampled rows: the rules need every invocation", () => {

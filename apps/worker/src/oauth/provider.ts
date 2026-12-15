@@ -67,14 +67,16 @@ export function providerFor(origin: string): Entry | null {
 
 /**
  * The route mark for a request the provider answers itself, outside Hono (whose `app.use("*")` marks the rest):
- * `/token`, `/register`, its two `/.well-known/` documents and `/mcp`. Null for a request it hands to Hono.
+ * `/token`, `/register`, its two `/.well-known/` documents and `/mcp`. Null for a request it hands to Hono. A path under
+ * `/mcp/` is labelled `<method> /mcp/*`, apart from `/mcp` itself: the CPU gate exempts exactly `POST /mcp` (decision 0008).
  */
 export function providerRoute(method: string, path: string): string | null {
   if (path === "/token" || path === "/register") return `${method} ${path}`;
   if (path === "/.well-known/oauth-authorization-server" || path.startsWith("/.well-known/oauth-protected-resource")) {
     return `${method} /.well-known/*`;
   }
-  if (path === "/mcp" || path.startsWith("/mcp/")) return `${method} /mcp`;
+  if (path === "/mcp") return `${method} /mcp`;
+  if (path.startsWith("/mcp/")) return `${method} /mcp/*`;
   return null;
 }
 

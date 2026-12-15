@@ -234,10 +234,11 @@ jobs:
       # scripts/cpu-gate.ts). It waits until Workers Logs has a row for every invocation the load made, joins each to
       # its route mark (route, cold or warm), and fails on: any exceededCpu outcome (the tripwire: every route, /mcp
       # included); a warm invocation at 20 ms or more; more than 1 % of warm invocations at 10 ms or more (rare GC
-      # spikes pass, plan Task 2.11); more than 1 % of a 100+ invocation route's invocations warm at 7 ms or more (its
-      # first call in each isolate left out); a cold one at 50 ms or more; missing, unreadable or sampled rows, or a
-      # listed route with marks missing. CPU is floored to whole ms, so each line is compared with >=. POST /mcp is held
-      # only to the tripwire and printed on its own line (decision 0008). The token needs Workers Observability Read and Account Analytics Read
+      # spikes pass, plan Task 2.11); more than 1 % of a 100+ invocation route's invocations warm at 7 ms or more (up
+      # to 5 first calls of the route in an isolate left out); a cold one at 50 ms or more; missing or sampled rows, a
+      # row without CPU or outcome, more than 5 % of calls without a route mark, or a listed route with marks missing.
+      # CPU is floored to whole ms, so each line is compared with >=. Exactly POST /mcp is held only to the tripwire and
+      # printed on its own line (decision 0008). The token needs Workers Observability Read and Account Analytics Read
       # (CLOUDFLARE_ANALYTICS_TOKEN when set).
       - name: CPU budget check (staging)
         env:

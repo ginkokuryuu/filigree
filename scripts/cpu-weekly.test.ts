@@ -93,8 +93,9 @@ describe("cpu-weekly", () => {
     expect(text).toContain("`filigree-staging`, 2026-12-08T06:00:00.000Z to 2026-12-15T06:00:00.000Z: 27 invocations");
     expect(text).toContain("| Route | Calls | p50 | p90 | Max | ≥ 10 ms | Not ok |");
     expect(text).toContain("| `GET /api/me` | 22 | 3 | 5 | 12 | 1 | canceled × 1 |");
-    expect(text).toContain("| `WorkspaceObject hibernatableWebSocket` | 1 | 1 | 1 | 1 | 0 | responseStreamDisconnected × 1 |");
-    expect(text).toContain("| `WorkspaceObject rpc submit` | 1 | 2 | 2 | 2 | 0 |  |");
+    // Routes with fewer than 3 calls share one row.
+    expect(text).toContain("| other routes (2, under 3 calls each) | 2 | 1 | 2 | 2 | 0 | responseStreamDisconnected × 1 |");
+    expect(text).not.toContain("WorkspaceObject rpc submit");
     expect(text).not.toContain("| `POST /mcp`");
     expect(text).toContain("`POST /mcp` (decision 0008: held only to the exceededCpu tripwire): 3 calls, p50 6 ms, p90 25 ms, max 25 ms, 1 at 10 ms or more.");
     expect(text).toContain("exceededCpu: none.");
@@ -116,18 +117,36 @@ describe("cpu-weekly", () => {
     expect(text).toContain("`filigree-staging`");
   });
 
-  it("an empty week says so and exits 0", async () => {
-    const { text, exitCode } = await runWeekly({ client: client(fakeApi([]) as typeof fetch), scripts: ["filigree-staging"], nowMs: NOW });
-    expect(exitCode).toBe(0);
-    expect(text).toContain("0 invocations");
-    expect(text).toContain("No invocations in Workers Logs");
+  it("an empty week fails closed (exit 1): the query, the token or observability is broken", async () => {
+    const { text, exitCode } = await runWeekly({ client: client(fakeApi(week) as typeof fetch), scripts: ["filigree-staging", "renamed"], nowMs: NOW });
+    expect(exitCode).toBe(1);
+    expect(text).toContain("`renamed`, 2026-12-08T06:00:00.000Z to 2026-12-15T06:00:00.000Z: 0 invocations");
+    expect(text).toContain(
+      "- renamed: no invocations in Workers Logs in the last 7 days: is the script name right, is observability on, can the token read Workers Logs?",
+    );
   });
 
-  it("notes unreadable CPU and sampled rows rather than hiding them", async () => {
-    const rows = [row("filigree-staging", NOW - DAY, null), row("filigree-staging", NOW - DAY + 1, 4, { sampleInterval: 3 })];
-    const { text } = await runWeekly({ client: client(fakeApi(rows) as typeof fetch), scripts: ["filigree-staging"], nowMs: NOW });
-    expect(text).toContain("| `GET /api/me` | 2 | 4 | 4 | 4 | 0 |  |");
-    expect(text).toContain("1 invocation without a CPU value; 1 row standing for more than one invocation (sampled).");
+  it("fails closed (exit 1) on rows without a readable CPU, without an outcome, or sampled", async () => {
+    const ok = [row("filigree-staging", NOW - DAY + 5, 3), row("filigree-staging", NOW - DAY + 6, 3)];
+    const run = async (extra: Row[]) => runWeekly({ client: client(fakeApi([...ok, ...extra]) as typeof fetch), scripts: ["filigree-staging"], nowMs: NOW });
+    expect(await run([])).toMatchObject({ exitCode: 0 });
+    const noCpu = await run([row("filigree-staging", NOW - DAY, null), row("filigree-staging", NOW - DAY + 1, -1)]);
+    expect(noCpu.exitCode).toBe(1);
+    expect(noCpu.text).toContain("| `GET /api/me` | 4 | 3 | 3 | 3 | 0 |  |");
+    expect(noCpu.text).toContain("- filigree-staging: 2 invocations without a readable CPU value");
+    const noOutcome = await run([row("filigree-staging", NOW - DAY, 4, { outcome: null })]);
+    expect(noOutcome.exitCode).toBe(1);
+    expect(noOutcome.text).toContain("| `GET /api/me` | 3 | 3 | 4 | 4 | 0 | (none) × 1 |");
+    expect(noOutcome.text).toContain("- filigree-staging: 1 invocation without an outcome (the exceededCpu tripwire cannot see them)");
+    const sampled = await run([row("filigree-staging", NOW - DAY, 4, { sampleInterval: 3 })]);
+    expect(sampled.exitCode).toBe(1);
+    expect(sampled.text).toContain("- filigree-staging: 1 row standing for more than one invocation (sampled: a missing row could be an exceededCpu one)");
+  });
+
+  it("escapes | and backticks in route labels taken from request paths", async () => {
+    const probe = (i: number) => row("filigree-staging", NOW - DAY + i, 1, { path: "/a|b`c" });
+    const { text } = await runWeekly({ client: client(fakeApi([probe(0), probe(1), probe(2)]) as typeof fetch), scripts: ["filigree-staging"], nowMs: NOW });
+    expect(text).toContain("| `GET /a\\|b'c` | 3 | 1 | 1 | 1 | 0 |  |");
   });
 
   it("a day with a full page is split until every row is read", async () => {

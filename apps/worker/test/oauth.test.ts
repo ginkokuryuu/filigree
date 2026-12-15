@@ -9,6 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import worker from "../src/index";
 import type { Env } from "../src/env";
 import { AGENTS_PAGE, grantedScopes, HOST_LOOKUPS_MAX, lookupHosts } from "../src/oauth/grants";
+import { providerRoute } from "../src/oauth/provider";
 import { dcrPerDay, REGISTRATIONS_PER_IP_HOUR } from "../src/oauth/registration";
 import { quotaStub } from "../src/quota/stub";
 import { ROUTE_MARK_PREFIX, type RouteMark } from "../src/route-mark";
@@ -231,6 +232,13 @@ describe("the provider", () => {
       .map((m) => (JSON.parse(m.slice(ROUTE_MARK_PREFIX.length)) as RouteMark).route)
       .filter((route) => !route.startsWith("quota "));
     expect(marks).toEqual(["GET /.well-known/*", "POST /register", "POST /token", "POST /mcp", "GET /api/health"]);
+  });
+
+  it("labels only /mcp itself POST /mcp; a path under it gets its own label (the CPU gate exempts exactly POST /mcp)", () => {
+    expect(providerRoute("POST", "/mcp")).toBe("POST /mcp");
+    expect(providerRoute("POST", "/mcp/x")).toBe("POST /mcp/*");
+    expect(providerRoute("GET", "/mcp/")).toBe("GET /mcp/*");
+    expect(providerRoute("POST", "/mcpx")).toBeNull();
   });
 });
 

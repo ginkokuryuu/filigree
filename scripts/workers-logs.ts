@@ -120,6 +120,7 @@ export type LogEvent = {
   at: string;
   source: Source;
   eventType: string;
+  /** `$workers.outcome`; `""` when the row had none (both scripts fail closed on it: `hasOutcome`). */
   outcome: string;
   /** Floored ms; NaN when the row had none. */
   cpuMs: number;
@@ -139,7 +140,7 @@ export function eventFromRow(row: Record<string, unknown>): LogEvent {
     at: str(row.timestamp),
     source,
     eventType,
-    outcome: str(row.outcome) || "unknown",
+    outcome: str(row.outcome),
     cpuMs: num(row.cpuMs),
     wallMs: num(row.wallMs),
     sampleInterval: num(row.sampleInterval),
@@ -175,6 +176,12 @@ export function routeFromEvent(e: { source: Source; eventType: string; method: s
   if (e.eventType === "jsrpc") return `${owner} rpc ${e.rpcMethod || "?"}`;
   return `${owner} ${e.eventType}`;
 }
+
+/** Whether a row had an outcome: without one the `exceeded*` tripwire cannot see the invocation, so it fails closed. */
+export const hasOutcome = (outcome: string): boolean => outcome !== "";
+
+/** A CPU value the rules can use: a finite number, not negative. */
+export const readableCpu = (cpuMs: number): boolean => Number.isFinite(cpuMs) && cpuMs >= 0;
 
 /** An outcome that says Cloudflare stopped the invocation at a limit (`exceededCpu`, and `exceededMemory` and the like). */
 export const isLimitOutcome = (outcome: string): boolean => outcome.startsWith("exceeded");
