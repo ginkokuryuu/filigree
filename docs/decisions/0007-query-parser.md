@@ -83,6 +83,13 @@ Applied in commit `233ad0e` (see Status).
 
 ## Language details fixed by the spike (for `docs/query-language.md`)
 
+*As built (Task 3.1, recorded at the Phase 3 final review): `docs/query-language.md` is the spec, and it refines this
+list in its section "Refinements to decision 0007". A relative date is `{ base: "now", offset: { amount, unit } }`
+(Task 3.1's AST), not `{ amount, unit }` as below. Commas are separators at the start and end of a query, around
+`or`/`and` and inside parentheses (`,a`, `a,`, `(a,)`, `a, or b`), where the spike took them only between terms; `or`
+and `and` are keywords before a comma too. The parser checks calendar validity (`2026-02-30` is an error) and caps a
+relative offset at 6 digits, so later stages can assume valid dates.*
+
 - **Grammar.** `query = or`; `or = and {"or" and}`; `and = unary {sep ["and"] unary}`; `unary = "-" unary | primary`; `primary = "(" or ")" | field | quoted | word`. `or` binds looser than the implicit `and`. `or`, `and`, `me`, `empty` and field names are case-insensitive. `sep` is whitespace or commas.
 - **Groups.** A group of one collapses to its child. Adjacent free-text items merge into one `text` node. The empty query is `and[]`.
 - **Fields.** A known field name glued to `:` starts a field (`state:Open` and `state: Open` are the same). `foo:` with an unknown name is a free-text word.
