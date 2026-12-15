@@ -705,6 +705,27 @@ describe("workspace store", () => {
     expect(store.labelIds.size).toBe(0);
   });
 
+  it("an issue moved in from a project this client did not see derives no label lines (Task 3.10)", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    const moved = { ...issue({ id: "i9", number: 7 }) };
+    store.applyChanges(W, [
+      // An issue.move into p1: the issue and its label link as inserts, under one transaction, no issue update.
+      change({ syncId: 21, txId: "move-1", action: "insert", entityId: "i9", data: { ...moved } as Change["data"] }),
+      change({ syncId: 22, txId: "move-1", action: "insert", entity: "issue_label", entityId: "i9\u0000l1", data: { issueId: "i9", labelId: "l1", projectId: "p1" } }),
+    ]);
+    expect(store.issues.get("i9")).toBeDefined();
+    expect(store.labelIds.get("i9")).toEqual(new Set(["l1"]));
+    expect(store.activityOf("i9")).toEqual([]);
+    // A create with a label (an MCP create_issue): the link follows the issue's updatedAt, so its line is derived.
+    store.applyChanges(W, [
+      change({ syncId: 23, txId: "create-1", action: "insert", entityId: "i8", data: { ...moved, id: "i8", number: 8 } as Change["data"] }),
+      change({ syncId: 24, txId: "create-1", action: "update", entityId: "i8", data: { updatedAt: 90 } }),
+      change({ syncId: 25, txId: "create-1", action: "insert", entity: "issue_label", entityId: "i8\u0000l1", data: { issueId: "i8", labelId: "l1", projectId: "p1" } }),
+    ]);
+    expect(store.activityOf("i8").map((a) => a.field)).toEqual(["labels"]);
+  });
+
   it("a change the snapshot already holds as the server's activity row derives no second line", async () => {
     const { store } = await newStore();
     const actor = JSON.stringify({ userId: "u2", via: null });

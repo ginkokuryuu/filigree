@@ -720,10 +720,21 @@ export class WorkspaceStore {
     if (changes.length === 0) return;
     const pass = this.newPass();
     let upTo = this.cursors[object] ?? 0;
+    /**
+     * Issues inserted by a transaction that has not also updated them (`txId\0issueId`): an `issue.move` arriving in a
+     * project this client did not see (Task 3.10). Its label links come as inserts too, and are not label changes: no
+     * line for them (an `issue.create` with labels updates the issue's `updatedAt` before each link, so it still gets
+     * its lines, as the server's activity has them).
+     */
+    const movedIn = new Set<string>();
     for (const c of changes) {
       const current = this.confirmed[c.entity].get(c.entityId);
+      if (c.entity === "issue") {
+        if (c.action === "insert") movedIn.add(`${c.txId}\u0000${c.entityId}`);
+        else movedIn.delete(`${c.txId}\u0000${c.entityId}`);
+      }
       if (c.action === "insert") {
-        if (c.entity === "issue_label" && current === undefined) {
+        if (c.entity === "issue_label" && current === undefined && !movedIn.has(`${c.txId}\u0000${String(c.data.issueId)}`)) {
           this.deriveLabelLine(pass, object, c, { from: [], to: [String(c.data.labelId)] }, String(c.data.issueId));
         }
         this.putRow(pass, object, c.entity, c.entityId, { ...c.data });
