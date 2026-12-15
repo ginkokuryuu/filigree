@@ -253,6 +253,12 @@ export class WorkspaceStore {
   private readonly persisted = new Set<TxId>();
   /** Outbox writes in flight. */
   private readonly writing = new Set<TxId>();
+  /**
+   * Per object, the issues the transaction being applied inserted without updating them (an `issue.move` into a
+   * project this client did not see, `applyChanges`), and that transaction. Kept across `changes` frames, since a
+   * frame can end inside a transaction; dropped once a change of another transaction arrives.
+   */
+  private readonly movedIn = new Map<ObjectName, { txId: TxId; issueIds: Set<string> }>();
   private readonly confirmed = Object.fromEntries(ENTITIES.map((e) => [e, new Map<string, ConfirmedRow>()])) as Record<
     EntityName,
     Map<string, ConfirmedRow>
@@ -721,20 +727,27 @@ export class WorkspaceStore {
     const pass = this.newPass();
     let upTo = this.cursors[object] ?? 0;
     /**
-     * Issues inserted by a transaction that has not also updated them (`txId\0issueId`): an `issue.move` arriving in a
-     * project this client did not see (Task 3.10). Its label links come as inserts too, and are not label changes: no
-     * line for them (an `issue.create` with labels updates the issue's `updatedAt` before each link, so it still gets
-     * its lines, as the server's activity has them).
+     * Issues inserted by a transaction that has not also updated them: an `issue.move` arriving in a project this client
+     * did not see (Task 3.10). Its label links come as inserts too, and are not label changes: no line for them (an
+     * `issue.create` with labels updates the issue's `updatedAt` before each link, so it still gets its lines, as the
+     * server's activity has them). A transaction's changes are consecutive in the log, but a frame may end among them:
+     * the marker lasts until a change of another transaction arrives (`this.movedIn`).
      */
-    const movedIn = new Set<string>();
     for (const c of changes) {
       const current = this.confirmed[c.entity].get(c.entityId);
+      let moved = this.movedIn.get(object);
+      if (moved !== undefined && moved.txId !== c.txId) {
+        this.movedIn.delete(object);
+        moved = undefined;
+      }
       if (c.entity === "issue") {
-        if (c.action === "insert") movedIn.add(`${c.txId}\u0000${c.entityId}`);
-        else movedIn.delete(`${c.txId}\u0000${c.entityId}`);
+        if (c.action === "insert") {
+          if (moved === undefined) this.movedIn.set(object, (moved = { txId: c.txId, issueIds: new Set() }));
+          moved.issueIds.add(c.entityId);
+        } else moved?.issueIds.delete(c.entityId);
       }
       if (c.action === "insert") {
-        if (c.entity === "issue_label" && current === undefined && !movedIn.has(`${c.txId}\u0000${String(c.data.issueId)}`)) {
+        if (c.entity === "issue_label" && current === undefined && moved?.issueIds.has(String(c.data.issueId)) !== true) {
           this.deriveLabelLine(pass, object, c, { from: [], to: [String(c.data.labelId)] }, String(c.data.issueId));
         }
         this.putRow(pass, object, c.entity, c.entityId, { ...c.data });
@@ -969,6 +982,7 @@ export class WorkspaceStore {
   }
 
   private clearObjectIn(pass: Pass, object: ObjectName): void {
+    this.movedIn.delete(object);
     for (const entity of ENTITIES) {
       for (const [id, c] of this.confirmed[entity]) if (c.object === object) this.removeRow(pass, entity, id);
     }

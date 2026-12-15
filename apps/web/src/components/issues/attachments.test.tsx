@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import type { Attachment, Member } from "@filigree/domain";
 import { observable, runInAction, type IObservableArray, type ObservableSet } from "mobx";
 import { act } from "react";
@@ -5,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMe } from "@/lib/session";
-import { WorkspaceRuntimeProvider, type WorkspaceRuntime } from "@/lib/workspace-runtime";
+import { signOut, WorkspaceRuntimeProvider, type WorkspaceRuntime } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
 import { AttachmentDropZone, IssueAttachments, REMOVE_UNDO_MS } from "./attachments";
 
@@ -170,6 +171,68 @@ describe("attachments", () => {
     act(() => void vi.advanceTimersByTime(REMOVE_UNDO_MS * 2));
     expect(mutate).not.toHaveBeenCalled();
     vi.useRealTimers();
+  });
+
+  it("the undo toast pauses on hover and focus", () => {
+    session(true);
+    vi.useFakeTimers();
+    render([file({ id: "a6", name: "held.pdf", contentType: "application/pdf" })]);
+    // Sonner's toast list, as the Toaster renders it.
+    const toaster = document.createElement("ol");
+    toaster.setAttribute("data-sonner-toaster", "");
+    const undo = document.createElement("button");
+    undo.textContent = "Undo";
+    toaster.append(undo);
+    document.body.append(toaster);
+    try {
+      act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Remove held.pdf"]')!.click());
+      act(() => void vi.advanceTimersByTime(REMOVE_UNDO_MS - 1000));
+
+      // Hovered: the clock stops for as long as the pointer stays.
+      act(() => void undo.dispatchEvent(new Event("pointerover", { bubbles: true })));
+      act(() => void vi.advanceTimersByTime(REMOVE_UNDO_MS * 3));
+      expect(mutate).not.toHaveBeenCalled();
+      act(() => void host.dispatchEvent(new Event("pointerover", { bubbles: true })));
+
+      // Focused (a keyboard user on Undo): stopped again.
+      act(() => void vi.advanceTimersByTime(500));
+      act(() => undo.focus());
+      act(() => void vi.advanceTimersByTime(REMOVE_UNDO_MS * 3));
+      expect(mutate).not.toHaveBeenCalled();
+      act(() => undo.blur());
+
+      // The rest of the window (1000 ms less the 500 already run) still counts.
+      act(() => void vi.advanceTimersByTime(499));
+      expect(mutate).not.toHaveBeenCalled();
+      act(() => void vi.advanceTimersByTime(1));
+      expect(mutate).toHaveBeenCalledWith([{ kind: "attachment.remove", attachmentId: "a6" }]);
+    } finally {
+      toaster.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a pending removal is sent at sign-out", async () => {
+    session(true);
+    const order: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        order.push(`fetch ${url}`);
+        return new Response("{}", { status: 200 });
+      }),
+    );
+    render([file({ id: "a7", name: "late.pdf", contentType: "application/pdf" })]);
+    mutate.mockImplementation(() => {
+      order.push("attachment.remove");
+      return "tx-1";
+    });
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Remove late.pdf"]')!.click());
+    expect(mutate).not.toHaveBeenCalled();
+    await act(() => signOut());
+    expect(mutate).toHaveBeenCalledWith([{ kind: "attachment.remove", attachmentId: "a7" }]);
+    // Sent before the server ends the session, while the socket is still open.
+    expect(order).toEqual(["attachment.remove", "fetch /api/auth/sign-out"]);
   });
 
   it("leaving the issue sends a pending removal at once", () => {

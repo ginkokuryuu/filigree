@@ -5,7 +5,8 @@
 // show inline from `/api/w/:id/files/:attachmentId` (immutable, so the browser caches them), video plays in
 // a `<video>`, and anything else is a download link. Remove follows the layout spec's undo pattern (§6): ✕ hides
 // the file at once and shows "Attachment removed · Undo"; `attachment.remove` is sent about 5 s later, or at
-// once when the issue page goes away or the browser leaves the page (`pendingRemovals`). Undo shows the file
+// once when the issue page goes away, the browser leaves the page or the user signs out (`pendingRemovals`).
+// The window pauses while the toast is hovered or focused (WCAG 2.2.1). Undo shows the file
 // again with no server call. Once sent, removed rows are hidden by the store. Without file storage on the
 // deployment (`features.attachments` false) the section and the drop and paste handlers are absent.
 import { ATTACHMENT_TYPES, canRemoveAttachment, type Attachment } from "@filigree/domain";
@@ -13,6 +14,7 @@ import { FileText, Paperclip, X } from "lucide-react";
 import { observable, runInAction } from "mobx";
 import { observer } from "mobx-react-lite";
 import { createContext, useContext, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { FileContext } from "@/components/issues/file-context";
 import { formatBytes, openOnClick } from "@/components/issues/file-references";
@@ -20,8 +22,8 @@ import { ReadOnlyIssue, useCanEdit } from "@/components/issues/pickers";
 import { Button } from "@/components/ui/button";
 import { attachmentsOn } from "@/lib/session";
 import { uploadAttachment } from "@/lib/upload";
-import { UNDO_MS } from "@/lib/undo";
-import { useWorkspace } from "@/lib/workspace-runtime";
+import { UNDO_MS, undoTimer } from "@/lib/undo";
+import { flushAtSignOut, useWorkspace } from "@/lib/workspace-runtime";
 import type { IssueView } from "@/store/workspace-store";
 
 /**
@@ -91,7 +93,7 @@ interface PendingRemoval {
   issueId: string;
   /** Sends `attachment.remove`. */
   send: () => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: { cancel(): void };
   toastId: string | number;
 }
 
@@ -106,7 +108,7 @@ const pendingRemovals = observable.map<string, PendingRemoval>({}, { deep: false
 function commitRemoval(attachmentId: string): void {
   const p = pendingRemovals.get(attachmentId);
   if (p === undefined) return;
-  clearTimeout(p.timer);
+  p.timer.cancel();
   toast.dismiss(p.toastId);
   try {
     // Before the entry goes, so the store hides the row in the same reaction and it never flickers back.
@@ -121,29 +123,31 @@ function commitRemoval(attachmentId: string): void {
 function undoRemoval(attachmentId: string): void {
   const p = pendingRemovals.get(attachmentId);
   if (p === undefined) return;
-  clearTimeout(p.timer);
+  p.timer.cancel();
   runInAction(() => pendingRemovals.delete(attachmentId));
 }
 
 /** Hides the attachment, offers Undo, and sends the removal when the window ends. */
 function scheduleRemoval(attachmentId: string, issueId: string, send: () => void): void {
   if (pendingRemovals.has(attachmentId)) return;
+  // The toast stays until the window ends: `undoTimer` keeps the time, pausing on hover and focus.
   const toastId = toast("Attachment removed", {
-    duration: REMOVE_UNDO_MS,
+    duration: Infinity,
     action: { label: "Undo", onClick: () => undoRemoval(attachmentId) },
   });
-  const timer = setTimeout(() => commitRemoval(attachmentId), REMOVE_UNDO_MS);
+  const timer = undoTimer(REMOVE_UNDO_MS, () => commitRemoval(attachmentId));
   runInAction(() => pendingRemovals.set(attachmentId, { issueId, send, timer, toastId }));
 }
 
 // Leaving the page (a reload, closing the tab, following a link out) sends what is pending: the frame goes out
 // on an open socket. When it cannot (no socket, and the outbox write does not finish before the page goes),
 // the removal is lost, which is the safe way round: the file stays.
-if (typeof window !== "undefined") {
-  window.addEventListener("pagehide", () => {
-    for (const id of [...pendingRemovals.keys()]) commitRemoval(id);
-  });
-}
+const commitAll = () => {
+  for (const id of [...pendingRemovals.keys()]) commitRemoval(id);
+};
+if (typeof window !== "undefined") window.addEventListener("pagehide", commitAll);
+// Signing out sends them too, while the socket is still open; one left in the outbox is discarded and counted.
+flushAtSignOut(commitAll);
 
 /** Whether the attachment waits out its Undo window (hidden from the list). Observable. */
 export function isRemovalPending(id: string): boolean {
@@ -238,15 +242,19 @@ export const AttachmentDropZone = observer(function AttachmentDropZone({
     <UploadsContext.Provider value={uploads}>
       <div className={className} onDragEnter={onDragEnter} onDragLeave={onDragLeave} onDragOver={onDragOver} onDrop={onDrop} onPaste={onPaste}>
         {children}
-        {ring !== null && (
-          <div
-            aria-hidden
-            style={ring}
-            className="pointer-events-none fixed z-20 flex items-center justify-center rounded-md border-2 border-dashed border-water bg-selected text-sm font-semibold text-ink"
-          >
-            Drop to attach
-          </div>
-        )}
+        {/* In the body: a pane with layout containment (the Inbox's `@container` issue pane) would be the
+            containing block of a `fixed` element and shift the ring by its own offset. */}
+        {ring !== null &&
+          createPortal(
+            <div
+              aria-hidden
+              style={ring}
+              className="pointer-events-none fixed z-20 flex items-center justify-center rounded-md border-2 border-dashed border-water bg-selected text-sm font-semibold text-ink"
+            >
+              Drop to attach
+            </div>,
+            document.body,
+          )}
       </div>
     </UploadsContext.Provider>
   );

@@ -71,6 +71,14 @@ describe("Markdown", () => {
     expect(link.textContent).toBe("Image: pixel");
   });
 
+  it("a linked image renders one anchor", () => {
+    const root = render("[![logo](https://example.com/logo.png)](https://example.com/home)");
+    const links = root.querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]!.getAttribute("href")).toBe("https://example.com/home");
+    expect(links[0]!.textContent).toBe("Image: logo");
+  });
+
   it("links footnotes within the document", () => {
     const root = render("Safari only.[^1]\n\n[^1]: Seen on 18.2.");
     const ref = root.querySelector("sup a")!;
@@ -147,6 +155,16 @@ describe("Markdown", () => {
       const root = renderWith("![shot](/api/w/ws1/files/a1)");
       const img = root.querySelector('a[href="/api/w/ws1/files/a1"] img')!;
       expect(img.getAttribute("alt")).toBe("shot.png");
+    });
+
+    it("a linked attachment image or file renders one anchor, the link's", () => {
+      for (const source of ["[![shot](/api/w/ws1/files/a1)](https://example.com/home)", "[![spec](/api/w/ws1/files/a2)](https://example.com/home)"]) {
+        const root = renderWith(source);
+        const links = root.querySelectorAll("a");
+        expect(links).toHaveLength(1);
+        expect(links[0]!.getAttribute("href")).toBe("https://example.com/home");
+      }
+      expect(renderWith("[![shot](/api/w/ws1/files/a1)](https://example.com/home)").querySelector("a img")).not.toBeNull();
     });
 
     it("shows a file link with the attachment's name and size", () => {

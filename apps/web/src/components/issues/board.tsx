@@ -171,7 +171,7 @@ const Column = observer(function Column({
       data-column-id={group.groupId}
       className={cn("flex w-column shrink-0 flex-col rounded-md bg-group", isOver && "outline-1 -outline-offset-1 outline-rule")}
     >
-      <header className="flex h-group shrink-0 items-center gap-2.5 pr-1.5 pl-3 pointer-coarse:h-touch">
+      <header className="relative flex h-group shrink-0 items-center gap-2.5 pr-1.5 pl-3 pointer-coarse:h-touch">
         <StatusIcon category={group.category} {...store.stateLook(group.stateId ?? "")} className="size-[15px]" />
         <h2 id={headingId} className="flex min-w-0 items-center gap-2 text-sm font-bold">
           <span className="truncate">{group.label}</span>
@@ -182,8 +182,13 @@ const Column = observer(function Column({
             <Plus aria-hidden />
           </Button>
         )}
+        {/* Over the top of the list, under the header: in the flow it would push the cards down mid-drag. */}
+        {hint && (
+          <p className="pointer-events-none absolute inset-x-0 top-full z-10 -mt-1 bg-group px-3 pb-2 text-xs text-ink-2">
+            Order by Manual (Display) to place cards by hand.
+          </p>
+        )}
       </header>
-      {hint && <p className="-mt-1 px-3 pb-2 text-xs text-ink-2">Order by Manual (Display) to place cards by hand.</p>}
       <div ref={scroller} role="list" aria-labelledby={headingId} style={{ scrollPaddingBottom: barSpace }} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <div className="relative w-full" style={{ height: Math.max(virtualizer.getTotalSize(), 48) }}>
           {virtualizer.getVirtualItems().map((v) => {

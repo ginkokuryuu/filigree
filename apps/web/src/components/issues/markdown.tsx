@@ -14,7 +14,7 @@
 import { mentionedUserIds, mentionPattern, type Member } from "@filigree/domain";
 import { observer } from "mobx-react-lite";
 import { FileText } from "lucide-react";
-import { useContext, useMemo, type ContextType, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ContextType, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FileContext } from "@/components/issues/file-context";
@@ -54,6 +54,12 @@ function takeMentions(source: string): { text: string; tokens: Token[] } {
   });
   return { text, tokens };
 }
+
+/**
+ * Set inside a link: an image there (`[![alt](src)](href)`) renders without an anchor of its own, since an
+ * `<a>` inside an `<a>` is invalid HTML and the browser splits it. The outer link is the one kept.
+ */
+const InsideLink = createContext(false);
 
 /** An mdast node, as far as this file reads one. */
 interface MdNode {
@@ -127,6 +133,7 @@ const FileEmbed = observer(function FileEmbed({
   attachmentId: string;
   label: ReactNode;
 }) {
+  const insideLink = useContext(InsideLink);
   const file = resolver.fileOf(workspaceId, attachmentId);
   if (file === undefined) {
     if (resolver.arriving(workspaceId, attachmentId)) {
@@ -144,10 +151,21 @@ const FileEmbed = observer(function FileEmbed({
     return <video src={url} controls preload="metadata" className="max-h-60 max-w-full" />;
   }
   if (file.contentType.startsWith("image/")) {
+    const image = <img src={url} alt={file.name} loading="lazy" referrerPolicy="no-referrer" className="max-h-80" />;
+    if (insideLink) return image;
     return (
       <a href={url} target="_blank" rel="noopener" onClick={onClick}>
-        <img src={url} alt={file.name} loading="lazy" referrerPolicy="no-referrer" className="max-h-80" />
+        {image}
       </a>
+    );
+  }
+  if (insideLink) {
+    return (
+      <span className="file-chip">
+        <FileText aria-hidden className="size-4 shrink-0" />
+        <span>{file.name}</span>
+        <span className="text-ink-2 tabular-nums">{formatBytes(file.size)}</span>
+      </span>
     );
   }
   return (
@@ -174,14 +192,16 @@ const components: Components = {
     const web = WEB_URL.test(href);
     const link = (
       <a href={href} title={title} {...(web ? { target: "_blank", rel: "noopener noreferrer nofollow" } : {})}>
-        {children}
+        <InsideLink.Provider value>{children}</InsideLink.Provider>
       </a>
     );
     return web ? link : <FileRef url={href} label={children} plain={link} />;
   },
-  img: ({ src, alt, title }) => {
+  img: function Image({ src, alt, title }) {
+    const insideLink = useContext(InsideLink);
     if (typeof src !== "string" || src === "") return <span>{alt}</span>;
     if (WEB_URL.test(src)) {
+      if (insideLink) return <span title={title}>Image: {alt || src}</span>;
       return (
         <a href={src} title={title} target="_blank" rel="noopener noreferrer nofollow">
           Image: {alt || src}

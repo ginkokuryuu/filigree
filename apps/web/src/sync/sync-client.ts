@@ -233,6 +233,8 @@ export class SyncClient {
   private livenessTimer: ReturnType<typeof setTimeout> | null = null;
   /** Per sent transaction, its answer deadline; only its own `ack` or `reject` clears it (see `armTxDeadline`). */
   private readonly txDeadlines = new Map<TxId, ReturnType<typeof setTimeout>>();
+  /** Per transaction sent with `mutate(ops, { onReject })`, its callback until its ack or reject. */
+  private readonly txRejectHandlers = new Map<TxId, (tx: Transaction) => void>();
   private readonly backfills = new Set<Backfill>();
   /**
    * Per project, the syncId its finished backfill's pages reflect. A change for it at or below that
@@ -320,8 +322,10 @@ export class SyncClient {
    * never takes, such as `member.remove`, included), or make a frame over `TX_MAX_BYTES`. Sent at once only when live; otherwise it waits in the outbox for
    * the resend after `caught-up` (the server sends no fan-out during catch-up, so an earlier send
    * would be acked before its change arrives and the edit would flicker back).
+   * `onReject` is called with the rolled-back transaction when the server refuses it for good (a
+   * permanent reject), so the caller can give back what the user typed. It is not kept across a reload.
    */
-  mutate(ops: Op[]): TxId {
+  mutate(ops: Op[], options: { onReject?: (tx: Transaction) => void } = {}): TxId {
     const tx: Transaction = { id: uuidv7(), projectId: this.scopeOf(ops), ops };
     const valid = clientTransaction.safeParse(tx);
     if (!valid.success) throw new Error(`invalid transaction: ${valid.error.message}`);
@@ -329,6 +333,7 @@ export class SyncClient {
     const bytes = utf8.encode(frame).byteLength;
     if (bytes > TX_MAX_BYTES) throw new Error(`transaction frame is ${bytes} bytes, over the ${TX_MAX_BYTES}-byte cap`);
     this.store.applyLocal(tx);
+    if (options.onReject !== undefined) this.txRejectHandlers.set(tx.id, options.onReject);
     if (this.currentStatus === "live" && this.hosts(tx)) this.sendTx(tx, frame);
     return tx.id;
   }
@@ -848,17 +853,22 @@ export class SyncClient {
   private onAck(ack: AckMessage): void {
     this.clearTxDeadline(ack.txId);
     this.clearRetry(ack.txId);
+    this.txRejectHandlers.delete(ack.txId);
     this.store.confirm(ack); // also drops it from the outbox
   }
 
   private onRejected(txId: TxId, code: RejectCode, message: string): void {
     this.clearTxDeadline(txId);
     // A resent transaction can be answered twice; only the first answer counts.
-    if (!this.store.pendingTransactions().some((t) => t.id === txId)) return;
+    const tx = this.store.pendingTransactions().find((t) => t.id === txId);
+    if (tx === undefined) return;
     if (PERMANENT_REJECTS.has(code)) {
       this.clearRetry(txId);
       this.store.rollback(txId); // also drops it from the outbox
+      const handler = this.txRejectHandlers.get(txId);
+      this.txRejectHandlers.delete(txId);
       this.onReject?.(code, message);
+      handler?.(tx);
       return;
     }
     // Temporary: keep it pending and resend it after the backoff. Never rolled back.

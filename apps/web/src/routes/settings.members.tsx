@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { MemberAvatar } from "@/components/member-avatar";
 import { Field } from "@/components/shell/project-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -41,13 +42,19 @@ export const MembersPage = observer(function MembersPage() {
   const { store, user } = useWorkspace();
   const role = store.members.get(user.id)?.role;
   if (role === undefined || !can(role, "member.manage")) return <ManagersOnly what="members" />;
+  return <ManageMembers actorRole={role} />;
+});
+
+function ManageMembers({ actorRole }: { actorRole: Role }) {
+  // A removal revokes links (the member's own, and by default every open one): the open links load again.
+  const [linksVersion, setLinksVersion] = useState(0);
   return (
     <div className="flex flex-col gap-10">
-      <InviteSection />
-      <MemberList actorRole={role} />
+      <InviteSection linksVersion={linksVersion} />
+      <MemberList actorRole={actorRole} onRemoved={() => setLinksVersion((v) => v + 1)} />
     </div>
   );
-});
+}
 
 /** An open invite link as `GET /api/w/:id/invites` lists it. */
 interface InviteLink {
@@ -61,7 +68,7 @@ interface InviteLink {
   maxUses: number | null;
 }
 
-function InviteSection() {
+function InviteSection({ linksVersion }: { linksVersion: number }) {
   const { workspace } = useWorkspace();
   const heading = useId();
   const [role, setRole] = useState<Exclude<Role, "owner">>("member");
@@ -80,7 +87,7 @@ function InviteSection() {
       setLinks("error");
     }
   }, [workspace.id]);
-  useEffect(() => void reload(), [reload]);
+  useEffect(() => void reload(), [reload, linksVersion]);
 
   const revoke = async (invite: InviteLink) => {
     try {
@@ -247,7 +254,7 @@ function InviteSection() {
   );
 }
 
-const MemberList = observer(function MemberList({ actorRole }: { actorRole: Role }) {
+const MemberList = observer(function MemberList({ actorRole, onRemoved }: { actorRole: Role; onRemoved: () => void }) {
   const { store, user, client, workspace } = useWorkspace();
   const heading = useId();
   const [removing, setRemoving] = useState<Member | null>(null);
@@ -323,25 +330,38 @@ const MemberList = observer(function MemberList({ actorRole }: { actorRole: Role
         })}
       </ul>
       <Dialog open={removing !== null} onOpenChange={(o) => !o && setRemoving(null)}>
-        {removing !== null && <RemoveDialog member={removing} onDone={() => setRemoving(null)} />}
+        {removing !== null && (
+          <RemoveDialog
+            member={removing}
+            onDone={(removed) => {
+              setRemoving(null);
+              if (removed) onRemoved();
+            }}
+          />
+        )}
       </Dialog>
     </SettingsSection>
   );
 });
 
-function RemoveDialog({ member, onDone }: { member: Member; onDone: () => void }) {
+function RemoveDialog({ member, onDone }: { member: Member; onDone: (removed: boolean) => void }) {
   const { workspace } = useWorkspace();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // On by default: another admin's open link would otherwise let them straight back in.
+  const [revokeLinks, setRevokeLinks] = useState(true);
+  const revokeId = useId();
+  const revokeHint = useId();
 
   const remove = async () => {
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch(`/api/w/${encodeURIComponent(workspace.id)}/members/${encodeURIComponent(member.userId)}`, { method: "DELETE" });
+      const url = `/api/w/${encodeURIComponent(workspace.id)}/members/${encodeURIComponent(member.userId)}${revokeLinks ? "" : "?invites=keep"}`;
+      const res = await fetch(url, { method: "DELETE" });
       if (res.ok) {
-        toast(`Removed ${member.name} from ${workspace.name}`);
-        onDone();
+        toast(revokeLinks ? `Removed ${member.name} from ${workspace.name} and revoked the open invite links` : `Removed ${member.name} from ${workspace.name}`);
+        onDone(true);
         return;
       }
       const body = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -369,13 +389,30 @@ function RemoveDialog({ member, onDone }: { member: Member; onDone: () => void }
           Remove {member.name} from {workspace.name}? They lose access at once, including to private projects. Their issues
           and comments stay.
         </DialogDescription>
+        <div className="flex items-start gap-2.5 pt-2">
+          <Checkbox
+            id={revokeId}
+            checked={revokeLinks}
+            onClick={() => setRevokeLinks((on) => !on)}
+            aria-describedby={revokeHint}
+            className="mt-[3px]"
+          />
+          <span className="flex flex-col gap-0.5">
+            <label htmlFor={revokeId} className="text-sm">
+              Also revoke open invite links
+            </label>
+            <span id={revokeHint} className="text-xs text-ink-2">
+              So they can't rejoin through a link someone else shared. Links they made are revoked either way.
+            </span>
+          </span>
+        </div>
       </div>
       <DialogFooter className="items-center border-t px-5 py-3 sm:justify-between">
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={onDone}>
+          <Button variant="outline" onClick={() => onDone(false)}>
             Cancel
           </Button>
           <Button variant="destructive" disabled={busy} onClick={() => void remove()}>

@@ -451,6 +451,27 @@ describe("sync client", () => {
     expect(onReject).toHaveBeenCalledTimes(5);
   });
 
+  it("a permanent reject calls the transaction's own onReject with the rolled-back transaction; an ack never does", async () => {
+    const { store } = await loadedStore();
+    const { client, socket } = newClient(store);
+    await client.start();
+    await goLive(socket(), 10);
+
+    const rejected = vi.fn();
+    const ops = [updateOp("i-p1", "Refused")];
+    const txId = client.mutate(ops, { onReject: rejected });
+    const acked = vi.fn();
+    const other = client.mutate([updateOp("i-p1", "Kept")], { onReject: acked });
+    socket().receive({ t: "ack", txId: other, syncId: 11 });
+    socket().receive({ t: "reject", txId, code: "forbidden", message: "no" });
+    expect(rejected).toHaveBeenCalledTimes(1);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ id: txId, ops }));
+    expect(acked).not.toHaveBeenCalled();
+    // A second answer to the same transaction is ignored.
+    socket().receive({ t: "reject", txId, code: "forbidden", message: "no" });
+    expect(rejected).toHaveBeenCalledTimes(1);
+  });
+
   it("rate_limited reject keeps the tx pending and resends it after backoff", async () => {
     const { store } = await loadedStore();
     const { client, socket, onReject } = newClient(store);

@@ -28,6 +28,16 @@ test("an owner invites a second user who joins and sees the project", async ({ t
 
     // The owner's member list shows them, live.
     await expect(a.page.getByText(c.userId, { exact: true })).toBeVisible({ timeout: 5_000 });
+
+    // Removing them offers to revoke the open links, on by default, so the link cannot readmit them.
+    await expect(a.page.getByRole("list", { name: "Open links" }).getByRole("listitem")).toHaveCount(1);
+    await a.page.getByRole("button", { name: `Remove ${c.userId}` }).click();
+    const dialog = a.page.getByRole("dialog", { name: "Remove member" });
+    await expect(dialog.getByRole("checkbox", { name: "Also revoke open invite links" })).toBeChecked();
+    await dialog.getByRole("button", { name: "Remove member" }).click();
+    await expect(a.page.getByText(/^No open links\./)).toBeVisible();
+    await c.page.goto(link);
+    await expect(c.page.getByText("This invite was withdrawn")).toBeVisible();
   } finally {
     await c.context.close();
   }

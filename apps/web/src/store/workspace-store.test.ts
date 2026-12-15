@@ -726,6 +726,26 @@ describe("workspace store", () => {
     expect(store.activityOf("i8").map((a) => a.field)).toEqual(["labels"]);
   });
 
+  it("a move whose changes arrive in two frames still derives no label lines", async () => {
+    const { store } = await newStore();
+    store.loadSnapshotPage(fullSnapshot());
+    const moved = { ...issue({ id: "i9", number: 7 }) };
+    // The frame ends after the issue's insert; its label links come in the next one.
+    store.applyChanges(W, [change({ syncId: 21, txId: "move-1", action: "insert", entityId: "i9", data: { ...moved } as Change["data"] })]);
+    store.applyChanges(W, [
+      change({ syncId: 22, txId: "move-1", action: "insert", entity: "issue_label", entityId: "i9\u0000l1", data: { issueId: "i9", labelId: "l1", projectId: "p1" } }),
+      change({ syncId: 23, txId: "move-1", action: "insert", entity: "issue_label", entityId: "i9\u0000l2", data: { issueId: "i9", labelId: "l2", projectId: "p1" } }),
+    ]);
+    expect(store.labelIds.get("i9")).toEqual(new Set(["l1", "l2"]));
+    expect(store.activityOf("i9")).toEqual([]);
+    // Once another transaction starts, the marker is gone: a later label add on the issue gets its line.
+    store.applyChanges(W, [
+      change({ syncId: 24, txId: "edit-1", action: "update", entityId: "i9", data: { updatedAt: 95 } }),
+      change({ syncId: 25, txId: "edit-1", action: "insert", entity: "issue_label", entityId: "i9\u0000l3", data: { issueId: "i9", labelId: "l3", projectId: "p1" } }),
+    ]);
+    expect(store.activityOf("i9").map((a) => a.field)).toEqual(["labels"]);
+  });
+
   it("a change the snapshot already holds as the server's activity row derives no second line", async () => {
     const { store } = await newStore();
     const actor = JSON.stringify({ userId: "u2", via: null });

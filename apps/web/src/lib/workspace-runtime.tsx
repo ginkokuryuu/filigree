@@ -260,8 +260,30 @@ export async function endLocalSession(): Promise<void> {
   setMe(null);
 }
 
-/** Signs out on the server, then ends the session locally (whether or not the server answered). */
+/** Work held back on this page that must reach the server before the session ends (`flushAtSignOut`). */
+const signOutFlushes = new Set<() => void>();
+
+/**
+ * Registers `flush`, run first by `signOut` while the socket is still open: an Undo window's pending change
+ * is sent instead of being lost with the session. Returns its unregistration.
+ */
+export function flushAtSignOut(flush: () => void): () => void {
+  signOutFlushes.add(flush);
+  return () => void signOutFlushes.delete(flush);
+}
+
+/**
+ * Sends what `flushAtSignOut` holds, signs out on the server, then ends the session locally (whether or not
+ * the server answered).
+ */
 export async function signOut(): Promise<void> {
+  for (const flush of [...signOutFlushes]) {
+    try {
+      flush();
+    } catch (e) {
+      console.error("filigree: a change held for Undo could not be sent at sign-out", e);
+    }
+  }
   // A same-origin fetch sends `Origin`, which requireSameOrigin checks on every POST.
   const res = await fetch("/api/auth/sign-out", { method: "POST" }).catch(() => null);
   if (res === null || !res.ok) toast.error("Filigree couldn't reach the server, so you may still be signed in there");

@@ -9,7 +9,7 @@ import { workspaceObjectName } from "@filigree/sync";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { RotateCcw } from "lucide-react";
 import { observer } from "mobx-react-lite";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { IssueLink, issueKeyLabel } from "@/components/issues/issue-row";
 import { canEditIssues } from "@/components/issues/pickers";
@@ -100,7 +100,7 @@ export const TrashPage = observer(function TrashPage() {
 });
 
 /** The rows, virtualized: only those in view (and, from the second frame, the overscan) are in the DOM. */
-function TrashList({ issues, mayRestore }: { issues: readonly IssueView[]; mayRestore: boolean }) {
+export function TrashList({ issues, mayRestore }: { issues: readonly IssueView[]; mayRestore: boolean }) {
   const scroller = useRef<HTMLDivElement>(null);
   const coarse = useMediaQuery("(pointer: coarse)");
   const overscan = useDeferredOverscan();
@@ -112,6 +112,9 @@ function TrashList({ issues, mayRestore }: { issues: readonly IssueView[]; mayRe
     ...rememberedRect(),
     overscan,
   });
+  // Rows are 44px on a coarse pointer: measure again when it changes (a tablet's keyboard and trackpad), as the
+  // issue list does, rather than rely on `getItemKey` being a new function each render.
+  useEffect(() => virtualizer.measure(), [coarse, virtualizer]);
   return (
     <div ref={scroller} className="h-full overflow-y-auto [overflow-anchor:none]">
       <div role="list" aria-label="Deleted issues" className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>

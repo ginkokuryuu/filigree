@@ -10,10 +10,11 @@ vi.hoisted(() => {
 // Toasts are recorded, not rendered.
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
+import { reaction } from "mobx";
 import { toast } from "sonner";
 import { databaseName, openPersistence } from "@/store/persist";
 import { BACKOFF_MAX_MS, type WebSocketLike } from "@/sync/sync-client";
-import { CACHE_KEY, me, meConfirmed, restoreSession, setMe, type Me } from "./session";
+import { CACHE_KEY, me, meConfirmed, restoreSession, setMe, setServerUnreachable, type Me } from "./session";
 import {
   announceDiscarded,
   beginSignIn,
@@ -527,6 +528,53 @@ describe("a sync socket refused before it opened", () => {
     expect(net.sockets).toHaveLength(2);
     expect(onSignedOut).not.toHaveBeenCalled();
     expect(onRemoved).not.toHaveBeenCalled();
+  });
+});
+
+describe("a cold load", () => {
+  it("a cold load into the Inbox never shows offline before the first connect", async () => {
+    // A returning user opens /inbox on a fresh page (the network up; earlier tests left it unreachable): the
+    // cached user's store opens while /api/me is still in flight.
+    setServerUnreachable(false);
+    cacheUser("x");
+    restoreSession();
+    let answer: (r: Response) => void = () => undefined;
+    stubFetch(new Promise<Response>((resolve) => (answer = resolve)));
+    const sockets: WebSocketLike[] = [];
+    const deps: RuntimeDeps = {
+      socketFactory: () => {
+        const ws: WebSocketLike = { onopen: null, onmessage: null, onclose: null, onerror: null, send: () => undefined, close: () => undefined };
+        sockets.push(ws);
+        return ws;
+      },
+      fetch: (input) => {
+        const path = String(input);
+        const body = path.endsWith("/notifications") ? { items: [], nextCursor: null, unread: 0 } : { object: "w1", syncId: 3, entities: [], nextCursor: null };
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+      },
+    };
+    const runtime = await openWorkspace(W1, meOf("x").user, handlers, deps);
+    // Every status the footer and the Inbox could show (the Inbox's offline sentence needs `offline`).
+    const seen: string[] = [];
+    const stop = reaction(() => runtime.client.status, (s) => seen.push(s), { fireImmediately: true });
+    try {
+      const asking = loadMe();
+      await flush();
+      answer(new Response(JSON.stringify(meOf("x")), { status: 200 }));
+      await asking;
+      await flush();
+      expect(sockets).toHaveLength(1);
+      sockets[0]!.onopen?.(new Event("open"));
+      for (const m of [{ t: "visibility", projectIds: [] }, { t: "caught-up", syncId: 3 }]) {
+        sockets[0]!.onmessage?.(new MessageEvent("message", { data: JSON.stringify(m) }));
+      }
+      await flush();
+      expect(runtime.client.status).toBe("live");
+      expect(seen).not.toContain("offline");
+      expect(seen[0]).toBe("connecting");
+    } finally {
+      stop();
+    }
   });
 });
 

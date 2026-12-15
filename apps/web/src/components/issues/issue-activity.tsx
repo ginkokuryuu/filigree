@@ -209,10 +209,13 @@ const ActivityLine = observer(function ActivityLine({ line }: { line: Activity }
   );
 });
 
-/** Sends one transaction; a refusal (an oversized or invalid one) becomes a toast. True when sent. */
-function send(client: WorkspaceRuntime["client"], ops: Parameters<WorkspaceRuntime["client"]["mutate"]>[0]): boolean {
+/**
+ * Sends one transaction; a refusal (an oversized or invalid one) becomes a toast. True when sent. `onReject`
+ * runs when the server refuses it for good, after the rollback, so the typed text can be given back.
+ */
+function send(client: WorkspaceRuntime["client"], ops: Parameters<WorkspaceRuntime["client"]["mutate"]>[0], onReject: () => void): boolean {
   try {
-    client.mutate(ops);
+    client.mutate(ops, { onReject });
     return true;
   } catch (e) {
     toast.error(`The comment couldn't be sent: ${e instanceof Error ? e.message : String(e)}`);
@@ -228,6 +231,8 @@ function commentLink(slug: string, issue: IssueView, commentId: string): string 
 const CommentCard = observer(function CommentCard({ comment, issue }: { comment: Comment; issue: IssueView }) {
   const { store, client, user, workspace } = useWorkspace();
   const [editing, setEditing] = useState(false);
+  // An edit the server refused: the editor opens again with it.
+  const [refused, setRefused] = useState<string | null>(null);
   const author = store.members.get(comment.authorId);
   const me = store.members.get(user.id);
   // On a deleted issue's page no comment is edited (the server takes no op on it but a restore).
@@ -271,13 +276,21 @@ const CommentCard = observer(function CommentCard({ comment, issue }: { comment:
         {editing ? (
           <CommentComposer
             issue={issue}
-            initial={comment.body}
+            initial={refused ?? comment.body}
             label="Edit comment"
             submitLabel="Save"
             autoFocus
-            onCancel={() => setEditing(false)}
+            onCancel={() => {
+              setRefused(null);
+              setEditing(false);
+            }}
             onSubmit={(body) => {
-              if (body !== comment.body && !send(client, [{ kind: "comment.update", commentId: comment.id, body }])) return false;
+              const reopen = () => {
+                setRefused(body);
+                setEditing(true);
+              };
+              if (body !== comment.body && !send(client, [{ kind: "comment.update", commentId: comment.id, body }], reopen)) return false;
+              setRefused(null);
               setEditing(false);
               return true;
             }}
@@ -328,7 +341,7 @@ export const IssueActivity = observer(function IssueActivity({ issue }: { issue:
           issue={issue}
           label="Comment"
           submitLabel="Comment"
-          onSubmit={(body) => send(client, [{ kind: "comment.create", commentId: uuidv7(), issueId: issue.id, body }])}
+          onSubmit={(body, restore) => send(client, [{ kind: "comment.create", commentId: uuidv7(), issueId: issue.id, body }], restore)}
         />
       ) : issue.deletedAt != null ? (
         <p className="text-sm text-ink-2">Restore the issue to comment on it.</p>

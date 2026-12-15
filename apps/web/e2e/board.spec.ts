@@ -146,3 +146,32 @@ test("in manual order a card moves with Alt+arrows and from its menu, without dr
     await a.context.close();
   }
 });
+
+test("the drag hint does not move the cards", async ({ browser, request }) => {
+  const seed = perfSeed();
+  const a = await personAs(browser, request, seed.ownerUserId);
+  try {
+    await openBoard(a.page);
+    // Outside manual order, dragging a card within its own column shows the hint.
+    const todo = column(a.page, "Todo");
+    const dragged = todo.locator('[data-index="0"] [data-card-id]');
+    const next = todo.locator('[data-index="1"] [data-card-id]');
+    const from = (await dragged.boundingBox())!;
+    const before = (await next.boundingBox())!;
+
+    await a.page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await a.page.mouse.down();
+    await a.page.mouse.move(from.x + from.width / 2 + 10, from.y + from.height / 2 + 10, { steps: 5 });
+    await a.page.mouse.move(from.x + from.width / 2, from.y + from.height + 20, { steps: 10 });
+    const hint = todo.getByText("Order by Manual (Display) to place cards by hand.");
+    await expect(hint).toBeVisible();
+    const during = (await next.boundingBox())!;
+    await a.page.mouse.up();
+
+    expect(during.y).toBe(before.y);
+    expect(during.x).toBe(before.x);
+    await expect(hint).toHaveCount(0);
+  } finally {
+    await a.context.close();
+  }
+});

@@ -104,8 +104,11 @@ export const CommentComposer = observer(function CommentComposer({
   /** The field's accessible name. */
   label: string;
   submitLabel: string;
-  /** Sends the body; false keeps the draft (the change was refused). */
-  onSubmit: (body: string) => boolean;
+  /**
+   * Sends the body; false keeps the draft (the change was refused). `restore` gives the sent text back to
+   * the field, for a server that refuses the change later (a permanent reject).
+   */
+  onSubmit: (body: string, restore: () => void) => boolean;
   onCancel?: () => void;
   autoFocus?: boolean;
 }) {
@@ -163,7 +166,15 @@ export const CommentComposer = observer(function CommentComposer({
       toast.error(`That comment is too long to send: ${body.length.toLocaleString()} characters, of at most ${COMMENT_MAX.toLocaleString()}.`);
       return;
     }
-    if (onSubmit(body)) {
+    const sent = draft;
+    // The field is empty unless the user started another comment: then the refused text goes first.
+    const restore = () =>
+      setDraft((now) =>
+        now.text.trim() === "" ? sent : { text: `${sent.text}
+
+${now.text}`, mentions: new Map([...sent.mentions, ...now.mentions]) },
+      );
+    if (onSubmit(body, restore)) {
       setDraft({ text: "", mentions: new Map() });
       setCaret(null);
     }
