@@ -816,8 +816,11 @@ await new Promise((resolve) => setTimeout(resolve, QUIET_GAP_MS));
 const since = new Date().toISOString();
 sent.clear();
 const walk = await walkSnapshot(mainToken);
-if (walk.issues.length < LOADTEST_ISSUES) {
-  fail(`the snapshot has ${walk.issues.length} issues, the loadtest preset ${LOADTEST_ISSUES}: a partial seed? Delete the workspace and let CI seed it again.`);
+// Task 4.1 partial sync omits completed/canceled issues older than 180 days (~40% of the aged loadtest seed),
+// so a healthy loadtest snapshot holds ~60% of LOADTEST_ISSUES.
+const minActive = Math.floor(LOADTEST_ISSUES * 0.5);
+if (walk.issues.length < minActive) {
+  fail(`the snapshot has ${walk.issues.length} active issues, expected at least ${minActive} of ${LOADTEST_ISSUES}: a partial seed? Delete the workspace and let CI seed it again.`);
 }
 let pages = walk.pages;
 let walks = 1;

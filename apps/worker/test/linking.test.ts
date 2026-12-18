@@ -206,9 +206,15 @@ describe("allowlist", () => {
     expect(cy.error).toBe("signup_not_allowed");
   });
 
-  it("allowlist never blocks an existing user or linking", async () => {
+  it("allowlist never blocks an existing workspace member or linking", async () => {
     const email = "early@outside.example";
     expect((await oauthSignIn(worker(), "google", { sub: "g-early", email, email_verified: true })).error).toBeNull();
+    const [existing] = await usersByEmail(email);
+    const wsId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO workspaces (id, name, slug, created_by, created_at) VALUES (?, 'W', ?, ?, 0)").bind(wsId, wsId, existing!.id),
+      env.DB.prepare("INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?)").bind(wsId, existing!.id),
+    ]);
     const listed = worker({ ALLOWED_EMAIL_DOMAINS: "allowed.example" });
     const again = await oauthSignIn(listed, "google", { sub: "g-early", email, email_verified: true });
     expect(again.error).toBeNull();
