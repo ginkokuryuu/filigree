@@ -2,11 +2,9 @@
 // and reads the account's daily usage from the Cloudflare GraphQL Analytics API.
 //
 // Usage:
-//   node --experimental-strip-types scripts/day-simulation.ts \
-//     --url=https://filigree-staging.<subdomain>.workers.dev \
-//     --workspace-id=<id> --project-id=<id> --cookie="<cookie>" \
-//     [--edits=4900] [--searches=200] [--uploads=50] [--downloads=500] \
-//     [--account-id=<id> --api-token=<token>]
+//   DEV_ENDPOINTS_KEY=... CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... \
+//   node scripts/day-simulation.ts --url=https://filigree-staging.<subdomain>.workers.dev \
+//     --workspace-id=<id> --user=<ownerUserId> [--edits=4900] [--searches=200]
 import assert from "node:assert/strict";
 
 function arg(name: string): string | undefined {
@@ -17,32 +15,45 @@ function arg(name: string): string | undefined {
 
 const baseUrl = arg("url")?.replace(/\/$/, "");
 const workspaceId = arg("workspace-id");
-const cookie = arg("cookie");
+const explicitCookie = arg("cookie");
+const userId = arg("user");
+const devKey = arg("dev-key") ?? process.env.DEV_ENDPOINTS_KEY;
 const edits = Number(arg("edits") ?? "4900"); // decision 0003 planning value
 const searches = Number(arg("searches") ?? "200");
 const accountId = arg("account-id") ?? process.env.CLOUDFLARE_ACCOUNT_ID;
 const apiToken = arg("api-token") ?? process.env.CLOUDFLARE_API_TOKEN;
 
-if (!baseUrl || !workspaceId || !cookie) {
+if (!baseUrl || !workspaceId || (!explicitCookie && !(userId && devKey))) {
   console.error(
-    "Usage: day-simulation.ts --url=<staging-url> --workspace-id=<id> --cookie=<cookie> [--edits=4900] [--searches=200] [--account-id=...] [--api-token=...]",
+    "Usage: day-simulation.ts --url=<staging-url> --workspace-id=<id> (--cookie=<cookie> | --user=<ownerUserId> with DEV_ENDPOINTS_KEY)",
   );
   process.exit(2);
 }
 
 const targetUrl: string = baseUrl;
 const targetWorkspaceId: string = workspaceId;
-const sessionCookie: string = cookie;
 
 const SEARCH_QUERIES = [
   "",
   "priority:urgent,high",
-  "state:Todo,In\\ Progress",
+  'state:Todo,"In Progress"',
   "assignee:me",
   "cache",
   "-label:empty",
   "updated:>now-30d",
 ];
+
+async function mintDevSession(url: string, uid: string, key: string): Promise<string> {
+  const res = await fetch(`${url}/api/dev/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: url, "X-Dev-Key": key },
+    body: JSON.stringify({ userId: uid }),
+  });
+  if (!res.ok) throw new Error(`POST /api/dev/session failed (${res.status}): ${await res.text()}`);
+  const data = (await res.json()) as { token?: string };
+  assert(typeof data.token === "string" && data.token.length > 0, "dev session returned no token");
+  return `__Host-filigree_session=${data.token}`;
+}
 
 async function queryCloudflareUsage(acct: string, token: string): Promise<Record<string, unknown>> {
   const today = new Date().toISOString().slice(0, 10);
@@ -51,6 +62,9 @@ async function queryCloudflareUsage(acct: string, token: string): Promise<Record
       accounts(filter: { accountTag: $accountTag }) {
         durableObjectsInvocationsAdaptiveGroups(limit: 10, filter: { date: $date }) {
           sum { requests responseBodySize wallTime }
+        }
+        durableObjectsPeriodicGroups(limit: 10, filter: { date: $date }) {
+          sum { activeTime }
         }
         durableObjectsStorageGroups(limit: 10, filter: { date: $date }) {
           max { storedBytes }
@@ -78,6 +92,7 @@ async function queryCloudflareUsage(acct: string, token: string): Promise<Record
 }
 
 async function main(): Promise<void> {
+  const sessionCookie = explicitCookie ?? (await mintDevSession(targetUrl, userId!, devKey!));
   console.log(`Starting Gate 4 day simulation against ${targetUrl} (workspace ${targetWorkspaceId})`);
   console.log(`Target mix: ${edits} edits (decision 0003 planning value), ${searches} searches`);
 
@@ -98,27 +113,42 @@ async function main(): Promise<void> {
   }
   console.log(`Searches completed: ${searchOk}/${searches}`);
 
-  // 3. Run bulk-edit workload representing decision 0003's daily edit volume (in chunks of 20 issues/tx via /bulk).
-  const bulkRounds = Math.max(1, Math.floor(edits / 500));
+  // 3. Run bulk-edit workload representing decision 0003's daily edit volume (20 issues/tx via /bulk).
+  // `loadtest` has 5,000 issues; query a ~500-issue slice (priority:urgent,high or all) and iterate until >= edits.
   let totalUpdated = 0;
   let totalTxs = 0;
-  for (let r = 0; r < bulkRounds; r++) {
-    const priority = ((r % 4) + 1) as 1 | 2 | 3 | 4;
+  let round = 0;
+  while (totalUpdated < edits && round < 20) {
+    const priority = ((round % 4) + 1) as 1 | 2 | 3 | 4;
     const res = await fetch(`${targetUrl}/api/w/${targetWorkspaceId}/bulk`, {
       method: "POST",
       headers: { Cookie: sessionCookie, Origin: targetUrl, "Content-Type": "application/json" },
-      body: JSON.stringify({ query: "updated:>now-30d", patch: { priority } }),
+      body: JSON.stringify({ query: "state:Todo", patch: { priority } }),
     });
-    if (res.ok) {
-      const data = (await res.json()) as { updated?: number; transactions?: number };
-      totalUpdated += data.updated ?? 0;
-      totalTxs += data.transactions ?? 0;
+    if (!res.ok) {
+      throw new Error(`POST /bulk failed (${res.status}): ${await res.text()}`);
     }
+    const data = (await res.json()) as { matched?: number; updated?: number; transactions?: number };
+    const u = data.updated ?? 0;
+    totalUpdated += u;
+    totalTxs += data.transactions ?? 0;
+    round++;
+    if (u === 0) break;
   }
-  console.log(`Edits completed: ${totalUpdated} issue updates across ${totalTxs} transactions`);
+  console.log(`Edits completed: ${totalUpdated} issue updates across ${totalTxs} transactions (${round} bulk rounds)`);
 
-  // 4. Read Cloudflare GraphQL daily usage if credentials are provided.
+  // 4. Sign out the minted dev session if we created it.
+  if (!explicitCookie) {
+    await fetch(`${targetUrl}/api/auth/sign-out`, {
+      method: "POST",
+      headers: { Cookie: sessionCookie, Origin: targetUrl },
+    }).catch(() => undefined);
+  }
+
+  // 5. Read Cloudflare GraphQL daily usage if credentials are provided.
   if (accountId && apiToken) {
+    // Wait briefly so Cloudflare Analytics ingests the final batch.
+    await new Promise((r) => setTimeout(r, 15_000));
     const usage = await queryCloudflareUsage(accountId, apiToken);
     console.log("Cloudflare GraphQL daily usage:");
     console.log(JSON.stringify(usage, null, 2));

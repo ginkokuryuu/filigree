@@ -1,0 +1,50 @@
+name: Gate 4 Day Simulation
+
+on:
+  workflow_dispatch:
+    inputs:
+      edits:
+        description: "Target issue edits (decision 0003 planning value)"
+        default: "4900"
+      searches:
+        description: "Target searches"
+        default: "200"
+
+jobs:
+  day-simulation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STAGING_ORIGIN: https://filigree-staging.nmh-habib-y.workers.dev
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Locate staging loadtest workspace
+        id: seed
+        env:
+          DEV_ENDPOINTS_KEY: ${{ secrets.DEV_ENDPOINTS_KEY }}
+        run: |
+          out="$(pnpm seed:load --url "$STAGING_ORIGIN" --preset loadtest --slug loadtest)"
+          ids="$(printf '%s\n' "$out" | tail -n 1)"
+          echo "loader: $ids"
+          echo "workspace=$(jq -er .workspaceId <<< "$ids")" >> "$GITHUB_OUTPUT"
+          echo "owner=$(jq -er .ownerUserId <<< "$ids")" >> "$GITHUB_OUTPUT"
+
+      - name: Run Gate 4 day simulation
+        env:
+          DEV_ENDPOINTS_KEY: ${{ secrets.DEV_ENDPOINTS_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node scripts/day-simulation.ts \
+            --url="$STAGING_ORIGIN" \
+            --workspace-id="${{ steps.seed.outputs.workspace }}" \
+            --user="${{ steps.seed.outputs.owner }}" \
+            --edits="${{ inputs.edits }}" \
+            --searches="${{ inputs.searches }}" | tee -a "$GITHUB_STEP_SUMMARY"
