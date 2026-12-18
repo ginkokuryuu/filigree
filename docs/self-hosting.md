@@ -140,7 +140,9 @@ MCP agents connect over OAuth 2.1 + PKCE (`S256`) at `/mcp`. No extra configurat
 
 ### If you used the Deploy to Cloudflare button
 
-Because the Deploy button creates a standalone repository rather than a GitHub fork, add this repo as `upstream` once and merge when upgrading:
+**One-click in GitHub (recommended):** open your repository's **Actions** tab → **Sync Upstream** → **Run workflow**. That merges the latest `ginkokuryuu/filigree` `main` into your repository and triggers Cloudflare's automatic redeploy.
+
+**Or from the command line:**
 
 ```bash
 # One-time setup in your cloned repo:
@@ -148,7 +150,7 @@ git remote add upstream https://github.com/ginkokuryuu/filigree.git
 
 # To upgrade:
 git fetch upstream
-git merge upstream/main
+git merge upstream/main --allow-unrelated-histories
 git push origin main   # triggers Cloudflare's automatic redeploy
 ```
 
