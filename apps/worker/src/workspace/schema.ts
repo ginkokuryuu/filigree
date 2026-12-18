@@ -37,6 +37,8 @@ export const TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">
   access_outbox: "workspace",
   // Task 4.3 (decision 0004, user ruling 2026-12-13): pending notification items pushed from a project object to the workspace object.
   notify_outbox: "object",
+  // Task 4.5: Jira / YouTrack / Filigree import job progress, owned by WorkspaceObject.
+  import_jobs: "workspace",
 };
 
 // `meta` rows (`workspace_id`, `role`, `pruned_floor`) are written by init, not here, because
@@ -253,6 +255,25 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
         host TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
         PRIMARY KEY (host, seq)) WITHOUT ROWID`);
       sql.exec("CREATE TABLE notify_outbox (seq INTEGER PRIMARY KEY, items TEXT NOT NULL)");
+    },
+  },
+  {
+    // Task 4.5: Jira / YouTrack / Filigree import job progress rows (owned by WorkspaceObject, never synced).
+    version: 14,
+    up: (sql) => {
+      sql.exec(`CREATE TABLE import_jobs (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        total INTEGER NOT NULL,
+        imported INTEGER NOT NULL,
+        skipped INTEGER NOT NULL,
+        errors TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
     },
   },
 ];

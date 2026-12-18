@@ -1,4 +1,6 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import type { BulkEditWorkflowParams } from "./jobs/bulk-edit";
+import type { ImportWorkflowParams } from "./jobs/import/workflow";
 import type { ProjectObject } from "./project/object";
 import type { QuotaObject } from "./quota/object";
 import type { WorkspaceObject } from "./workspace/object";
@@ -11,6 +13,10 @@ export interface Env {
   PROJECT: DurableObjectNamespace<ProjectObject>;
   // Plan tier ("free" by default, or "paid" set as a dashboard var — never in wrangler.jsonc).
   PLAN?: string;
+  // Task 4.5: Jira / YouTrack / Filigree import Workflow (optional in local unit tests).
+  IMPORT_WORKFLOW?: Workflow<ImportWorkflowParams>;
+  // Task 4.6: Bulk edit Workflow (optional in local unit tests).
+  BULK_EDIT_WORKFLOW?: Workflow<BulkEditWorkflowParams>;
   // The deployment's one quota object (Task 2.3): exact counters behind the attachment caps.
   QUOTA: DurableObjectNamespace<QuotaObject>;
   DB: D1Database;

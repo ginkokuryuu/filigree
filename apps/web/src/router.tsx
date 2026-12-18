@@ -16,6 +16,7 @@ import { IssuePage } from "@/routes/issue.$key";
 import { IssuesPage, MyIssuesPage, validateIssuesSearch, validateMyIssuesSearch } from "@/routes/issues";
 import { SettingsIndex, SettingsLayout } from "@/routes/settings";
 import { AgentsPage } from "@/routes/settings.agents";
+import { ImportPage } from "@/routes/settings.import";
 import { LabelsPage } from "@/routes/settings.labels";
 import { MembersPage } from "@/routes/settings.members";
 import { ProfilePage } from "@/routes/settings.profile";
@@ -100,6 +101,7 @@ const settingsMembersRoute = createRoute({ getParentRoute: () => settingsRoute, 
 const settingsProjectsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/projects", component: timed(ProjectsPage) });
 const settingsLabelsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/labels", component: timed(LabelsPage) });
 const settingsAgentsRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/agents", component: timed(AgentsPage) });
+const settingsImportRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/import", component: timed(ImportPage) });
 
 const routeTree = rootRoute.addChildren([
   signInRoute,
@@ -111,7 +113,7 @@ const routeTree = rootRoute.addChildren([
     inboxRoute,
     issueRoute,
     trashRoute,
-    settingsRoute.addChildren([settingsIndexRoute, settingsProfileRoute, settingsMembersRoute, settingsProjectsRoute, settingsLabelsRoute, settingsAgentsRoute]),
+    settingsRoute.addChildren([settingsIndexRoute, settingsProfileRoute, settingsMembersRoute, settingsProjectsRoute, settingsLabelsRoute, settingsAgentsRoute, settingsImportRoute]),
   ]),
 ]);
 

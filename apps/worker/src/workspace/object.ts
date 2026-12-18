@@ -28,6 +28,7 @@ import {
 import { DurableObject } from "cloudflare:workers";
 import { planLimits } from "../config/plan";
 import type { Env } from "../env";
+import type { ImportJob } from "../jobs/import/types";
 import { txLog } from "../log";
 import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, AgentRateLimiter, CHARGE_MAX, recentAgentCalls, type CallKind } from "../mcp/rate-limit";
 import { IsolateStart, markRoute } from "../route-mark";
@@ -500,6 +501,67 @@ export class WorkspaceObject extends DurableObject<Env> {
     const { appliedSeq, written } = applyHostNotifications(this.ctx.storage, host, entries);
     if (written.length > 0) this.hub.pushDeliveredNotifications(written);
     return { appliedSeq };
+  }
+
+  /** Task 4.5: upserts an `import_jobs` progress row in WorkspaceObject. */
+  async upsertImportJob(job: ImportJob): Promise<void> {
+    markRoute(this.env, "rpc upsertImportJob", isolateStart.next());
+    this.ctx.storage.sql.exec(
+      `INSERT INTO import_jobs (id, source, project_id, actor_id, status, total, imported, skipped, errors, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         status = excluded.status,
+         total = excluded.total,
+         imported = excluded.imported,
+         skipped = excluded.skipped,
+         errors = excluded.errors,
+         updated_at = excluded.updated_at`,
+      job.id,
+      job.source,
+      job.projectId,
+      job.actorId,
+      job.status,
+      job.total,
+      job.imported,
+      job.skipped,
+      JSON.stringify(job.errors),
+      job.createdAt,
+      job.updatedAt,
+    );
+  }
+
+  /** Task 4.5: reads one `import_jobs` row by id, or null. */
+  async getImportJob(jobId: string): Promise<ImportJob | null> {
+    markRoute(this.env, "rpc getImportJob", isolateStart.next());
+    const row = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        source: ImportJob["source"];
+        project_id: string;
+        actor_id: string;
+        status: ImportJob["status"];
+        total: number;
+        imported: number;
+        skipped: number;
+        errors: string;
+        created_at: number;
+        updated_at: number;
+      }>("SELECT * FROM import_jobs WHERE id = ?", jobId)
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      source: row.source,
+      projectId: row.project_id,
+      actorId: row.actor_id,
+      status: row.status,
+      total: row.total,
+      imported: row.imported,
+      skipped: row.skipped,
+      errors: JSON.parse(row.errors) as ImportJob["errors"],
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
   }
 
   private hostOfProjectSync(projectId: string): ObjectName | null {

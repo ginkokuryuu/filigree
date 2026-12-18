@@ -421,8 +421,9 @@ export async function resetQuota(): Promise<void> {
   await evictDurableObject(stub);
 }
 
-/** Back to the shape before version 11 (Phase 3 final review): no removed-member tombstones (and no v12/v13 changes). */
+/** Back to the shape before version 11 (Phase 3 final review): no removed-member tombstones (and no v12-v14 changes). */
 export function undoV11(sql: SqlStorage): void {
+  sql.exec("DROP TABLE IF EXISTS import_jobs");
   sql.exec("DROP TABLE IF EXISTS access_outbox");
   sql.exec("DROP TABLE IF EXISTS notify_outbox");
   try {

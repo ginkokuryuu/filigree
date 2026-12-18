@@ -12,6 +12,7 @@ const PAGES = [
   { to: "/w/$slug/settings/projects", name: "Projects" },
   { to: "/w/$slug/settings/labels", name: "Labels" },
   { to: "/w/$slug/settings/agents", name: "Connected agents" },
+  { to: "/w/$slug/settings/import", name: "Import & Export" },
 ] as const;
 
 const TAB =
