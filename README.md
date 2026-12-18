@@ -4,6 +4,8 @@ A fast, local-first issue tracker for engineering teams and AI agents, built to 
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ginkokuryuu/filigree)
 
+> **Before clicking Deploy:** open **Workers & Pages → Analytics Engine** in your Cloudflare dashboard once (free, no card) so the first deploy doesn't fail with error `10089`. See the [Self-hosting guide](docs/self-hosting.md) for the full setup steps (OAuth sign-in, optional allowlist, and optional R2 attachments).
+
 ## Highlights
 
 - **Local-first sync** — Custom Linear-style sync engine backed by Durable Object SQLite + IndexedDB + MobX. List, board, inbox, trash, and issue navigations render in-memory with zero network requests.
