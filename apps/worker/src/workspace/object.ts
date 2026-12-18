@@ -10,6 +10,14 @@ import { IsolateStart, markRoute } from "../route-mark";
 import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, removeMemberRows, type ApplyResult, type MirrorRow } from "./apply";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ftsBackfillNext, ftsBackfillStep } from "./fts-backfill";
+import {
+  deletePurgedAttachments,
+  HOUSEKEEP_RETRY_MS,
+  housekeepNext,
+  housekeepStep,
+  liveAttachmentIdsIn,
+  type HousekeepResult,
+} from "./housekeep";
 import { ACTOR_HEADER, armAtOrBefore, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
 import {
@@ -137,9 +145,11 @@ export class WorkspaceObject extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage, WORKSPACE_MIGRATIONS);
       // The v9 migration leaves the FTS5 backfill to the alarm. Arming here (only ever earlier) also restarts
-      // a backfill whose alarm was lost.
+      // a backfill or housekeeping pass whose alarm was lost.
       const backfill = ftsBackfillNext(ctx.storage.sql);
       if (backfill !== null) await armAtOrBefore(ctx.storage, backfill);
+      const hk = housekeepNext(ctx.storage.sql);
+      if (hk !== null) await armAtOrBefore(ctx.storage, hk);
     });
     this.hub = new Hub(ctx, env, (userIds, txId) => this.revokeInvitesOf(userIds, txId));
   }
@@ -180,9 +190,48 @@ export class WorkspaceObject extends DurableObject<Env> {
    */
   override async alarm(): Promise<void> {
     markRoute(this.env, "alarm", isolateStart.next());
-    const wants = [await runJob("session expiry", () => this.hub.alarm()), await runJob("fts backfill", () => ftsBackfillStep(this.ctx.storage))];
+    const wants = [
+      await runJob("session expiry", () => this.hub.alarm()),
+      await runJob("fts backfill", () => ftsBackfillStep(this.ctx.storage)),
+      await runJob("housekeeping", () => this.housekeepAlarmStep()),
+    ];
     const next = wants.reduce<number | null>((min, t) => (t !== null && (min === null || t < min) ? t : min), null);
     if (next !== null) await this.ctx.storage.setAlarm(next);
+  }
+
+  /** Runs one housekeeping step (Task 4.2, called by the daily cron via `forEachHost`); arms alarm if more batches remain. */
+  async housekeep(opts: { now?: number } = {}): Promise<Omit<HousekeepResult, "purgedChanges" | "r2Deletes">> {
+    markRoute(this.env, "rpc housekeep", isolateStart.next());
+    const now = opts.now ?? Date.now();
+    const res = housekeepStep(this.ctx.storage, now);
+    if (res.purgedChanges.length > 0) this.hub.broadcastChanges(res.purgedChanges);
+    if (res.r2Deletes.length > 0) this.ctx.waitUntil(deletePurgedAttachments(this.env, res.r2Deletes));
+    if (res.more) await armAtOrBefore(this.ctx.storage, now + HOUSEKEEP_RETRY_MS);
+    return {
+      more: res.more,
+      syncLogDeleted: res.syncLogDeleted,
+      appliedTxDeleted: res.appliedTxDeleted,
+      trashPurged: res.trashPurged,
+      notificationsDeleted: res.notificationsDeleted,
+      tombstonesDeleted: res.tombstonesDeleted,
+      prunedFloor: res.prunedFloor,
+    };
+  }
+
+  /** Continuation of a multi-batch housekeeping run inside `alarm()`'s multiplexer. */
+  private async housekeepAlarmStep(): Promise<number | null> {
+    if (housekeepNext(this.ctx.storage.sql) === null) return null;
+    const now = Date.now();
+    const res = housekeepStep(this.ctx.storage, now);
+    if (res.purgedChanges.length > 0) this.hub.broadcastChanges(res.purgedChanges);
+    if (res.r2Deletes.length > 0) await deletePurgedAttachments(this.env, res.r2Deletes);
+    return res.more ? now + HOUSEKEEP_RETRY_MS : null;
+  }
+
+  /** Which of `ids` have a live (non-removed) `attachments` row in this object (Task 4.2 R2 orphan sweep). */
+  async liveAttachmentIds(ids: string[]): Promise<string[]> {
+    markRoute(this.env, "rpc liveAttachmentIds", isolateStart.next());
+    return liveAttachmentIdsIn(this.ctx.storage.sql, ids);
   }
 
   /**

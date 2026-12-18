@@ -358,8 +358,8 @@ export type Represented = { worker: number; object: number };
 /** One source at one poll: the invocations its rows stand for (sum of `sampleInterval`), and how many rows that is. */
 export type DatasetCount = { represented: number; rows: number };
 
-/** One poll of both sources. */
-export type Poll = { worker: DatasetCount; object: DatasetCount };
+/** One poll of both sources, plus the route-mark count when polled (Task 4.2, carried from 2.10 review). */
+export type Poll = { worker: DatasetCount; object: DatasetCount; marks?: number };
 
 export type WaitDecision = { action: "done"; reason: string } | { action: "wait" } | { action: "fail"; reason: string };
 
@@ -398,10 +398,17 @@ export function waitDecision(history: readonly Poll[], expected: Represented, at
     datasetShortfall("object", history.map((p) => p.object), expected.object),
   ].filter((reason): reason is string => reason !== null);
   const now = history[history.length - 1]!;
+  if (unsettled.length === 0 && now.marks !== undefined) {
+    const totalRows = now.worker.rows + now.object.rows;
+    const minMarks = Math.ceil((1 - UNMARKED_MAX_SHARE) * totalRows);
+    if (totalRows > 0 && now.marks < minMarks) {
+      unsettled.push(`route marks: ${now.marks} of at least ${minMarks} (${totalRows} invocation rows)`);
+    }
+  }
   if (unsettled.length === 0) {
     return {
       action: "done",
-      reason: `rows stand for ${now.worker.represented} Worker and ${now.object.represented} object invocations (${now.worker.rows} and ${now.object.rows} rows) against the ${expected.worker} and ${expected.object} the load made`,
+      reason: `rows stand for ${now.worker.represented} Worker and ${now.object.represented} object invocations (${now.worker.rows} and ${now.object.rows} rows${now.marks === undefined ? "" : `, ${now.marks} marks`}) against the ${expected.worker} and ${expected.object} the load made`,
     };
   }
   if (!atDeadline) return { action: "wait" };

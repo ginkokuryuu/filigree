@@ -326,3 +326,15 @@ export function listWorkflowStates(
 ): Promise<ListPage<StateView> | ReadRefusal> {
   return workspaceStub(env, workspaceId).listWorkflowStates(userId, projectKey, cursor);
 }
+
+/** Task 4.2: runs one housekeeping step on every host of `workspaceId`. */
+export function housekeepWorkspace(env: Bindings, workspaceId: string, now: number): Promise<unknown[]> {
+  return forEachHost(env, workspaceId, (stub) => stub.housekeep({ now }));
+}
+
+/** Task 4.2: which of `attachmentIds` are still live in any host of `workspaceId` (for R2 orphan cleanup). */
+export async function liveAttachmentIdsAcrossProjects(env: Bindings, workspaceId: string, attachmentIds: string[]): Promise<Set<string>> {
+  if (attachmentIds.length === 0) return new Set();
+  const lists = await forEachHost(env, workspaceId, (stub) => stub.liveAttachmentIds(attachmentIds));
+  return new Set(lists.flat());
+}

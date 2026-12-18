@@ -50,6 +50,9 @@
   },
   "observability": { "enabled": true },
   "preview_urls": false,
+  // Task 4.2: daily housekeeping on one Cron Trigger (03:17 UTC). Not inherited by environments, so `env.staging`
+  // declares it too (`env.local` intentionally omits it).
+  "triggers": { "crons": ["17 3 * * *"] },
   // Bindings and vars are NOT inherited by environments, so each environment repeats them.
   // compatibility_*, main, assets, migrations (DO) and observability ARE inherited.
   // No environment declares tail_consumers: Tail Workers are a Workers Paid feature, and Filigree runs on
@@ -84,7 +87,8 @@
       ],
       "analytics_engine_datasets": [
         { "binding": "METRICS", "dataset": "filigree_staging_metrics" }
-      ]
+      ],
+      "triggers": { "crons": ["17 3 * * *"] }
       // No tail_consumers: Tail Workers need the Workers Paid plan (Cloudflare refused the deploy with
       // code 100150 on 2026-12-13). The CPU budget check reads Workers Logs through the SQL API (Task 2.10).
     },

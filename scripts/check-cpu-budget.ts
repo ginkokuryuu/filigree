@@ -119,13 +119,19 @@ async function read(statement: (since: string, until: string) => string): Promis
   }
 }
 
-/** The invocation rows' count per source, and the invocations they stand for (sum of `sampleInterval`). */
+/** The invocation rows' count per source, the invocations they stand for, and the route-mark row count. */
 async function poll(): Promise<Poll> {
-  const rows = await read(
-    (since, until) =>
-      `SELECT attributes['$workers.executionModel'] AS model, sampleInterval FROM logs.workersLogs WHERE ${inWindow(since, until)} AND logType = 'cf-worker-event' LIMIT ${MAX_ROWS}`,
-  );
-  const now: Poll = { worker: { represented: 0, rows: 0 }, object: { represented: 0, rows: 0 } };
+  const [rows, markRows] = await Promise.all([
+    read(
+      (since, until) =>
+        `SELECT attributes['$workers.executionModel'] AS model, sampleInterval FROM logs.workersLogs WHERE ${inWindow(since, until)} AND logType = 'cf-worker-event' LIMIT ${MAX_ROWS}`,
+    ),
+    read(
+      (since, until) =>
+        `SELECT requestId FROM logs.workersLogs WHERE ${inWindow(since, until)} AND logType != 'cf-worker-event' AND message LIKE 'filigree.route %' LIMIT ${MAX_ROWS}`,
+    ),
+  ]);
+  const now: Poll = { worker: { represented: 0, rows: 0 }, object: { represented: 0, rows: 0 }, marks: markRows.length };
   for (const row of rows) {
     const d = str(row.model) === "durableObject" ? now.object : now.worker;
     d.rows++;
@@ -145,7 +151,7 @@ for (;;) {
   history.push(now);
   console.error(
     `rows so far: ${now.worker.rows} Worker rows stand for ${now.worker.represented} of ${expected.worker} invocations, ` +
-      `${now.object.rows} object rows for ${now.object.represented} of ${expected.object}`,
+      `${now.object.rows} object rows for ${now.object.represented} of ${expected.object}, ${now.marks ?? 0} route marks`,
   );
   const decision = waitDecision(history, expected, Date.now() + POLL_MS > deadline);
   if (decision.action === "fail") fail(decision.reason);

@@ -413,6 +413,16 @@ describe("cpu gate wait", () => {
     expect(waitDecision([none, none, none], expected, true)).toMatchObject({ action: "fail" });
     expect(waitDecision([poll(495, 495, 0, 0)], { worker: 495, object: 0 }, false)).toMatchObject({ action: "done" });
   });
+
+  it("waits until route marks reach 95 % of invocation rows when marks are polled (Task 4.2)", () => {
+    // 495 + 365 = 860 total rows; 95 % = 817 marks required.
+    expect(waitDecision([{ ...poll(495, 495, 365, 365), marks: 800 }], expected, false)).toEqual({ action: "wait" });
+    expect(waitDecision([{ ...poll(495, 495, 365, 365), marks: 800 }], expected, true)).toEqual({
+      action: "fail",
+      reason: expect.stringContaining("route marks: 800 of at least 817"),
+    });
+    expect(waitDecision([{ ...poll(495, 495, 365, 365), marks: 817 }], expected, false)).toMatchObject({ action: "done" });
+  });
 });
 
 describe("check-cpu-budget arguments", () => {

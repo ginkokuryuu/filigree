@@ -511,6 +511,11 @@ export class Hub {
     return { items, upTo: end };
   }
 
+  /** Broadcasts changes committed outside `hub.commit` (e.g. Task 4.2 trash purge deletes). */
+  broadcastChanges(changes: LoggedChange[]): void {
+    this.broadcast(changes);
+  }
+
   /**
    * Sends `changes` to every caught-up socket that can see them: `projectId: null` is everyone, less the users a
    * change's audience leaves out (a private saved search's changes reach its owner only, Task 3.7).

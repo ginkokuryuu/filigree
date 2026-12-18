@@ -32,9 +32,10 @@
 //
 // The counting functions take `now` and the object's SQL, so tests drive them across period boundaries.
 import { DurableObject } from "cloudflare:workers";
-import type { AttachmentLimits } from "../config/attachments";
+import { attachmentLimits, type AttachmentLimits } from "../config/attachments";
 import type { Env } from "../env";
 import { IsolateStart, markRoute } from "../route-mark";
+import { liveAttachmentIdsAcrossProjects } from "../workspace/cross-project";
 import { migrate, type Migration } from "../workspace/migrate";
 
 /** The name of the cap a refused upload or read hit (the 429, 503 and 507 bodies' `limit`). */
@@ -159,6 +160,22 @@ export function takeOAuthCall(sql: SqlStorage, kind: OAuthCallKind, subject: str
   );
   cursor.toArray();
   return { ok: true, rowsWritten: cursor.rowsWritten };
+}
+
+/**
+ * Deletes expired-period rows from `oauth_calls` (Task 4.2, carried from Phase 3 final review / decision 0008).
+ * Each kind has its own period length (`refresh` and `agents` hourly, `authorize` daily); any row strictly
+ * older than the current period is dead and can be removed.
+ */
+export function pruneOAuthCalls(sql: SqlStorage, now: number): number {
+  let deleted = 0;
+  for (const [kind, { periodMs }] of Object.entries(OAUTH_CALL_LIMITS)) {
+    const currentPeriod = Math.floor(now / periodMs);
+    const cursor = sql.exec("DELETE FROM oauth_calls WHERE key LIKE ? AND period < ?", `${kind}:%`, currentPeriod);
+    cursor.toArray();
+    deleted += cursor.rowsWritten;
+  }
+  return deleted;
 }
 
 /**
@@ -414,34 +431,138 @@ export function readSweep(sql: SqlStorage): SweepRow {
   return sql.exec<SweepRow>("SELECT due_at, running, cursor, listed_bytes, reserved_at_start, pages FROM sweep WHERE id = 1").one();
 }
 
+const ORPHAN_MIN_AGE_MS = 86_400_000;
+
+export type SweepDeps = {
+  env?: Pick<Env, "WORKSPACE" | "DB">;
+  monthlyUploadsLimit?: number;
+};
+
 /**
- * One page of the reconcile sweep: lists `FILES` from the saved cursor and adds up the sizes. A page
- * with more after it saves its progress and its page count (1 row); the last page sets stored bytes to
- * what R2 holds plus the bytes reserved since the sweep started (an upload in flight may not be listed
- * yet), adds the sweep's `FILES.list` calls to `class_a_month` (each is a Class A operation), and ends
- * the sweep (2 rows). Every page also corrects the recorded size of each avatar it lists (a row per
- * correction, none when the size was right). The bounded drifts of a sweep are listed in decision 0006.
+ * Deletes orphaned R2 objects on one `FILES.list` page that are older than 1 day (Task 4.2, decision 0006):
+ * - `<workspaceId>/att/<attachmentId>` with no live (`removed_at IS NULL`) row on any host of that workspace;
+ * - `avatars/<userId>` or `avatars/<userId>/<version>` whose user has no matching `avatar_version` in D1.
+ * Returns the keys that were successfully deleted from R2.
+ */
+async function deleteOrphansOnPage(
+  files: R2Bucket,
+  objects: readonly R2Object[],
+  now: number,
+  env: Pick<Env, "WORKSPACE" | "DB">,
+): Promise<Set<string>> {
+  const deleted = new Set<string>();
+  const attByWorkspace = new Map<string, { key: string; id: string }[]>();
+  const avatarCandidates: { key: string; userId: string; version: string | null }[] = [];
+
+  for (const o of objects) {
+    if (now - o.uploaded.getTime() < ORPHAN_MIN_AGE_MS) continue;
+    if (o.key.startsWith(AVATAR_PREFIX)) {
+      const rest = o.key.slice(AVATAR_PREFIX.length);
+      const slash = rest.indexOf("/");
+      const userId = slash < 0 ? rest : rest.slice(0, slash);
+      const version = slash < 0 ? null : rest.slice(slash + 1);
+      if (userId !== "") avatarCandidates.push({ key: o.key, userId, version });
+      continue;
+    }
+    const parts = o.key.split("/");
+    if (parts.length === 3 && parts[1] === "att" && parts[0] && parts[2]) {
+      const list = attByWorkspace.get(parts[0]) ?? [];
+      list.push({ key: o.key, id: parts[2] });
+      attByWorkspace.set(parts[0], list);
+    }
+  }
+
+  for (const [workspaceId, items] of attByWorkspace) {
+    try {
+      const live = await liveAttachmentIdsAcrossProjects(env, workspaceId, items.map((i) => i.id));
+      for (const item of items) {
+        if (live.has(item.id)) continue;
+        try {
+          await files.delete(item.key);
+          deleted.add(item.key);
+        } catch (e) {
+          console.error("filigree: deleting orphaned attachment failed", item.key, e);
+        }
+      }
+    } catch (e) {
+      console.error("filigree: checking live attachments for orphan sweep failed", workspaceId, e);
+    }
+  }
+
+  if (avatarCandidates.length > 0) {
+    const userIds = [...new Set(avatarCandidates.map((a) => a.userId))];
+    try {
+      const placeholders = userIds.map(() => "?").join(", ");
+      const { results } = await env.DB.prepare(`SELECT id, avatar_version FROM user WHERE id IN (${placeholders})`)
+        .bind(...userIds)
+        .all<{ id: string; avatar_version: number | null }>();
+      const versions = new Map(results.map((r) => [r.id, r.avatar_version]));
+      for (const a of avatarCandidates) {
+        const current = versions.get(a.userId);
+        // Keep if the user has an avatar_version matching this versioned key, or a legacy unversioned key when avatar_version is set.
+        const isLive = current != null && (a.version === null || a.version === String(current));
+        if (isLive) continue;
+        try {
+          await files.delete(a.key);
+          deleted.add(a.key);
+        } catch (e) {
+          console.error("filigree: deleting orphaned avatar failed", a.key, e);
+        }
+      }
+    } catch (e) {
+      console.error("filigree: checking live avatars for orphan sweep failed", e);
+    }
+  }
+
+  return deleted;
+}
+
+/**
+ * One page of the reconcile sweep: lists `FILES` from the saved cursor, deletes orphaned objects older than
+ * 1 day (when `deps.env` is supplied), and adds up surviving sizes. Stops for the day if `class_a_month` is
+ * within 1 % of `MONTHLY_UPLOADS`. A page with more after it saves its progress and its page count (1 row);
+ * the last page sets stored bytes to what R2 holds plus the bytes reserved since the sweep started, adds the
+ * sweep's `FILES.list` calls to `class_a_month`, and ends the sweep (2 rows).
  */
 export async function sweepPage(
   storage: DurableObjectStorage,
   files: R2Bucket,
   now: number,
   pageSize = SWEEP_PAGE_SIZE,
+  deps: SweepDeps = {},
 ): Promise<{ done: boolean; rowsWritten: number }> {
   const sql = storage.sql;
   let sweep = readSweep(sql);
+  const usageBefore = readUsage(sql, now);
+  if (deps.monthlyUploadsLimit !== undefined && deps.monthlyUploadsLimit > 0) {
+    const cap = Math.floor(deps.monthlyUploadsLimit * 0.99);
+    if (usageBefore.classAMonth + sweep.pages >= cap) {
+      // Stop for the day (within 1 % of MONTHLY_UPLOADS) and record the list calls spent so far.
+      const rowsWritten = storage.transactionSync(
+        () =>
+          (sweep.pages > 0 ? writeUsage(sql, { ...usageBefore, classAMonth: usageBefore.classAMonth + sweep.pages }) : 0) +
+          sql.exec(
+            "UPDATE sweep SET due_at = ?, running = 0, cursor = NULL, listed_bytes = 0, reserved_at_start = 0, pages = 0 WHERE id = 1",
+            nextSweepAt(now),
+          ).rowsWritten,
+      );
+      return { done: true, rowsWritten };
+    }
+  }
   if (sweep.running === 0) {
-    const reservedAtStart = readUsage(sql, now).reservedTotal;
+    const reservedAtStart = usageBefore.reservedTotal;
     sweep = { due_at: nextSweepAt(now), running: 1, cursor: null, listed_bytes: 0, reserved_at_start: reservedAtStart, pages: 0 };
   }
   const listedAt = Date.now();
   const page = await files.list({ limit: pageSize, ...(sweep.cursor === null ? {} : { cursor: sweep.cursor }) });
-  const listed = sweep.listed_bytes + page.objects.reduce((sum, o) => sum + o.size, 0);
+  const deletedKeys = deps.env !== undefined ? await deleteOrphansOnPage(files, page.objects, now, deps.env) : new Set<string>();
+  const surviving = deletedKeys.size === 0 ? page.objects : page.objects.filter((o) => !deletedKeys.has(o.key));
+  const listed = sweep.listed_bytes + surviving.reduce((sum, o) => sum + o.size, 0);
   const pages = sweep.pages + 1;
   if (page.truncated) {
     const rowsWritten = storage.transactionSync(
       () =>
-        correctAvatars(sql, page.objects, listedAt) +
+        correctAvatars(sql, surviving, listedAt) +
         sql.exec(
           "UPDATE sweep SET due_at = ?, running = 1, cursor = ?, listed_bytes = ?, reserved_at_start = ?, pages = ? WHERE id = 1",
           sweep.due_at,
@@ -458,7 +579,7 @@ export async function sweepPage(
   const reservedSince = Math.max(0, u.reservedTotal - sweep.reserved_at_start);
   const rowsWritten = storage.transactionSync(
     () =>
-      correctAvatars(sql, page.objects, listedAt) +
+      correctAvatars(sql, surviving, listedAt) +
       writeUsage(sql, { ...u, storedBytes: listed + reservedSince, classAMonth: u.classAMonth + pages }) +
       sql.exec(
         "UPDATE sweep SET due_at = ?, running = 0, cursor = NULL, listed_bytes = 0, reserved_at_start = 0, pages = 0 WHERE id = 1",
@@ -582,6 +703,12 @@ export class QuotaObject extends DurableObject<Env> {
     });
   }
 
+  /** Prunes expired-period `oauth_calls` rows (Task 4.2 daily cron; runs even without R2). */
+  async pruneOAuthCalls(now = Date.now()): Promise<number> {
+    markRoute(this.env, "quota rpc pruneOAuthCalls", isolateStart.next());
+    return pruneOAuthCalls(this.ctx.storage.sql, now);
+  }
+
   /** Starts the reconcile sweep now instead of at its daily time (Task 4.2's cron, tests). */
   async startSweep(): Promise<void> {
     markRoute(this.env, "quota rpc startSweep", isolateStart.next());
@@ -603,7 +730,13 @@ export class QuotaObject extends DurableObject<Env> {
     const files = this.env.FILES;
     if (files !== undefined) {
       const sweep = readSweep(this.ctx.storage.sql);
-      if (sweep.running === 1 || now >= sweep.due_at) await sweepPage(this.ctx.storage, files, now);
+      if (sweep.running === 1 || now >= sweep.due_at) {
+        const limits = attachmentLimits(this.env);
+        await sweepPage(this.ctx.storage, files, now, SWEEP_PAGE_SIZE, {
+          env: this.env,
+          monthlyUploadsLimit: limits.monthlyUploads,
+        });
+      }
     }
     await this.arm(Date.now());
   }
