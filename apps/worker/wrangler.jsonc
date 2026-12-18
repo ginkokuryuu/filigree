@@ -39,6 +39,8 @@
     { "binding": "OAUTH_KV", "id": "00000000000000000000000000000002" }
   ],
   "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "filigree_metrics" }],
+  // Keep dashboard-configured variables (ALLOWED_EMAIL_DOMAINS, ALLOWED_EMAILS, PLAN, DCR_PER_DAY, etc.) across deploys (Task 4.7).
+  "keep_vars": true,
   "vars": { "ENVIRONMENT": "development" },
   "assets": {
     "directory": "../web/dist",
@@ -66,6 +68,8 @@
       "account_id": "f0f44e6c65a1566581cdd413e87cb650",
       "workers_dev": true,
       // TRACE_ROUTES: route marks (src/route-mark.ts), for the CPU gate on Workers Logs (Task 2.10); staging only.
+      // `keep_vars` is repeated inside env.staging because Wrangler environments do not inherit every top-level key.
+      "keep_vars": true,
       "vars": { "ENVIRONMENT": "staging", "TRACE_ROUTES": "1" },
       "durable_objects": {
         "bindings": [

@@ -1,0 +1,83 @@
+name: Upgrade Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "apps/worker/migrations/**"
+      - "apps/worker/src/workspace/schema.ts"
+      - "apps/worker/wrangler.jsonc"
+      - "scripts/upgrade-test.ts"
+      - ".github/workflows/upgrade.yml"
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    if: ${{ vars.UPGRADE_SCRATCH_URL != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Identify previous release tag
+        id: prev
+        run: |
+          TAG=$(git tag --sort=-v:refname | head -n 1)
+          echo "tag=${TAG:-HEAD~1}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy previous release to scratch
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          git worktree add ../prev "${{ steps.prev.outputs.tag }}"
+          (cd ../prev && pnpm install --frozen-lockfile && pnpm build && pnpm --filter @filigree/worker exec wrangler deploy --env staging)
+          git worktree remove --force ../prev
+
+      - name: Set dashboard allowlist var and seed medium workspace
+        id: seed
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_ENDPOINTS_KEY: ${{ secrets.DEV_ENDPOINTS_KEY }}
+        run: |
+          pnpm install --frozen-lockfile
+          node --experimental-strip-types scripts/upgrade-test.ts \
+            --phase=before \
+            --url="${{ vars.UPGRADE_SCRATCH_URL }}" \
+            --dev-key="$DEV_ENDPOINTS_KEY" \
+            --account-id="$CLOUDFLARE_ACCOUNT_ID" \
+            --api-token="$CLOUDFLARE_API_TOKEN" \
+            --script="${{ vars.UPGRADE_SCRATCH_SCRIPT }}"
+
+      - name: Deploy current commit to scratch
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          pnpm build
+          pnpm --filter @filigree/worker exec wrangler d1 migrations apply filigree-staging --remote --env staging
+          pnpm --filter @filigree/worker exec wrangler deploy --env staging
+
+      - name: Verify schema health and surviving allowlist
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_ENDPOINTS_KEY: ${{ secrets.DEV_ENDPOINTS_KEY }}
+        run: |
+          node --experimental-strip-types scripts/upgrade-test.ts \
+            --phase=after \
+            --url="${{ vars.UPGRADE_SCRATCH_URL }}" \
+            --dev-key="$DEV_ENDPOINTS_KEY" \
+            --workspace-id="${{ vars.UPGRADE_WORKSPACE_ID }}" \
+            --cookie="${{ secrets.UPGRADE_SESSION_COOKIE }}" \
+            --account-id="$CLOUDFLARE_ACCOUNT_ID" \
+            --api-token="$CLOUDFLARE_API_TOKEN" \
+            --script="${{ vars.UPGRADE_SCRATCH_SCRIPT }}"

@@ -338,6 +338,15 @@ export class ProjectObject extends DurableObject<Env> {
     if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 
+  /** Task 4.8: schema version (`meta.schema_version`) and issue count for upgrade health checks. */
+  async schemaHealth(): Promise<{ schemaVersion: number; issueCount: number }> {
+    markRoute(this.env, "project rpc schemaHealth", isolateStart.next());
+    const sql = this.ctx.storage.sql;
+    const ver = Number(sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'").toArray()[0]?.value ?? "0");
+    const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM issues").one().n;
+    return { schemaVersion: ver, issueCount: count };
+  }
+
   /** Sign-out: closes every socket opened under that session with 4401 (the session ended). */
   async closeSessionSockets(sessionId: string): Promise<void> {
     markRoute(this.env, "project rpc closeSessionSockets", isolateStart.next());

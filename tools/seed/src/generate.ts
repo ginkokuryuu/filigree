@@ -83,8 +83,10 @@ export type SeedData = {
   issueLabels: IssueLabelRow[];
 };
 
-export const PRESETS: Record<"large" | "small" | "loadtest" | "perf", SeedOptions> = {
+export const PRESETS: Record<"large" | "medium" | "small" | "loadtest" | "perf" | "gigabyte", SeedOptions> = {
   large: { seed: 1, projects: 8, issuesPerProject: 5000, commentsPerIssue: [0, 12], activityPerIssue: [2, 20], members: 40 },
+  // Upgrade test in CI (Task 4.8): 2 projects x 250 issues = 500 issues.
+  medium: { seed: 1, projects: 2, issuesPerProject: 250, commentsPerIssue: [0, 3], activityPerIssue: [1, 3], members: 10, labels: 6 },
   small: { seed: 1, projects: 2, issuesPerProject: 50, commentsPerIssue: [0, 3], activityPerIssue: [1, 3], members: 5 },
   // The persistent staging workspace of the CPU budget check (Task 1.9): 1 project x 5,000 issues + 40 members,
   // about 30,000 rows written, loaded once. With large's seed and ranges it is exactly large's members and its
@@ -93,6 +95,8 @@ export const PRESETS: Record<"large" | "small" | "loadtest" | "perf", SeedOption
   // The list and board e2e tests (Tasks 2.5 and 2.8): 10,000 issues in one project, a few labels, no comments
   // and no activity, about 61,000 rows written locally (the CI e2e job loads it instead of `large`).
   perf: { seed: 1, projects: 1, issuesPerProject: 10_000, commentsPerIssue: [0, 0], activityPerIssue: [0, 0], members: 40, labels: 6 },
+  // Gate 4 local size check (Task 4.10): 8 projects x 25,000 issues (~200k issues with comments + activity).
+  gigabyte: { seed: 1, projects: 8, issuesPerProject: 25_000, commentsPerIssue: [0, 6], activityPerIssue: [1, 8], members: 40, labels: 8 },
 };
 
 /** The perf preset's label names, in order; a palette key each (`LABEL_COLORS` in @filigree/domain). */

@@ -5,7 +5,7 @@ import { EXPECTED_USER_HEADER, EXPECTED_USER_PARAM, PROTOCOL_HEADER, PROTOCOL_VE
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { requireSession, type SessionVariables } from "../auth/session";
 import type { Env } from "../env";
-import { hostStub, isWorkspaceObject } from "../workspace/cross-project";
+import { hostStub, isWorkspaceObject, workspaceHealth } from "../workspace/cross-project";
 import { ACTOR_HEADER, type ActorHeader } from "../workspace/hub";
 
 type WorkspaceRoute = { Bindings: Env; Variables: SessionVariables };
@@ -75,4 +75,10 @@ export function forwardToWorkspace(c: Context<WorkspaceRoute>): Response | Promi
 syncRoutes.get("/:workspaceId/sync", requireOwnOrigin, requireSession, requireExpectedUser, requireWorkspaceMembership, (c) => {
   if (c.req.header("upgrade")?.toLowerCase() !== "websocket") return c.json({ error: "expected_websocket" }, 426);
   return forwardToWorkspace(c);
+});
+
+/** Task 4.8: workspace schema version and issue count across every host (upgrade health check). */
+syncRoutes.get("/:workspaceId/health", requireSession, requireWorkspaceMembership, async (c) => {
+  const health = await workspaceHealth(c.env, c.req.param("workspaceId"));
+  return c.json(health);
 });

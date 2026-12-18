@@ -503,6 +503,15 @@ export class WorkspaceObject extends DurableObject<Env> {
     return { appliedSeq };
   }
 
+  /** Task 4.8: schema version (`meta.schema_version`) and issue count for upgrade health checks. */
+  async schemaHealth(): Promise<{ schemaVersion: number; issueCount: number }> {
+    markRoute(this.env, "rpc schemaHealth", isolateStart.next());
+    const sql = this.ctx.storage.sql;
+    const ver = Number(sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'").toArray()[0]?.value ?? "0");
+    const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM issues").one().n;
+    return { schemaVersion: ver, issueCount: count };
+  }
+
   /** Task 4.5: upserts an `import_jobs` progress row in WorkspaceObject. */
   async upsertImportJob(job: ImportJob): Promise<void> {
     markRoute(this.env, "rpc upsertImportJob", isolateStart.next());

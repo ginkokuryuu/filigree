@@ -31,6 +31,7 @@ import type {
   Resolved,
   StateView,
 } from "./reads";
+import { WORKSPACE_MIGRATIONS } from "./schema";
 import {
   isHostCursor,
   sortCounts,
@@ -481,4 +482,22 @@ export async function liveAttachmentIdsAcrossProjects(env: Bindings, workspaceId
   if (attachmentIds.length === 0) return new Set();
   const lists = await forEachHost(env, workspaceId, (stub) => stub.liveAttachmentIds(attachmentIds));
   return new Set(lists.flat());
+}
+
+/** Task 4.8: schema version and issue count across every host of `workspaceId` (`GET /api/w/:id/health`). */
+export async function workspaceHealth(
+  env: Bindings,
+  workspaceId: string,
+): Promise<{
+  latestSchemaVersion: number;
+  hosts: { object: ObjectName; schemaVersion: number; issueCount: number }[];
+  totalIssues: number;
+}> {
+  const latestSchemaVersion = WORKSPACE_MIGRATIONS[WORKSPACE_MIGRATIONS.length - 1]?.version ?? 0;
+  const hosts = await forEachHost(env, workspaceId, async (stub, object) => {
+    const h = await stub.schemaHealth();
+    return { object, schemaVersion: h.schemaVersion, issueCount: h.issueCount };
+  });
+  const totalIssues = hosts.reduce((sum, h) => sum + h.issueCount, 0);
+  return { latestSchemaVersion, hosts, totalIssues };
 }
