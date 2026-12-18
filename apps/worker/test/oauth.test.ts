@@ -5,11 +5,12 @@
 // deletes and lists a day each), so the KV operations of each flow are counted against the brief's figures.
 import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import { PROTOCOL_HEADER, PROTOCOL_VERSION } from "@filigree/sync";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/env";
 import { AGENTS_PAGE, grantedScopes, HOST_LOOKUPS_MAX, lookupHosts } from "../src/oauth/grants";
-import { providerRoute } from "../src/oauth/provider";
+import { providerFor, providerRoute } from "../src/oauth/provider";
 import { dcrPerDay, REGISTRATIONS_PER_IP_HOUR } from "../src/oauth/registration";
 import { OAUTH_CALL_LIMITS, takeOAuthCall } from "../src/quota/object";
 import { quotaStub } from "../src/quota/stub";
@@ -233,6 +234,26 @@ describe("the provider", () => {
       .map((m) => (JSON.parse(m.slice(ROUTE_MARK_PREFIX.length)) as RouteMark).route)
       .filter((route) => !route.startsWith("quota "));
     expect(marks).toEqual(["GET /.well-known/*", "POST /register", "POST /token", "POST /mcp", "GET /api/health"]);
+  });
+
+  it("hands the workspace API to Hono without going through the provider (Task 2.11)", async () => {
+    const entry = providerFor(new URL(BASE).origin)!;
+    const fetch = vi.spyOn(entry.provider, "fetch");
+    try {
+      const { workspaceId } = await createWorkspace(uid("bypass"));
+      const { cookie } = await signIn(uid("stranger"));
+      // A stale client, and a session that is not a member: Hono's own answers, so the request reached it.
+      expect((await call(new Request(`${BASE}/api/w/${workspaceId}/snapshot`, { headers: { cookie } }))).status).toBe(426);
+      const current = { cookie, [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) };
+      expect((await call(new Request(`${BASE}/api/w/${workspaceId}/snapshot`, { headers: current }))).status).toBe(403);
+      expect(fetch).not.toHaveBeenCalled();
+      // Everything else still goes through it.
+      expect((await call(new Request(`${BASE}/api/health`))).status).toBe(200);
+      expect((await call(new Request(`${BASE}/api/agents`))).status).toBe(401);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it("labels only /mcp itself POST /mcp; a path under it gets its own label (the CPU gate exempts exactly POST /mcp)", () => {

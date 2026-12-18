@@ -291,7 +291,7 @@ describe("snapshot", () => {
       do {
         const r = buildSnapshotPage(state.storage.sql, member, { cursor, projects: null });
         if (!r.ok) throw new Error(r.error);
-        const page = JSON.parse(r.json) as SnapshotPage;
+        const page = JSON.parse(new TextDecoder().decode(r.body)) as SnapshotPage;
         out.push({ page, rowsRead: r.rowsRead });
         cursor = page.nextCursor;
       } while (cursor !== null);

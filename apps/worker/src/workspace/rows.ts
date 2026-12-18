@@ -114,7 +114,7 @@ export const ENTITY_COLUMNS: { readonly [E in EntityName]: { readonly [F in keyo
 };
 
 /** Boolean fields, stored as INTEGER 0 or 1 (SQLite has no boolean). */
-const BOOLEAN_FIELDS: { readonly [E in EntityName]?: readonly string[] } = { saved_search: ["shared"] };
+export const BOOLEAN_FIELDS: { readonly [E in EntityName]?: readonly string[] } = { saved_search: ["shared"] };
 
 /** A full table row -> the domain entity. Throws on a missing column (schema drift). */
 export function rowToEntity<E extends EntityName>(entity: E, row: ColumnRow): EntityRows[E] {

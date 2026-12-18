@@ -82,12 +82,22 @@ export function providerRoute(method: string, path: string): string | null {
 }
 
 /**
- * The Worker's fetch: the request's origin's provider, or the Hono app alone when there is none. The provider is
- * given a copy of `env`, because it puts its helpers (`OAUTH_PROVIDER`, bound to its own origin) on the `env` it is
- * given and keeps any already there: on the isolate's shared `env`, the first origin's helpers would serve all.
+ * Paths the provider never serves and whose routes never read its helpers (`env.OAUTH_PROVIDER`, read only by
+ * `/authorize` and `/api/agents`): the workspace API (snapshot pages, the sync upgrade, files, search, members). Task
+ * 2.11: these go straight to Hono, without the provider's work on every request it hands on (its endpoint matching
+ * parses several URLs, then a copy of `env` and a helpers object), since snapshot pages are the Worker's hottest route.
+ */
+export const WORKSPACE_API_PREFIX = "/api/w/";
+
+/**
+ * The Worker's fetch: the request's origin's provider, or the Hono app alone when there is none or the path is
+ * the workspace API's. The provider is given a copy of `env`, because it puts its helpers (`OAUTH_PROVIDER`, bound
+ * to its own origin) on the `env` it is given and keeps any already there: on the isolate's shared `env`, the first
+ * origin's helpers would serve all.
  */
 export function serve(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname.startsWith(WORKSPACE_API_PREFIX)) return Promise.resolve(app.fetch(request, env, ctx));
   const entry = providerFor(url.origin);
   if (entry === null) return Promise.resolve(app.fetch(request, env, ctx));
   const route = providerRoute(request.method, url.pathname);
