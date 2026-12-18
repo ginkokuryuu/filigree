@@ -150,8 +150,12 @@ const SIGNUPS_CHECK = /CHECK constraint failed: invites_signups_max\b/;
 
 /** The (account, user) lookup: the account by (provider, account id) first, else the user by email. */
 const LOOKUP_SQL =
-  "SELECT u.id AS userId, u.email_verified AS emailVerified, 1 AS linked FROM account a JOIN user u ON u.id = a.user_id WHERE a.provider_id = ?1 AND a.account_id = ?2 " +
-  "UNION ALL SELECT id, email_verified, 0 FROM user WHERE email = ?3 ORDER BY linked DESC LIMIT 1";
+  "SELECT u.id AS userId, u.email AS userEmail, u.email_verified AS emailVerified, 1 AS linked, " +
+  "EXISTS(SELECT 1 FROM workspace_memberships wm WHERE wm.user_id = u.id) AS hasWorkspace " +
+  "FROM account a JOIN user u ON u.id = a.user_id WHERE a.provider_id = ?1 AND a.account_id = ?2 " +
+  "UNION ALL SELECT id, email, email_verified, 0, " +
+  "EXISTS(SELECT 1 FROM workspace_memberships wm WHERE wm.user_id = user.id) " +
+  "FROM user WHERE email = ?3 ORDER BY linked DESC LIMIT 1";
 
 /**
  * `LOOKUP_SQL` with the invite by its hash (`?4`) folded into the same statement, for a sign-in that carries an
@@ -160,7 +164,7 @@ const LOOKUP_SQL =
  * invite makes the same D1 round trip as one without (task invite-cpu; it was a `DB.batch` of two SELECTs).
  */
 const LOOKUP_WITH_INVITE_SQL =
-  `SELECT f.userId, f.emailVerified, f.linked, i.id AS inviteId, ${inviteStateColumns("i.")} FROM (SELECT 1) AS one ` +
+  `SELECT f.userId, f.userEmail, f.emailVerified, f.linked, f.hasWorkspace, i.id AS inviteId, ${inviteStateColumns("i.")} FROM (SELECT 1) AS one ` +
   `LEFT JOIN (${LOOKUP_SQL}) AS f ON 1 LEFT JOIN invites i ON i.token_hash = ?4`;
 
 async function callback(c: C, provider: Provider): Promise<Response> {
@@ -194,7 +198,7 @@ async function callback(c: C, provider: Provider): Promise<Response> {
   // 4. one D1 read: with an invite, the invite lookup is part of the same statement
   const db = c.env.DB;
   const now = Date.now();
-  type Found = { userId: string; emailVerified: number; linked: number };
+  type Found = { userId: string; userEmail: string; emailVerified: number; linked: number; hasWorkspace: number };
   let found: Found | null;
   let invite: (InviteState & { id: string }) | null = null;
   try {
@@ -206,7 +210,16 @@ async function callback(c: C, provider: Provider): Promise<Response> {
         .prepare(LOOKUP_WITH_INVITE_SQL)
         .bind(provider, id.accountId, email, await sha256(inviteToken))
         .first<Row>();
-      found = row?.userId == null ? null : { userId: row.userId, emailVerified: row.emailVerified ?? 0, linked: row.linked ?? 0 };
+      found =
+        row?.userId == null
+          ? null
+          : {
+              userId: row.userId,
+              userEmail: row.userEmail ?? "",
+              emailVerified: row.emailVerified ?? 0,
+              linked: row.linked ?? 0,
+              hasWorkspace: row.hasWorkspace ?? 0,
+            };
       if (row?.inviteId != null) {
         const { expires_at, used_count, max_uses, signups, revoked_at } = row;
         invite = { id: row.inviteId, expires_at, used_count, max_uses, signups, revoked_at };
@@ -224,10 +237,29 @@ async function callback(c: C, provider: Provider): Promise<Response> {
       .bind(crypto.randomUUID(), userId, provider, id.accountId, now);
   let userId: string;
   if (found?.linked) {
-    userId = found.userId; // rule 1: an existing (provider, account id) signs in
+    // rule 1: an existing (provider, account id) signs in — when an allowlist is set, accounts with no workspace
+    // membership must still be on the allowlist or arriving through a valid invite (blocks accounts created before
+    // the allowlist was enabled or removed from every workspace).
+    const storedEmail = normaliseEmail(found.userEmail);
+    if (
+      found.hasWorkspace !== 1 &&
+      !(storedEmail !== null && signUpAllowed(c.env, storedEmail)) &&
+      !(invite !== null && inviteStatus(invite, now) === "valid")
+    ) {
+      return refuse(c, "signup_not_allowed");
+    }
+    userId = found.userId;
   } else if (found) {
     // rule 2: link to the user with this email only when both sides say it is verified
     if (!emailVerified || found.emailVerified !== 1) return refuse(c, "account_not_linked");
+    const storedEmail = normaliseEmail(found.userEmail);
+    if (
+      found.hasWorkspace !== 1 &&
+      !(storedEmail !== null && signUpAllowed(c.env, storedEmail)) &&
+      !(invite !== null && inviteStatus(invite, now) === "valid")
+    ) {
+      return refuse(c, "signup_not_allowed");
+    }
     userId = found.userId;
     writes.push(insertAccount(userId));
   } else {

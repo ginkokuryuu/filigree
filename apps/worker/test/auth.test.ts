@@ -368,6 +368,31 @@ describe("auth", () => {
     });
   });
 
+  it("existing user outside the allowlist is blocked when they have no workspace, and allowed once in a workspace", async () => {
+    const email = "outsider@elsewhere.example";
+    const profile = { sub: "g-outsider-later", email, email_verified: true };
+    // Signed up before the allowlist was configured.
+    const first = await oauthSignIn(worker(), "google", profile);
+    expect(first.status).toBe(302);
+    const [user] = await usersByEmail(email);
+    expect(user).toBeDefined();
+
+    // Now the deployer enables ALLOWED_EMAILS for someone else: outsider has 0 workspaces -> blocked.
+    const restricted = worker({ ALLOWED_EMAILS: "owner@allowed.example" });
+    const blocked = await oauthSignIn(restricted, "google", profile);
+    expect(blocked.status).toBe(400);
+    expect(blocked.error).toBe("signup_not_allowed");
+
+    // Once added to a workspace (e.g. invited external teammate), they can sign back in.
+    const wsId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO workspaces (id, name, slug, created_by, created_at) VALUES (?, 'W', ?, ?, 0)").bind(wsId, wsId, user!.id),
+      env.DB.prepare("INSERT INTO workspace_memberships (workspace_id, user_id) VALUES (?, ?)").bind(wsId, user!.id),
+    ]);
+    const allowed = await oauthSignIn(restricted, "google", profile);
+    expect(allowed.status).toBe(302);
+  });
+
   it("a refusal page is a friendly 400 with a link back to sign-in", async () => {
     const res = await worker()(new Request(`${BASE}/api/auth/callback/google?code=x&state=y`));
     expect(res.status).toBe(400);

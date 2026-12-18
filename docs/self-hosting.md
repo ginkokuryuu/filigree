@@ -21,7 +21,13 @@ Open the Cloudflare dashboard → **Workers & Pages** → **Analytics Engine** (
 
 ### Option A: Deploy to Cloudflare button
 
-Click the **Deploy to Cloudflare** button in the [README](../README.md) to fork the repository and auto-provision the Worker, Durable Objects, D1 database, and KV namespaces (`CONFIG` and `OAUTH_KV`).
+Click the **Deploy to Cloudflare** button in the [README](../README.md) to create a copy of the repository and auto-provision the Worker, Durable Objects, D1 database, and `OAUTH_KV` namespace.
+
+In the Cloudflare setup wizard:
+- **Create private Git repository:** check this (recommended for a personal or team deployment).
+- **D1 → Enable Read Replication:** leave **unchecked** (auth and session revocation require strong consistency).
+- **Protect with Cloudflare Access:** leave **unchecked** (Filigree has its own OAuth sign-in + allowlist, and Access would block OAuth callbacks and MCP agents).
+- **Variables:** you can skip OAuth credentials during the initial deploy so Cloudflare gives you your live `https://<worker>.workers.dev` URL first, then add them right after under **Runtime variables and secrets** (not *Build → Variables and secrets*).
 
 ### Option B: Deploy from the CLI
 
@@ -63,6 +69,8 @@ Filigree offers a provider on the sign-in page only when both its client ID and 
 
 ### Set OAuth secrets
 
+Add your provider credentials in the Cloudflare dashboard under **Workers & Pages → `filigree` → Settings → Variables and Secrets** (**Runtime variables and secrets**, *not* Build variables — click **Encrypt** / **Secret** on the client secrets), or via CLI:
+
 ```bash
 pnpm --filter @filigree/worker exec wrangler secret put GOOGLE_CLIENT_ID
 pnpm --filter @filigree/worker exec wrangler secret put GOOGLE_CLIENT_SECRET
@@ -76,14 +84,14 @@ No session signing secret is required: Filigree hashes session tokens with SHA-2
 
 ## 4. Restricting sign-up (optional)
 
-By default, anyone with a Google or GitHub account can sign up and create their own empty workspace. To restrict new sign-ups, set one or both of these variables in the Cloudflare dashboard (**Workers & Pages** → your Worker → **Settings** → **Variables and Secrets**) or with `wrangler secret put` — **not** in `wrangler.jsonc`, so they survive upgrades (`keep_vars`):
+By default, anyone with a Google or GitHub account can sign up and create their own empty workspace. To restrict access, set one or both of these variables in the Cloudflare dashboard (**Workers & Pages** → your Worker → **Settings** → **Runtime variables and secrets**, *not* Build variables) or with `wrangler secret put` — **not** in `wrangler.jsonc`, so they survive upgrades (`keep_vars`):
 
-- `ALLOWED_EMAIL_DOMAINS` — comma-separated domains (e.g. `example.com, example.org`). Subdomains must be listed explicitly.
-- `ALLOWED_EMAILS` — comma-separated exact email addresses.
+- `ALLOWED_EMAIL_DOMAINS` — comma-separated domains without `@` (e.g. `example.com, example.org`). Subdomains must be listed explicitly.
+- `ALLOWED_EMAILS` — comma-separated full email addresses (e.g. `you@gmail.com`).
 
 Rules:
 - When both are unset or empty, sign-up is open.
-- Existing users can always sign in even if removed from the list.
+- Existing users can sign back in if their email is on the allowlist **or** they are a member of at least one workspace (so invited external teammates keep signing in, while accounts with no workspace — e.g. created before the allowlist was enabled or removed from every workspace — are blocked).
 - For GitHub, only the account's **primary** email counts, and it must be **verified**.
 - A valid **invite link** lets its holder sign up even if their email is not on the allowlist. **An invite link with no use limit works as an open sign-up link until it expires** — set a max-uses limit whenever the allowlist matters.
 
