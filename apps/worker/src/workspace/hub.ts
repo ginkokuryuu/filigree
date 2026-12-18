@@ -10,6 +10,7 @@ import {
   CLOSE_UPDATE_REQUIRED,
   KEEPALIVE_PING,
   KEEPALIVE_PONG,
+  SNAPSHOT_COMMENTS_PER_ISSUE,
   describeZodError,
   isOutdatedHello,
   decodeClientMessage,
@@ -28,6 +29,7 @@ import { quotaStub } from "../quota/stub";
 import { markRoute, type Start, type TraceEnv } from "../route-mark";
 import { applyTransaction, audienceColumn, reaches, type ApplyResult, type LoggedChange, type MirrorRow, type RemovedAttachment } from "./apply";
 import { unreadCount, visibleFilter, writeNotifications } from "./notify";
+import { ENTITY_COLUMNS, rowToEntity, type ColumnRow } from "./rows";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
 type NotificationsMessage = Extract<ServerMessage, { t: "notifications" }>;
@@ -491,7 +493,18 @@ export class Hub {
       const dataBytes = byteLength(row.data);
       read += dataBytes;
       if ((row.project_id === null || visible === null || visible.has(row.project_id)) && reaches(row.audience, userId)) {
-        items.push(encodeLogRow(row, dataBytes));
+        const unarchived =
+          row.entity === "issue" && row.action === "update" && row.data.includes('"archivedAt":null')
+            ? expandUnarchive(this.sql, {
+                syncId: row.sync_id,
+                txId: row.tx_id,
+                actor: JSON.parse(row.actor) as Actor,
+                entityId: row.entity_id,
+                projectId: row.project_id,
+              })
+            : null;
+        if (unarchived !== null) items.push(...unarchived);
+        else items.push(encodeLogRow(row, dataBytes));
       }
       if (read >= CHANGES_MAX_BYTES) return { items, upTo: row.sync_id };
     }
@@ -504,7 +517,23 @@ export class Hub {
    */
   private broadcast(changes: LoggedChange[]): void {
     if (changes.length === 0) return;
-    const items = changes.map(encodeChange);
+    const items: Encoded[] = [];
+    for (const c of changes) {
+      if (c.entity === "issue" && c.action === "update" && c.data.archivedAt === null) {
+        const unarchived = expandUnarchive(this.sql, {
+          syncId: c.syncId,
+          txId: c.txId,
+          actor: c.actor,
+          entityId: c.entityId,
+          projectId: c.projectId,
+        });
+        if (unarchived !== null) {
+          items.push(...unarchived);
+          continue;
+        }
+      }
+      items.push(encodeChange(c));
+    }
     const restricted = items.some((c) => c.audience !== null);
     // Rule 5 (one scope per transaction): a socket usually sees all of a broadcast or none of it,
     // so the frames for the whole broadcast are built once and shared.
@@ -627,6 +656,60 @@ function encodeChange(c: LoggedChange): Encoded {
   const { audience, ...change } = c;
   const json = JSON.stringify(change satisfies Change);
   return { projectId: c.projectId, audience: audienceColumn(audience), json, bytes: byteLength(json) };
+}
+
+const ISSUE_COLS = Object.values(ENTITY_COLUMNS.issue).join(", ");
+const LABEL_COLS = Object.values(ENTITY_COLUMNS.issue_label).join(", ");
+const ATTACHMENT_COLS = Object.values(ENTITY_COLUMNS.attachment).join(", ");
+const COMMENT_COLS = Object.values(ENTITY_COLUMNS.comment).join(", ");
+
+/**
+ * Task 4.1: when an issue is unarchived (`archivedAt: null`), clients that evicted it on archive (or omitted it from
+ * their snapshot) hold no row to apply an `update` to. Promote it on the wire to an `insert` of the current issue row
+ * plus its labels, live attachments, and latest 20 comments, without writing synthetic changes to `sync_log` (rule 9).
+ */
+function expandUnarchive(
+  sql: SqlStorage,
+  meta: { syncId: number; txId: string; actor: Actor; entityId: string; projectId: string | null },
+): Encoded[] | null {
+  if (meta.projectId === null) return null;
+  const issueRow = sql
+    .exec<ColumnRow>(`SELECT ${ISSUE_COLS} FROM issues WHERE id = ? AND project_id = ?`, meta.entityId, meta.projectId)
+    .toArray()[0];
+  if (issueRow === undefined || issueRow.archived_at !== null || issueRow.deleted_at !== null) return null;
+  const encode = (entity: Change["entity"], entityId: string, data: object): Encoded => {
+    const json = JSON.stringify({
+      syncId: meta.syncId,
+      txId: meta.txId,
+      actor: meta.actor,
+      entity,
+      entityId,
+      projectId: meta.projectId,
+      action: "insert",
+      data: data as Change["data"],
+    } satisfies Change);
+    return { projectId: meta.projectId, audience: null, json, bytes: byteLength(json) };
+  };
+  const out: Encoded[] = [encode("issue", meta.entityId, rowToEntity("issue", issueRow))];
+  for (const r of sql.exec<ColumnRow>(`SELECT ${LABEL_COLS} FROM issue_labels WHERE issue_id = ?`, meta.entityId).toArray()) {
+    const link = rowToEntity("issue_label", r);
+    out.push(encode("issue_label", `${link.issueId}\u0000${link.labelId}`, link));
+  }
+  for (const r of sql.exec<ColumnRow>(`SELECT ${ATTACHMENT_COLS} FROM attachments WHERE issue_id = ? AND removed_at IS NULL`, meta.entityId).toArray()) {
+    const att = rowToEntity("attachment", r);
+    out.push(encode("attachment", att.id, att));
+  }
+  for (const r of sql
+    .exec<ColumnRow>(
+      `SELECT ${COMMENT_COLS} FROM comments WHERE issue_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+      meta.entityId,
+      SNAPSHOT_COMMENTS_PER_ISSUE,
+    )
+    .toArray()) {
+    const comment = rowToEntity("comment", r);
+    out.push(encode("comment", comment.id, comment));
+  }
+  return out;
 }
 
 function sendFrames(ws: WebSocket, frames: readonly string[]): void {

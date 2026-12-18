@@ -103,7 +103,8 @@ function load(): Promise<Loaded> {
 /** The URL of the issue page that starts after `afterId` (null: the first issue). */
 function issuePageUrl(workspaceId: string, syncId: number, afterId: string | null): URL {
   const url = new URL(`${ORIGIN}/api/w/${workspaceId}/snapshot`);
-  url.searchParams.set("cursor", encodeCursor({ syncId, entityIndex: ISSUE_SCAN, afterId }));
+  // cutoff: 0 keeps every seeded issue active so this benchmarks a full 250-issue page under Task 4.1 partial sync.
+  url.searchParams.set("cursor", encodeCursor({ syncId, entityIndex: ISSUE_SCAN, afterId, cutoff: 0 }));
   return url;
 }
 

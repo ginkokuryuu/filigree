@@ -1,5 +1,10 @@
 /** Rows per snapshot page (decision 0002). */
 export const SNAPSHOT_PAGE_SIZE = 250;
+/** Days of inactivity after which a completed or canceled issue is omitted from snapshots (Task 4.1). */
+export const SNAPSHOT_ACTIVE_DAYS = 180;
+export const SNAPSHOT_ACTIVE_MS = SNAPSHOT_ACTIVE_DAYS * 86_400_000;
+/** Latest comments per active/deleted issue included in a snapshot (Task 4.1); older comments load via `/history`. */
+export const SNAPSHOT_COMMENTS_PER_ISSUE = 20;
 /** Changes per catch-up batch (decision 0002). */
 export const CATCHUP_BATCH = 250;
 /** Most changes replayed on reconnect before the server sends `resnapshot` (decision 0002). */

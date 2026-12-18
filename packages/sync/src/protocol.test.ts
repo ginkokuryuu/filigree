@@ -277,7 +277,7 @@ describe("objects and budgets", () => {
       "notification.markRead": 2,
       "issue.delete": 6,
       "issue.restore": 5,
-      "issue.archive": 5,
+      "issue.archive": 6,
       "project.archive": 3,
       "label.archive": 3,
       "savedSearch.create": 3,

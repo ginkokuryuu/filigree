@@ -231,6 +231,14 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
       sql.exec("CREATE TABLE removed_members (user_id TEXT PRIMARY KEY, removed_at INTEGER NOT NULL) WITHOUT ROWID");
     },
   },
+  {
+    // Task 4.1 (carried from Phase 3 final review): partial index on `archived_at` so `archived=only` server search
+    // is a range scan instead of a full table scan. Costs 0 rows on normal issue writes, +1 only on archive.
+    version: 12,
+    up: (sql) => {
+      sql.exec("CREATE INDEX IF NOT EXISTS issues_archived ON issues (archived_at) WHERE archived_at IS NOT NULL");
+    },
+  },
 ];
 
 /** A rowid the index holds or will hold through its triggers: at or below `done`, or above `upTo`. */

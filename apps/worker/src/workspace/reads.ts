@@ -4,7 +4,19 @@
 // outlives a removed member, so `WorkspaceObject` re-checks membership on every call), and reads by key or by an
 // explicit `project_id` list (decision 0004 rule 2). An issue in a project the user cannot see reads as not found,
 // never forbidden: that would tell an agent that a private project exists.
-import { canSeeProject, formatIssueKey, labelNameKey, type LabelColor, type Role, type WorkflowStateCategory } from "@filigree/domain";
+import {
+  canSeeProject,
+  formatIssueKey,
+  labelNameKey,
+  type Activity,
+  type Attachment,
+  type Comment,
+  type Issue,
+  type LabelColor,
+  type Role,
+  type WorkflowStateCategory,
+} from "@filigree/domain";
+import { ENTITY_COLUMNS, rowToEntity, type ColumnRow } from "./rows";
 import { visibleProjectIds } from "./visibility";
 
 /** Comments and activity entries per page of `issueByKey` (Global Constraints: server lists are paged). */
@@ -60,6 +72,25 @@ export type IssueDetail = {
 };
 
 export type IssueByKeyOptions = { deleted?: boolean; comments?: EntryCursor | null; activity?: EntryCursor | null };
+
+/**
+ * Task 4.1 (`GET /api/w/:id/issues/:key/history`): one issue in domain shape, with its label IDs, live attachments,
+ * and a newest-first page (50 each) of its comments and activity. Used both to load older comments & activity for an
+ * active issue and to open an archived or old (>180d) issue that is not held in the local store.
+ */
+export type IssueHistoryPage = {
+  issue: Issue;
+  key: string;
+  labelIds: string[];
+  attachments: Attachment[];
+  comments: { items: Comment[]; next: EntryCursor | null };
+  activity: { items: Activity[]; next: EntryCursor | null };
+};
+
+export type IssueHistoryOptions = {
+  comments?: EntryCursor | null;
+  activity?: EntryCursor | null;
+};
 
 /** `KEY-n`: a project key (any case) and a positive issue number. */
 const ISSUE_KEY = /^([A-Za-z][A-Za-z0-9]{1,9})-([1-9][0-9]{0,8})$/;
@@ -228,6 +259,67 @@ export function issueByKey(sql: SqlStorage, userId: string, role: Role, key: str
       })),
       next: activity.next,
     },
+  };
+}
+
+const HISTORY_ISSUE_COLS = Object.values(ENTITY_COLUMNS.issue).join(", ");
+const HISTORY_COMMENT_COLS = Object.values(ENTITY_COLUMNS.comment).join(", ");
+const HISTORY_ACTIVITY_COLS = Object.values(ENTITY_COLUMNS.activity).join(", ");
+const HISTORY_ATTACHMENT_COLS = Object.values(ENTITY_COLUMNS.attachment).join(", ");
+
+/**
+ * One issue's domain row, label IDs, live attachments, and one page (50 each, newest first) of its comments and
+ * activity (`GET /api/w/:id/issues/:key/history`, Task 4.1). Includes archived, old, and deleted issues in projects
+ * `userId` can see; invisible projects answer `not_found`.
+ */
+export function issueHistory(sql: SqlStorage, userId: string, role: Role, key: string, opts: IssueHistoryOptions = {}): IssueHistoryPage | ReadRefusal {
+  const m = ISSUE_KEY.exec(key.trim());
+  if (m === null) return { error: "invalid", message: `"${key}" is not an issue key (KEY-123)` };
+  const project = projectByKey(sql, userId, role, m[1]!);
+  const missing = notFound(`issue ${key.trim().toUpperCase()} not found`);
+  if (project === null) return missing;
+  const rawIssue = sql
+    .exec<ColumnRow>(`SELECT ${HISTORY_ISSUE_COLS} FROM issues WHERE project_id = ? AND number = ?`, project.id, Number(m[2]))
+    .toArray()[0];
+  if (rawIssue === undefined) return missing;
+  const issue = rowToEntity("issue", rawIssue);
+  const labelIds = sql
+    .exec<{ label_id: string }>("SELECT label_id FROM issue_labels WHERE issue_id = ? ORDER BY label_id", issue.id)
+    .toArray()
+    .map((r) => r.label_id);
+  const attachments = sql
+    .exec<ColumnRow>(`SELECT ${HISTORY_ATTACHMENT_COLS} FROM attachments WHERE issue_id = ? AND removed_at IS NULL ORDER BY created_at, id`, issue.id)
+    .toArray()
+    .map((r) => rowToEntity("attachment", r));
+  const comments = page(
+    sql
+      .exec<ColumnRow & { id: string; created_at: number }>(
+        `SELECT ${HISTORY_COMMENT_COLS} FROM comments
+         WHERE issue_id = ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
+        issue.id,
+        ...after(opts.comments),
+        ISSUE_PAGE_SIZE + 1,
+      )
+      .toArray(),
+  );
+  const activity = page(
+    sql
+      .exec<ColumnRow & { id: string; created_at: number }>(
+        `SELECT ${HISTORY_ACTIVITY_COLS} FROM activity
+         WHERE issue_id = ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
+        issue.id,
+        ...after(opts.activity),
+        ISSUE_PAGE_SIZE + 1,
+      )
+      .toArray(),
+  );
+  return {
+    issue,
+    key: formatIssueKey(project.key, issue.number),
+    labelIds,
+    attachments,
+    comments: { items: comments.items.map((r) => rowToEntity("comment", r)), next: comments.next },
+    activity: { items: activity.items.map((r) => rowToEntity("activity", r)), next: activity.next },
   };
 }
 

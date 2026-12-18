@@ -327,8 +327,8 @@ export class SyncClient {
    * `onReject` is called with the rolled-back transaction when the server refuses it for good (a
    * permanent reject), so the caller can give back what the user typed. It is not kept across a reload.
    */
-  mutate(ops: Op[], options: { onReject?: (tx: Transaction) => void } = {}): TxId {
-    const tx: Transaction = { id: uuidv7(), projectId: this.scopeOf(ops), ops };
+  mutate(ops: Op[], options: { onReject?: (tx: Transaction) => void; projectId?: string | undefined } = {}): TxId {
+    const tx: Transaction = { id: uuidv7(), projectId: this.scopeOf(ops, options.projectId), ops };
     const valid = clientTransaction.safeParse(tx);
     if (!valid.success) throw new Error(`invalid transaction: ${valid.error.message}`);
     const frame = JSON.stringify({ t: "tx", tx } satisfies ClientMessage);
@@ -1038,9 +1038,9 @@ export class SyncClient {
   // --- outbox helpers ---
 
   /** The project scope of `ops`: every op must agree (one transaction has one scope, decision 0004 rule 5). */
-  private scopeOf(ops: Op[]): string | null {
+  private scopeOf(ops: Op[], fallbackProjectId?: string): string | null {
     if (ops.length === 0) throw new Error("a transaction needs at least one op");
-    const scopes = new Set(ops.map((op) => this.projectOf(op)));
+    const scopes = new Set(ops.map((op) => this.projectOf(op, fallbackProjectId)));
     if (scopes.size > 1) throw new Error("the ops of one transaction must share one project, or all be workspace scope");
     return [...scopes][0]!;
   }
@@ -1049,7 +1049,7 @@ export class SyncClient {
    * An op's project: null for a workspace-scope op (`label.*`, `member.*`, `project.*`,
    * `notification.markRead`, `savedSearch.*`), else the project of the issue, comment or attachment it writes.
    */
-  private projectOf(op: Op): string | null {
+  private projectOf(op: Op, fallbackProjectId?: string): string | null {
     if (OP_SCOPE[op.kind] === "workspace") return null;
     switch (op.kind) {
       case "issue.create":
@@ -1061,18 +1061,20 @@ export class SyncClient {
       case "issue.restore":
       case "issue.archive":
       case "comment.create":
-        return this.issueProject(op.issueId);
+        return this.issueProject(op.issueId, fallbackProjectId);
       case "comment.update": {
         const comment = this.store.comments.get(op.commentId);
-        if (comment === undefined) throw new Error(`comment ${op.commentId} is not in the store`);
-        return comment.projectId;
+        if (comment !== undefined) return comment.projectId;
+        if (fallbackProjectId !== undefined) return fallbackProjectId;
+        throw new Error(`comment ${op.commentId} is not in the store`);
       }
       case "attachment.add":
-        return this.issueProject(op.issueId);
+        return this.issueProject(op.issueId, fallbackProjectId);
       case "attachment.remove": {
         const attachment = this.store.attachments.get(op.attachmentId);
-        if (attachment === undefined) throw new Error(`attachment ${op.attachmentId} is not in the store`);
-        return attachment.projectId;
+        if (attachment !== undefined) return attachment.projectId;
+        if (fallbackProjectId !== undefined) return fallbackProjectId;
+        throw new Error(`attachment ${op.attachmentId} is not in the store`);
       }
       case "label.create":
       case "label.update":
@@ -1092,10 +1094,11 @@ export class SyncClient {
     }
   }
 
-  private issueProject(issueId: string): string {
+  private issueProject(issueId: string, fallbackProjectId?: string): string {
     const issue = this.store.issues.get(issueId);
-    if (issue === undefined) throw new Error(`issue ${issueId} is not in the store`);
-    return issue.projectId;
+    if (issue !== undefined) return issue.projectId;
+    if (fallbackProjectId !== undefined) return fallbackProjectId;
+    throw new Error(`issue ${issueId} is not in the store`);
   }
 
   /**

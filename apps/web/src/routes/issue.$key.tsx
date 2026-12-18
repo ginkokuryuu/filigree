@@ -6,7 +6,7 @@ import type { Issue, IssuePatch } from "@filigree/domain";
 import { workspaceObjectName } from "@filigree/sync";
 import { Link, useParams, useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
-import { useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
 import { FileViewerProvider } from "@/components/issues/attachment-viewer";
 import { AttachmentDropZone, IssueAttachments } from "@/components/issues/attachments";
@@ -17,6 +17,7 @@ import { ReadOnlyIssue, useCanEdit } from "@/components/issues/pickers";
 import { PropertiesPanel } from "@/components/issues/properties-panel";
 import { registerFocusedIssue, useShortcutLayer } from "@/components/shortcuts";
 import { Button } from "@/components/ui/button";
+import { fetchIssueHistory, type LoadedHistory } from "@/lib/issue-history";
 import { cn } from "@/lib/utils";
 import { findIssue } from "@/lib/list-view";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
@@ -26,26 +27,54 @@ import type { IssueView } from "@/store/workspace-store";
 /** Applies one patch to the issue as its own transaction. */
 function update(client: WorkspaceRuntime["client"], issue: IssueView, patch: IssuePatch): void {
   try {
-    client.mutate([{ kind: "issue.update", issueId: issue.id, patch }]);
+    client.mutate([{ kind: "issue.update", issueId: issue.id, patch }], { projectId: issue.projectId });
   } catch (e) {
     toast.error(`The change couldn't be made: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
+type RemoteState =
+  | { key: string; status: "loading" }
+  | { key: string; status: "loaded"; data: LoadedHistory }
+  | { key: string; status: "missing" };
+
 export const IssuePage = observer(function IssuePage() {
   const { key } = useParams({ from: "/w/$slug/issue/$key" });
-  const { workspace, store } = useWorkspace();
+  const { workspace, store, user } = useWorkspace();
   // By key, or by id while its key is provisional (list-view.ts keeps the key index).
   const issue = findIssue(store, key);
   // Loaded once the store holds a snapshot of the workspace (B-M1): from IndexedDB at once on a return
   // visit, after the first snapshot on a first one. Until then a missing issue may still be on its way.
   const loaded = store.lastSyncIds[workspaceObjectName(workspace.id)] !== undefined;
+  const [remote, setRemote] = useState<RemoteState | null>(null);
+
+  // Task 4.1: an archived or old (>180d) issue is omitted from snapshots and evicted on archive. When the store
+  // is loaded and does not hold `key`, fetch it on demand from `/history`.
+  useEffect(() => {
+    if (issue !== undefined || !loaded) return;
+    const controller = new AbortController();
+    setRemote({ key, status: "loading" });
+    void fetchIssueHistory(workspace.id, key, { userId: user.id, signal: controller.signal, force: true })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setRemote(res.ok ? { key, status: "loaded", data: res.data } : { key, status: "missing" });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRemote({ key, status: "missing" });
+      });
+    return () => controller.abort();
+  }, [issue, loaded, workspace.id, key, user.id]);
 
   if (issue === undefined) {
+    const active = remote !== null && remote.key === key ? remote : null;
+    if (active?.status === "loaded") {
+      const remoteIssue: IssueView = { ...active.data.issue, key: active.data.key, pending: false };
+      return <IssueDetail key={remoteIssue.id} issue={remoteIssue} remoteHistory={active.data} />;
+    }
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="h-header shrink-0 border-b" />
-        {loaded && (
+        {loaded && active?.status === "missing" && (
           <div className="flex flex-col items-start gap-3 px-4 py-10">
             <p className="text-sm text-ink-2">There is no issue {key}, or you can't see it.</p>
             <Button variant="outline" size="sm" asChild>
@@ -73,17 +102,33 @@ export const IssuePage = observer(function IssuePage() {
  * Its callers key it by issue id: its state (a title or description draft, a comment draft, uploads in
  * flight) belongs to one issue and must never carry over to the next one shown.
  */
-export const IssueDetail = observer(function IssueDetail({ issue, pane = false }: { issue: IssueView; pane?: boolean }) {
+export const IssueDetail = observer(function IssueDetail({
+  issue,
+  pane = false,
+  remoteHistory,
+}: {
+  issue: IssueView;
+  pane?: boolean;
+  remoteHistory?: LoadedHistory | undefined;
+}) {
   // A deleted issue opens read-only, under "In Trash · Restore" (Task 3.8): the server takes no op on it but a restore.
   const deleted = issue.deletedAt !== null;
   return (
     <ReadOnlyIssue.Provider value={deleted}>
-      <IssueDetailBody issue={issue} pane={pane} />
+      <IssueDetailBody issue={issue} pane={pane} remoteHistory={remoteHistory} />
     </ReadOnlyIssue.Provider>
   );
 });
 
-const IssueDetailBody = observer(function IssueDetailBody({ issue, pane }: { issue: IssueView; pane: boolean }) {
+const IssueDetailBody = observer(function IssueDetailBody({
+  issue,
+  pane,
+  remoteHistory,
+}: {
+  issue: IssueView;
+  pane: boolean;
+  remoteHistory?: LoadedHistory | undefined;
+}) {
   const { workspace, store, client } = useWorkspace();
   const canEdit = useCanEdit();
   const deleted = issue.deletedAt !== null;
@@ -152,7 +197,7 @@ const IssueDetailBody = observer(function IssueDetailBody({ issue, pane }: { iss
                 {/* Beside the panel, a rule parts the activity from the text; stacked, the properties do. The activity
                     renders a frame after the rest of the page (DeferredIssueActivity). */}
                 <div className={pane ? "@[45rem]:border-t @[45rem]:pt-6" : "lg:border-t lg:pt-6"}>
-                  <DeferredIssueActivity issue={issue} />
+                  <DeferredIssueActivity issue={issue} remoteHistory={remoteHistory} />
                 </div>
               </div>
             </article>

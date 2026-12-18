@@ -245,9 +245,9 @@ describe("snapshot", () => {
       return keys;
     });
     const pages = await walk(ws.workspaceId, ws.ownerCookie);
-    const got = rowsOf(pages, "activity").map((a) => entityId("activity", a));
-    expect(got).toHaveLength(expected.length);
-    expect(sorted(got)).toEqual(sorted(expected));
+    // Task 4.1: activity is omitted from snapshots and loaded on demand via `/history`.
+    expect(rowsOf(pages, "activity")).toEqual([]);
+    expect(expected.length).toBeGreaterThan(0);
   });
 
   it("every entity's page query stays on its primary key", async () => {

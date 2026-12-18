@@ -217,7 +217,8 @@ describe("soft delete", () => {
     expect(issue).toMatchObject({ id: issueId, deletedAt: expect.any(Number), deletedBy: ws.owner, archivedAt: null });
     expect(rowsOf(pages, "comment").map((r) => r.id)).toContain(commentId);
     expect(rowsOf(pages, "issue_label").map((r) => r.issueId)).toContain(issueId);
-    expect(rowsOf(pages, "activity").filter((r) => r.issueId === issueId).map((r) => r.field)).toEqual(expect.arrayContaining(["labels", "deletedAt"]));
+    // Task 4.1: activity is omitted from snapshots and loaded on demand via `/history`.
+    expect(rowsOf(pages, "activity")).toEqual([]);
   });
 });
 
@@ -274,7 +275,9 @@ describe("rows written (decision 0003 derive rule: measured)", () => {
     await check("issue.delete", tx(ws.projectId, del(issueId)));
     await check("issue.restore", tx(ws.projectId, restore(issueId)));
     await check("issue.archive", tx(ws.projectId, { kind: "issue.archive", issueId, archived: true }));
-    await check("issue.archive", tx(ws.projectId, { kind: "issue.archive", issueId, archived: false }));
+    // Unarchiving leaves the partial index `issues_archived` (not counted, as with `issue.restore`): 5 rows.
+    const unarchive = await okSubmit(ws.stub, as(ws.owner), tx(ws.projectId, { kind: "issue.archive", issueId, archived: false }));
+    expect(unarchive.rowsWritten).toBe(ROWS_WRITTEN_BUDGET["issue.archive"] - 1);
     await check("project.archive", tx(null, { kind: "project.archive", projectId: ws.projectId, archived: true }));
     await check("label.archive", tx(null, { kind: "label.archive", labelId, archived: true }));
   });
@@ -284,6 +287,7 @@ describe("rows written (decision 0003 derive rule: measured)", () => {
     const run = (issues: number) =>
       runInDurableObject(env.WORKSPACE.getByName(uid("migrate-trash")), async (_instance, state) => {
         const sql = state.storage.sql;
+        sql.exec("DROP INDEX IF EXISTS issues_archived");
         sql.exec("DROP INDEX issues_deleted");
         for (const c of ["deleted_at", "deleted_by", "archived_at"]) sql.exec(`ALTER TABLE issues DROP COLUMN ${c}`);
         sql.exec("UPDATE meta SET value = '7' WHERE key = 'schema_version'");

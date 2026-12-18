@@ -4,7 +4,7 @@
 // request. The comment box sits at the end. An agent's change or comment names the person and the agent,
 // "Ana Ruiz (via Claude Code)", with the agent badge.
 import { canEditComment, type Activity, type Comment, type Label, type Priority } from "@filigree/domain";
-import type { Actor } from "@filigree/sync";
+import { SNAPSHOT_COMMENTS_PER_ISSUE, type Actor } from "@filigree/sync";
 import { AlignLeft, Archive, ArchiveRestore, CirclePlus, Ellipsis, Link as LinkIcon, Pencil, RotateCcw, Tag, Trash2, Type, UserMinus } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { Fragment, useContext, useEffect, useId, useState, type ReactNode } from "react";
@@ -19,6 +19,7 @@ import { MemberAvatar } from "@/components/member-avatar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatActor, parseActor } from "@/lib/actor";
+import { fetchIssueHistory, getCachedHistory, type LoadedHistory } from "@/lib/issue-history";
 import { cn } from "@/lib/utils";
 import { PRIORITY_LABELS } from "@/lib/display";
 import { useWorkspace, type WorkspaceRuntime } from "@/lib/workspace-runtime";
@@ -35,11 +36,31 @@ type Entry =
 
 const KIND_ORDER: Record<Entry["kind"], number> = { created: 0, line: 1, comment: 2 };
 
-/** The issue's creation, its field changes and its comments, oldest first. */
-function entriesOf(store: WorkspaceStore, issue: IssueView): Entry[] {
+const DERIVED_LINE_ID = /^\d+:/;
+
+/** The issue's creation, its field changes and its comments, oldest first, merging local store and fetched history. */
+function entriesOf(store: WorkspaceStore, issue: IssueView, history: LoadedHistory | null): Entry[] {
   const entries: Entry[] = [{ kind: "created", at: issue.createdAt, id: issue.id }];
-  for (const line of store.activityOf(issue.id)) entries.push({ kind: "line", at: line.createdAt, id: line.id, line });
-  for (const comment of store.commentsOf(issue.id)) entries.push({ kind: "comment", at: comment.createdAt, id: comment.id, comment });
+  const commentsById = new Map<string, Comment>();
+  if (history !== null) for (const c of history.comments) commentsById.set(c.id, c);
+  for (const c of store.commentsOf(issue.id)) commentsById.set(c.id, c);
+  for (const comment of commentsById.values()) entries.push({ kind: "comment", at: comment.createdAt, id: comment.id, comment });
+
+  const activityById = new Map<string, Activity>();
+  let newestFetchedAt = -1;
+  if (history !== null) {
+    for (const a of history.activity) {
+      activityById.set(a.id, a);
+      if (a.createdAt > newestFetchedAt) newestFetchedAt = a.createdAt;
+    }
+  }
+  for (const a of store.activityOf(issue.id)) {
+    // Avoid duplicating a derived live line (`<syncId>:<field>`) that is already covered by fetched server activity.
+    if (history !== null && DERIVED_LINE_ID.test(a.id) && a.createdAt <= newestFetchedAt) continue;
+    activityById.set(a.id, a);
+  }
+  for (const line of activityById.values()) entries.push({ kind: "line", at: line.createdAt, id: line.id, line });
+
   return entries.sort((a, b) => a.at - b.at || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
@@ -214,9 +235,14 @@ const ActivityLine = observer(function ActivityLine({ line }: { line: Activity }
  * Sends one transaction; a refusal (an oversized or invalid one) becomes a toast. True when sent. `onReject`
  * runs when the server refuses it for good, after the rollback, so the typed text can be given back.
  */
-function send(client: WorkspaceRuntime["client"], ops: Parameters<WorkspaceRuntime["client"]["mutate"]>[0], onReject: () => void): boolean {
+function send(
+  client: WorkspaceRuntime["client"],
+  ops: Parameters<WorkspaceRuntime["client"]["mutate"]>[0],
+  onReject: () => void,
+  projectId?: string,
+): boolean {
   try {
-    client.mutate(ops, { onReject });
+    client.mutate(ops, { onReject, projectId });
     return true;
   } catch (e) {
     toast.error(`The comment couldn't be sent: ${e instanceof Error ? e.message : String(e)}`);
@@ -290,7 +316,7 @@ const CommentCard = observer(function CommentCard({ comment, issue }: { comment:
                 setRefused(body);
                 setEditing(true);
               };
-              if (body !== comment.body && !send(client, [{ kind: "comment.update", commentId: comment.id, body }], reopen)) return false;
+              if (body !== comment.body && !send(client, [{ kind: "comment.update", commentId: comment.id, body }], reopen, issue.projectId)) return false;
               setRefused(null);
               setEditing(false);
               return true;
@@ -304,11 +330,63 @@ const CommentCard = observer(function CommentCard({ comment, issue }: { comment:
   );
 });
 
-export const IssueActivity = observer(function IssueActivity({ issue }: { issue: IssueView }) {
-  const { store, client } = useWorkspace();
+export const IssueActivity = observer(function IssueActivity({
+  issue,
+  remoteHistory,
+}: {
+  issue: IssueView;
+  remoteHistory?: LoadedHistory | undefined;
+}) {
+  const { store, client, workspace, user } = useWorkspace();
   const canEdit = useCanEdit();
   const headingId = useId();
-  const entries = entriesOf(store, issue);
+  const [history, setHistory] = useState<LoadedHistory | null>(
+    () => remoteHistory ?? (issue.key != null && workspace?.id ? (getCachedHistory(workspace.id, issue.key) ?? null) : null),
+  );
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  // Sync if `remoteHistory` prop updates (e.g. archived issue loaded by IssuePage).
+  useEffect(() => {
+    if (remoteHistory !== undefined) setHistory(remoteHistory);
+  }, [remoteHistory]);
+
+  // Task 4.1: `activity` is omitted from snapshots and comments are capped at 20. Fetch `/history` on demand
+  // (after first paint, via DeferredIssueActivity) only when the issue has edits/comments after creation, so
+  // untouched issues (including all 10,000 in the `perf` seed) make zero HTTP requests.
+  const needsHistory =
+    remoteHistory === undefined &&
+    issue.key != null &&
+    Boolean(workspace?.id) &&
+    (issue.updatedAt > issue.createdAt || store.commentsOf(issue.id).length >= SNAPSHOT_COMMENTS_PER_ISSUE);
+
+  useEffect(() => {
+    if (!needsHistory || issue.key == null || !workspace?.id) return;
+    const controller = new AbortController();
+    void fetchIssueHistory(workspace.id, issue.key, { userId: user?.id, signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted && res.ok) setHistory(res.data);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [needsHistory, workspace?.id, issue.key, user?.id]);
+
+  const entries = entriesOf(store, issue, history);
+  const hasMore = history !== null && (history.nextCommentsCursor !== null || history.nextActivityCursor !== null);
+
+  async function loadOlder(): Promise<void> {
+    if (history === null || issue.key == null || !workspace?.id || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await fetchIssueHistory(workspace.id, issue.key, {
+        userId: user?.id,
+        commentsCursor: history.nextCommentsCursor,
+        activityCursor: history.nextActivityCursor,
+      });
+      if (res.ok) setHistory(res.data);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   // A copied comment link: once the comments are on the page, bring the comment into view.
   useEffect(() => {
@@ -318,9 +396,16 @@ export const IssueActivity = observer(function IssueActivity({ issue }: { issue:
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
-      <h2 id={headingId} className="caps">
-        Activity
-      </h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 id={headingId} className="caps">
+          Activity
+        </h2>
+        {hasMore && (
+          <Button type="button" variant="ghost" size="xs" disabled={loadingMore} onClick={() => void loadOlder()}>
+            {loadingMore ? "Loading older history…" : "Load older history"}
+          </Button>
+        )}
+      </div>
       <ol className="flex flex-col">
         {entries.map((e) => {
           switch (e.kind) {
@@ -342,7 +427,7 @@ export const IssueActivity = observer(function IssueActivity({ issue }: { issue:
           issue={issue}
           label="Comment"
           submitLabel="Comment"
-          onSubmit={(body, restore) => send(client, [{ kind: "comment.create", commentId: uuidv7(), issueId: issue.id, body }], restore)}
+          onSubmit={(body, restore) => send(client, [{ kind: "comment.create", commentId: uuidv7(), issueId: issue.id, body }], restore, issue.projectId)}
         />
       ) : issue.deletedAt != null ? (
         <p className="text-sm text-ink-2">Restore the issue to comment on it.</p>
@@ -362,6 +447,6 @@ export const IssueActivity = observer(function IssueActivity({ issue }: { issue:
  * thing in its column, so it grows below what is already shown and moves nothing. Its callers are keyed by issue:
  * another issue starts again with no activity, never the previous issue's.
  */
-export function DeferredIssueActivity({ issue }: { issue: IssueView }) {
-  return useAfterFirstPaint() ? <IssueActivity issue={issue} /> : null;
+export function DeferredIssueActivity({ issue, remoteHistory }: { issue: IssueView; remoteHistory?: LoadedHistory | undefined }) {
+  return useAfterFirstPaint() ? <IssueActivity issue={issue} remoteHistory={remoteHistory} /> : null;
 }

@@ -54,7 +54,7 @@ export default async function globalSetup(): Promise<void> {
   if (pruned > 0) console.error(`perf seed: deleted ${pruned} perf workspaces left by earlier runs`);
   const slug = `perf-${randomUUID().slice(0, 8)}`;
   const started = Date.now();
-  const out = execFileSync(process.execPath, ["tools/seed/src/load.ts", "--url", BASE_URL, "--preset", "perf", "--slug", slug], {
+  const out = execFileSync(process.execPath, ["tools/seed/src/load.ts", "--url", BASE_URL, "--preset", "perf", "--slug", slug, "--recent"], {
     cwd: repoRoot,
     env: process.env,
     encoding: "utf8",

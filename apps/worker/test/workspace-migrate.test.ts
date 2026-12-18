@@ -63,7 +63,7 @@ describe("workspace migrations", () => {
           "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'issues' AND name NOT LIKE 'sqlite_%'",
         )
         .toArray();
-      expect(indexes).toHaveLength(4);
+      expect(indexes).toHaveLength(5);
       // comments(issue_id, created_at) and attachments(issue_id) are the only other indexes; activity and
       // notifications are clustered on their keys.
       const others = sql

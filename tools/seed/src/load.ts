@@ -35,6 +35,7 @@ const { values } = parseArgs({
     tables: { type: "string" },
     "comments-per-issue": { type: "string" },
     "activity-per-issue": { type: "string" },
+    recent: { type: "boolean", default: false },
   },
 });
 
@@ -96,6 +97,29 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 const data: SeedData = generateWorkspace(preset);
+if (values.recent) {
+  // Keep every seeded issue within the last 150 days so partial sync's 180-day active window (Task 4.1)
+  // includes all of them (used by the `perf` e2e seed, which benchmarks 10,000 active issues).
+  const DAY = 86_400_000;
+  const now = Date.now();
+  const minT = Math.min(...data.issues.map((i) => i.created_at));
+  const maxT = Math.max(...data.issues.map((i) => i.updated_at));
+  const span = Math.max(1, maxT - minT);
+  const targetStart = now - 150 * DAY;
+  const targetSpan = 149 * DAY;
+  const mapTime = (t: number) => Math.round(targetStart + ((t - minT) / span) * targetSpan);
+  for (const i of data.issues) {
+    i.created_at = mapTime(i.created_at);
+    i.updated_at = mapTime(i.updated_at);
+  }
+  for (const c of data.comments) {
+    c.created_at = mapTime(c.created_at);
+    c.updated_at = mapTime(c.updated_at);
+  }
+  for (const a of data.activity) {
+    a.created_at = mapTime(a.created_at);
+  }
+}
 const seedProject = data.projects[0];
 if (!seedProject) fail(`preset "${values.preset}" has no projects`);
 

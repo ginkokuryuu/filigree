@@ -178,7 +178,7 @@ export async function openPersistence({ userId, workspaceId }: { userId: string;
  * 3, Task 2.2 (a project's `color`); 4, Task 2.3 (attachments); 5, Task 2.5 (an issue's `sortOrder`);
  * 6, Task 3.8 (an issue's `deletedAt`, `deletedBy` and `archivedAt`); 7, Task 3.7 (saved searches).
  */
-export const STORE_SCHEMA_VERSION = 7;
+export const STORE_SCHEMA_VERSION = 8;
 /** The `meta` key holding `STORE_SCHEMA_VERSION`. It has no colon, so `load` never reads it as an object's record. */
 const SCHEMA_KEY = "storeSchema";
 

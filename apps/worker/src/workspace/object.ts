@@ -14,6 +14,7 @@ import { ACTOR_HEADER, armAtOrBefore, Hub, parseActorHeader } from "./hub";
 import { migrate } from "./migrate";
 import {
   issueByKey,
+  issueHistory,
   LIST_CURSOR_MAX,
   listLabelsFor,
   listMembersFor,
@@ -22,6 +23,8 @@ import {
   lookup,
   type IssueByKeyOptions,
   type IssueDetail,
+  type IssueHistoryOptions,
+  type IssueHistoryPage,
   type LabelRef,
   type ListPage,
   type Lookup,
@@ -415,6 +418,17 @@ export class WorkspaceObject extends DurableObject<Env> {
     if (removed === null) return false;
     this.hub.publish(txId, removed.changes, removed.mirrored);
     return true;
+  }
+
+  /**
+   * Task 4.1 (`GET /api/w/:id/issues/:key/history`): one issue with its label IDs, live attachments, and paged
+   * comments and activity (50 each, newest first). Reads only.
+   */
+  async issueHistory(userId: string, key: string, opts: IssueHistoryOptions = {}): Promise<IssueHistoryPage | ReadRefusal> {
+    markRoute(this.env, "rpc issueHistory", isolateStart.next());
+    const role = this.roleOf(userId);
+    if (role === null) return NOT_A_MEMBER;
+    return issueHistory(this.ctx.storage.sql, userId, role, key, opts);
   }
 
   /**

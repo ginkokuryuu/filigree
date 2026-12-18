@@ -10,7 +10,14 @@
 // JavaScript heap before, and the collections that garbage set off put single staging calls over the 7 ms line.
 // The bytes are what `JSON.stringify` of `rowToEntity`'s entities gave (test/snapshot-golden.test.ts).
 import type { Role } from "@filigree/domain";
-import { CHANGES_MAX_BYTES, SNAPSHOT_PAGE_SIZE, workspaceObjectName, type EntityName } from "@filigree/sync";
+import {
+  CHANGES_MAX_BYTES,
+  SNAPSHOT_ACTIVE_MS,
+  SNAPSHOT_COMMENTS_PER_ISSUE,
+  SNAPSHOT_PAGE_SIZE,
+  workspaceObjectName,
+  type EntityName,
+} from "@filigree/sync";
 import { z } from "zod";
 import { JsonBytes } from "./json-bytes";
 import { BOOLEAN_FIELDS, ENTITY_COLUMNS, ENTITY_TABLE } from "./rows";
@@ -92,6 +99,39 @@ function byKey(entity: EntityName, columns: readonly string[], project: string |
 const REMOVED_AT = at("attachment", "removed_at");
 const OWNER_ID = at("saved_search", "owner_id");
 const SHARED = at("saved_search", "shared");
+const ISSUE_STATE_ID = at("issue", "state_id");
+const ISSUE_UPDATED_AT = at("issue", "updated_at");
+const ISSUE_DELETED_AT = at("issue", "deleted_at");
+const ISSUE_ARCHIVED_AT = at("issue", "archived_at");
+const ISSUE_LABEL_ISSUE_ID = at("issue_label", "issue_id");
+const ATTACHMENT_ISSUE_ID = at("attachment", "issue_id");
+
+const COMMENT_SCAN_INDEX = 7; // index of "comment" in SCANS
+const COMMENT_COLUMNS = columnsOf("comment").join(", ");
+const COMMENT_ISSUES_SQL =
+  "SELECT id, project_id, deleted_at, archived_at, state_id, updated_at FROM issues WHERE id > ? ORDER BY id LIMIT ?";
+const COMMENT_LATEST_SQL = `SELECT ${COMMENT_COLUMNS} FROM comments WHERE issue_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`;
+const COMMENT_RESUME_SQL = `SELECT ${COMMENT_COLUMNS} FROM comments WHERE issue_id = ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`;
+const COMMENT_ID_COL = at("comment", "id");
+const COMMENT_CREATED_AT_COL = at("comment", "created_at");
+
+/**
+ * Whether an issue is included in partial-sync snapshots (Task 4.1):
+ * - every deleted issue not yet purged (archived or not), so Trash works locally and `issue.restore` applies;
+ * - otherwise, not archived AND (updated within `SNAPSHOT_ACTIVE_MS` OR not in a `completed`/`canceled` state).
+ */
+export function isIncludedIssue(
+  deletedAt: SqlStorageValue,
+  archivedAt: SqlStorageValue,
+  stateId: SqlStorageValue,
+  updatedAt: SqlStorageValue,
+  cutoff: number,
+  closedStates: ReadonlySet<string>,
+): boolean {
+  if (deletedAt !== null) return true;
+  if (archivedAt !== null) return false;
+  return Number(updatedAt) >= cutoff || !closedStates.has(String(stateId));
+}
 
 /**
  * The fixed walk order. A cursor's `entityIndex` indexes this list, so new entities are only ever
@@ -124,6 +164,8 @@ const snapshotCursor = z.object({
   syncId: z.number().int().nonnegative(),
   entityIndex: z.number().int().nonnegative().max(SCANS.length - 1),
   afterId: z.string().nullable(),
+  /** Page 1's 180-day active cutoff (ms), kept stable across pages of one snapshot (Task 4.1). */
+  cutoff: z.number().int().optional(),
 });
 export type SnapshotCursor = z.infer<typeof snapshotCursor>;
 
@@ -172,7 +214,7 @@ const out = new JsonBytes();
  * on the first page only; later pages carry page 1's `syncId` in their cursor. `rowsRead` sums the page's scan
  * statements only (the bound the plan sets), not the lookups that decide visibility.
  */
-export function buildSnapshotPage(sql: SqlStorage, userId: string, req: SnapshotRequest): SnapshotResult {
+export function buildSnapshotPage(sql: SqlStorage, userId: string, req: SnapshotRequest, now = Date.now()): SnapshotResult {
   const member = sql.exec<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", userId).toArray()[0];
   if (!member) return { ok: false, status: 403, error: "forbidden" };
 
@@ -190,6 +232,30 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
     )
     .one();
   const syncId = cursor?.syncId ?? meta.sync_id;
+  const cutoff = cursor?.cutoff ?? now - SNAPSHOT_ACTIVE_MS;
+
+  // Completed/canceled workflow state IDs: small table (tens of rows), read once per page.
+  const closedStates = new Set(
+    sql
+      .exec<{ id: string }>("SELECT id FROM workflow_states WHERE category IN ('completed', 'canceled')")
+      .toArray()
+      .map((s) => s.id),
+  );
+  // Memoized per-page lookup for child tables (`issue_label`, `attachment`) so we skip children of omitted issues.
+  const includedCache = new Map<string, boolean>();
+  const issueIncludedById = (issueId: string): boolean => {
+    const cached = includedCache.get(issueId);
+    if (cached !== undefined) return cached;
+    const row = sql
+      .exec<{ deleted_at: number | null; archived_at: number | null; state_id: string; updated_at: number }>(
+        "SELECT deleted_at, archived_at, state_id, updated_at FROM issues WHERE id = ?",
+        issueId,
+      )
+      .toArray()[0];
+    const ok = row !== undefined && isIncludedIssue(row.deleted_at, row.archived_at, row.state_id, row.updated_at, cutoff, closedStates);
+    includedCache.set(issueId, ok);
+    return ok;
+  };
 
   // null: no filtering (an owner or admin with no `projects` filter sees every project).
   let visible: Set<string> | null = null;
@@ -200,8 +266,11 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
       for (const id of visible) if (!wanted.has(id)) visible.delete(id);
     }
   }
+  // Task 4.1 (user ruling 2026-12-18): `activity` is omitted from snapshots and loaded on demand via `/history`.
   const sendsScan = (scan: EntityScan): boolean =>
-    (meta.role === "workspace" || !scan.workspaceEntity) && (req.projects === null || scan.project >= 0);
+    scan.entity !== "activity" &&
+    (meta.role === "workspace" || !scan.workspaceEntity) &&
+    (req.projects === null || scan.project >= 0);
 
   const first = cursor === null;
   const object = first && meta.workspace_id !== null ? workspaceObjectName(meta.workspace_id) : null;
@@ -217,11 +286,142 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
   let rowsRead = 0;
   let next: SnapshotCursor | null = null;
 
+  /** Writes one raw row into `out`, returning false (and rolling back `out.pos`) if it exceeds `CHANGES_MAX_BYTES`. */
+  const emitRow = (scan: EntityScan, row: RawRow, inGroup: boolean): boolean => {
+    const { keys, booleans } = scan;
+    const mark = out.pos;
+    if (inGroup) out.ascii(",");
+    else out.ascii(groups > 0 ? `,${scan.group}` : scan.group);
+    const rowStart = out.pos;
+    for (let c = 0; c < keys.length; c++) {
+      out.ascii(keys[c]!);
+      out.value(booleans[c] ? row[c] === 1 : row[c]);
+    }
+    out.ascii("}");
+    const size = out.pos - rowStart + (included > 0 ? 1 : 0);
+    if (included > 0 && bytes + size > CHANGES_MAX_BYTES) {
+      out.pos = mark;
+      return false;
+    }
+    if (!inGroup) groups++;
+    bytes += size;
+    included++;
+    return true;
+  };
+
   scans: for (let i = cursor?.entityIndex ?? 0; i < SCANS.length; i++) {
     const scan = SCANS[i]!;
     if (!sendsScan(scan)) continue;
-    const { keys, booleans } = scan;
     const startAfter = i === cursor?.entityIndex ? cursor.afterId : null;
+
+    // Task 4.1: comments are capped at the latest `SNAPSHOT_COMMENTS_PER_ISSUE` (20) per included issue,
+    // walked by `issues.id` using `comments_issue_created (issue_id, created_at)` so older comments are never scanned.
+    if (i === COMMENT_SCAN_INDEX) {
+      let inGroup = false;
+      let stopped = false;
+      let resumeAfter: string | null = startAfter;
+      let resumeIssueId = "";
+      let resumeMid: { issueId: string; createdAt: number; commentId: string; emitted: number } | null = null;
+      if (startAfter !== null) {
+        const parts = startAfter.split("\u0000");
+        if (parts.length === 4) {
+          resumeMid = {
+            issueId: parts[0]!,
+            createdAt: Number(parts[1]),
+            commentId: parts[2]!,
+            emitted: Number(parts[3]),
+          };
+          resumeIssueId = resumeMid.issueId;
+        } else {
+          resumeIssueId = startAfter;
+        }
+      }
+
+      const emitCommentsFor = (
+        issueId: string,
+        alreadyEmitted: number,
+        afterComment: { createdAt: number; commentId: string } | null,
+      ): boolean => {
+        const remaining = SNAPSHOT_COMMENTS_PER_ISSUE - alreadyEmitted;
+        if (remaining <= 0) return true;
+        const limit = Math.min(remaining, budget);
+        if (limit <= 0) return false;
+        const cResult =
+          afterComment === null
+            ? sql.exec(COMMENT_LATEST_SQL, issueId, limit)
+            : sql.exec(COMMENT_RESUME_SQL, issueId, afterComment.createdAt, afterComment.createdAt, afterComment.commentId, limit);
+        let emitted = alreadyEmitted;
+        let lastCreatedAt = afterComment?.createdAt ?? 0;
+        let lastCommentId = afterComment?.commentId ?? "";
+        let fetched = 0;
+        for (const crow of cResult.raw()) {
+          fetched++;
+          if (!emitRow(scan, crow, inGroup)) {
+            stopped = true;
+            if (emitted > 0) resumeAfter = `${issueId}\u0000${lastCreatedAt}\u0000${lastCommentId}\u0000${emitted}`;
+            rowsRead += cResult.rowsRead;
+            return false;
+          }
+          inGroup = true;
+          emitted++;
+          lastCreatedAt = Number(crow[COMMENT_CREATED_AT_COL]);
+          lastCommentId = String(crow[COMMENT_ID_COL]);
+        }
+        rowsRead += cResult.rowsRead;
+        // Deduct actual rows read by the comment query (at least 1 for the index probe) so total `rowsRead` stays ≤ SNAPSHOT_PAGE_SIZE.
+        budget = Math.max(0, budget - Math.max(1, fetched, cResult.rowsRead));
+        // If we hit `budget` before exhausting the issue's 20-comment cap, resume mid-issue on the next page.
+        if (budget === 0 && fetched === limit && emitted < SNAPSHOT_COMMENTS_PER_ISSUE) {
+          resumeAfter = `${issueId}\u0000${lastCreatedAt}\u0000${lastCommentId}\u0000${emitted}`;
+          return false;
+        }
+        return true;
+      };
+
+      if (resumeMid !== null) {
+        if (!emitCommentsFor(resumeMid.issueId, resumeMid.emitted, { createdAt: resumeMid.createdAt, commentId: resumeMid.commentId })) {
+          if (inGroup) out.ascii("]}");
+          next = { syncId, entityIndex: i, afterId: resumeAfter, cutoff };
+          break scans;
+        }
+        resumeAfter = resumeMid.issueId;
+      }
+
+      if (budget > 0) {
+        const iResult = sql.exec(COMMENT_ISSUES_SQL, resumeIssueId, budget);
+        for (const irow of iResult.raw()) {
+          const issueId = String(irow[0]);
+          const projectId = String(irow[1]);
+          budget--;
+          const want =
+            (visible === null || visible.has(projectId)) &&
+            isIncludedIssue(irow[2]!, irow[3]!, irow[4]!, irow[5]!, cutoff, closedStates);
+          if (want) {
+            if (budget === 0) {
+              // We scanned this issue row but have no budget left for its comments: resume at this issue next page
+              // by leaving `resumeAfter` at the previous issue.
+              stopped = true;
+              break;
+            }
+            if (!emitCommentsFor(issueId, 0, null)) {
+              stopped = true;
+              break;
+            }
+          }
+          resumeAfter = issueId;
+          if (budget === 0) break;
+        }
+        rowsRead += iResult.rowsRead;
+      }
+
+      if (inGroup) out.ascii("]}");
+      if (stopped || budget === 0) {
+        next = { syncId, entityIndex: i, afterId: resumeAfter, cutoff };
+        break scans;
+      }
+      continue;
+    }
+
     const result = sql.exec(scan.sql, ...scan.bind(startAfter), budget);
     let last: RawRow | null = null;
     let inGroup = false;
@@ -229,32 +429,23 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
     let stopped = false;
     // Row by row, so the byte cap stops the read itself.
     for (const row of result.raw()) {
-      if (
+      const visibleRow =
         (scan.project < 0 || visible === null || visible.has(String(row[scan.project]))) &&
         scan.skip?.(row) !== true &&
-        scan.seenBy?.(row, userId) !== false
-      ) {
-        // After a comma, or opening its group; taken back (`out.pos = mark`) when it goes over the cap.
-        const mark = out.pos;
-        if (inGroup) out.ascii(",");
-        else out.ascii(groups > 0 ? `,${scan.group}` : scan.group);
-        const rowStart = out.pos;
-        for (let c = 0; c < keys.length; c++) {
-          out.ascii(keys[c]!);
-          out.value(booleans[c] ? row[c] === 1 : row[c]);
-        }
-        out.ascii("}");
-        // The cap counts the rows' bytes and one comma between each two, across groups.
-        const size = out.pos - rowStart + (included > 0 ? 1 : 0);
-        if (included > 0 && bytes + size > CHANGES_MAX_BYTES) {
-          out.pos = mark;
+        scan.seenBy?.(row, userId) !== false &&
+        (scan.entity === "issue"
+          ? isIncludedIssue(row[ISSUE_DELETED_AT]!, row[ISSUE_ARCHIVED_AT]!, row[ISSUE_STATE_ID]!, row[ISSUE_UPDATED_AT]!, cutoff, closedStates)
+          : scan.entity === "issue_label"
+            ? issueIncludedById(String(row[ISSUE_LABEL_ISSUE_ID]))
+            : scan.entity === "attachment"
+              ? issueIncludedById(String(row[ATTACHMENT_ISSUE_ID]))
+              : true);
+      if (visibleRow) {
+        if (!emitRow(scan, row, inGroup)) {
           stopped = true;
           break;
         }
-        if (!inGroup) groups++;
         inGroup = true;
-        bytes += size;
-        included++;
       }
       scanned++;
       last = row;
@@ -265,7 +456,7 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
     // Stopped by bytes or by the scan budget: resume after the last row consumed. Otherwise this
     // entity is exhausted and the page moves on to the next one.
     if (stopped || budget === 0) {
-      next = { syncId, entityIndex: i, afterId: last === null ? startAfter : scan.key(last) };
+      next = { syncId, entityIndex: i, afterId: last === null ? startAfter : scan.key(last), cutoff };
       break scans;
     }
   }
@@ -277,12 +468,17 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
 }
 
 /** `GET …/snapshot?cursor=&projects=` for `userId`, as a pass-through `Response`. */
-export function snapshotResponse(sql: SqlStorage, userId: string, url: URL): Response {
+export function snapshotResponse(sql: SqlStorage, userId: string, url: URL, now = Date.now()): Response {
   const projects = url.searchParams.get("projects");
-  const result = buildSnapshotPage(sql, userId, {
-    cursor: url.searchParams.get("cursor"),
-    projects: projects === null ? null : projects.split(",").filter((id) => id !== ""),
-  });
+  const result = buildSnapshotPage(
+    sql,
+    userId,
+    {
+      cursor: url.searchParams.get("cursor"),
+      projects: projects === null ? null : projects.split(",").filter((id) => id !== ""),
+    },
+    now,
+  );
   if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
   return new Response(result.body, {
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" },

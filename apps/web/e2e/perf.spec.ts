@@ -407,8 +407,13 @@ test.describe("click to new page", () => {
     // remembers failed pictures for the tab). Every other request counts: the API, the app's own files and images,
     // and any other site's.
     const avatars = run!.requests.filter((r) => r.type === "image" && r.url.startsWith(`GET ${SEED_AVATAR_HOST}`));
-    const others = run!.requests.filter((r) => !avatars.includes(r));
+    // Task 4.1: `DeferredIssueActivity` loads `/history` on demand after first paint (`useAfterFirstPaint`) for
+    // issues edited after creation (an earlier spec on the shared `perf` workspace may edit one). Like Settings'
+    // invites, it runs after the page is shown, never between click and paint.
+    const history = run!.requests.filter((r) => r.type === "fetch" && /^GET .+\/api\/w\/[^/]+\/issues\/[^/]+\/history(?:\?|$)/.test(r.url));
+    const others = run!.requests.filter((r) => !avatars.includes(r) && !history.includes(r));
     test.info().annotations.push({ type: "seed avatar requests (not counted)", description: String(avatars.length) });
+    test.info().annotations.push({ type: "after-paint history requests (not counted)", description: String(history.length) });
     expect(others.map((r) => `${r.type} ${r.url}`)).toEqual([]);
   });
 

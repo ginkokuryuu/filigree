@@ -11,6 +11,8 @@ import type { DownloadTarget, SubmitOptions, UploadTarget, WorkspaceObject } fro
 import type {
   IssueByKeyOptions,
   IssueDetail,
+  IssueHistoryOptions,
+  IssueHistoryPage,
   LabelRef,
   ListPage,
   Lookup,
@@ -286,6 +288,17 @@ export function moveIssue(env: Bindings, workspaceId: string, actor: Actor, tx: 
 
 export function issueByKey(env: Bindings, workspaceId: string, userId: string, key: string, opts: IssueByKeyOptions = {}): Promise<IssueDetail | ReadRefusal> {
   return workspaceStub(env, workspaceId).issueByKey(userId, key, opts);
+}
+
+/** Task 4.1: on-demand issue detail and paged comments/activity. Task 4.3 routes to the project's host. */
+export function issueHistory(
+  env: Bindings,
+  workspaceId: string,
+  userId: string,
+  key: string,
+  opts: IssueHistoryOptions = {},
+): Promise<IssueHistoryPage | ReadRefusal> {
+  return workspaceStub(env, workspaceId).issueHistory(userId, key, opts);
 }
 
 export function lookup(env: Bindings, workspaceId: string, userId: string, q: Lookup): Promise<Resolved | ReadRefusal> {

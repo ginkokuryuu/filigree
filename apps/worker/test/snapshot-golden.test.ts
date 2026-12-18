@@ -159,12 +159,15 @@ const pageUrl = (cursor: string | null, projects: string | null) => {
  * each `Response` built before any is read: the page writer reuses one buffer (json-bytes.ts), so this holds only
  * while `new Response` copies its body at once.
  */
+/** Fixed wall-clock time so partial sync's 180-day active cutoff (Task 4.1) is deterministic across runs. */
+const GOLDEN_NOW = Date.UTC(2026, 11, 1);
+
 async function walk(sql: SqlStorage, userId: string, projects: string | null): Promise<Uint8Array[]> {
   const pages: Uint8Array[] = [];
   const cursors: (string | null)[] = [];
   let cursor: string | null = null;
   do {
-    const res = snapshotResponse(sql, userId, pageUrl(cursor, projects));
+    const res = snapshotResponse(sql, userId, pageUrl(cursor, projects), GOLDEN_NOW);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
     expect(res.headers.get("cache-control")).toBe("private, no-store");
@@ -174,7 +177,7 @@ async function walk(sql: SqlStorage, userId: string, projects: string | null): P
     cursor = (JSON.parse(new TextDecoder().decode(body)) as { nextCursor: string | null }).nextCursor;
     expect(pages.length).toBeLessThan(100);
   } while (cursor !== null);
-  const unread = cursors.map((c) => snapshotResponse(sql, userId, pageUrl(c, projects)));
+  const unread = cursors.map((c) => snapshotResponse(sql, userId, pageUrl(c, projects), GOLDEN_NOW));
   const again = await Promise.all(unread.map(async (res) => new Uint8Array(await res.arrayBuffer())));
   expect(again.map((p, i) => sameBytes(p, pages[i]!))).toEqual(pages.map(() => true));
   return pages;
@@ -198,14 +201,14 @@ async function sha256(pages: readonly Uint8Array[]): Promise<string> {
   return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// [case, pages, bytes, SHA-256 of the pages joined by "\n"], recorded before Task 2.11's changes.
+// [case, pages, bytes, SHA-256 of the pages joined by "\n"], recorded for Task 4.1 partial sync (at GOLDEN_NOW).
 const GOLDEN: Record<string, [pages: number, bytes: number, sha256: string]> = {
-  owner: [17, 2022835, "d92b8004baf92d4cca8178eeb04d796faaac8a7a1f3502753475547f543ded35"],
-  "member with a private project": [17, 2022848, "3cfb815acf1148ff52b3f34c0d05a91c87c25121e44d141131af2b0846832bb0"],
-  viewer: [16, 1396013, "76b9bfd33ca47873cddab01e43a3045b3bfc10377a99024db76913e33845b557"],
-  "owner, projects filter": [13, 629504, "5154316485c632e6b29267cb1e1c53e8e5952e39935a9489d46b07112a2736e8"],
-  "member, projects filter": [16, 1394069, "a95282fea450b2ca5f7522ed7cbb8170ed825d029624f78dfa31e739903f225b"],
-  "owner, project object": [17, 2020202, "f5a78699f64278831d9914bf08e5c4cecd760324587c5bb3535d9871e71c2b28"],
+  owner: [16, 1423879, "eb35d25fb41f1213dea0158761a8dbba1183ee4998e80b5ae818ce10a753ac4f"],
+  "member with a private project": [16, 1423892, "e7841da32b0da468e16aec7d0e02109578a6b2bcfe7621a4c65c25ccc4671315"],
+  viewer: [13, 1068904, "9eb3bfb9f99c64b538202594276fb940c3a236eee9aae3a199e55f8f26e3cbea"],
+  "owner, projects filter": [9, 356135, "eaa828450fdf7feb34e8deedf1120dc1119526b857f28ccc28d0e0162deb0e48"],
+  "member, projects filter": [13, 1067140, "1b184e146a16f94dee3766066179b486a103819c2e14679ed84259c9a40aaad5"],
+  "owner, project object": [16, 1421156, "fe6c14e31f909d7de833066ebe2b9f5c8dd592f1efacc2fb4689b7158c2eaa04"],
 };
 
 describe("snapshot golden (Task 2.11)", () => {

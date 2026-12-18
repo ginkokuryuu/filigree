@@ -873,7 +873,7 @@ describe("workspace store", () => {
     expect(store.issues.size).toBe(0);
     expect(store.pendingTransactions()).toEqual([tx1]);
     expect(await outboxInDb()).toEqual([tx1]);
-    expect(STORE_SCHEMA_VERSION).toBe(7);
+    expect(STORE_SCHEMA_VERSION).toBe(8);
 
     // The resnapshot it now needs; the next start keeps what it loads.
     store.loadSnapshotPage(fullSnapshot());

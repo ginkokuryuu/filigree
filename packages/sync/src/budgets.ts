@@ -48,8 +48,9 @@ import type { Op } from "./protocol";
  *   entry), `activity` 1, `sync_log` 1, `applied_tx` 1. Decision 0003's 5 plus the partial-index entry.
  * - `issue.restore` 5: as a delete, less one: leaving the partial index is not counted (a delete counts the
  *   row, not its index entry, as with `member.remove`). A live issue: `applied_tx` 1.
- * - `issue.archive` 5 either way: issue 2 (the row and `updated_at`; `archived_at` is not indexed),
- *   `activity` 1, `sync_log` 1, `applied_tx` 1. Already so: `applied_tx` 1.
+ * - `issue.archive` 6 when archiving (Task 4.1 schema v12 adds the partial index `issues_archived`: issue 3 for
+ *   the row, `updated_at` and `issues_archived`, `activity` 1, `sync_log` 1, `applied_tx` 1), 5 when unarchiving
+ *   (leaving a partial index is not counted, as with `issue.restore`). Already so: `applied_tx` 1.
  * - `project.archive` and `label.archive` 3: the row's `archived_at` 1 (not indexed), `sync_log` 1,
  *   `applied_tx` 1. Already so: `applied_tx` 1.
  *
@@ -80,7 +81,7 @@ export const ROWS_WRITTEN_BUDGET: Record<Op["kind"], number> = {
   "attachment.remove": 3,
   "issue.delete": 6,
   "issue.restore": 5,
-  "issue.archive": 5,
+  "issue.archive": 6,
   "project.archive": 3,
   "label.archive": 3,
   "savedSearch.create": 3,

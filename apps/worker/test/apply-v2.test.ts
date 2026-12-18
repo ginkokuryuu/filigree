@@ -457,11 +457,8 @@ describe("apply, Task 2.1", () => {
     expect(page.issue_label).toEqual([{ issueId, labelId, projectId: ws.projectId }]);
     expect(page.comment).toEqual([expect.objectContaining({ id: comment.commentId, body: "Snap comment", authorId: ws.owner, via: null })]);
     expect(page.issue).toEqual([expect.objectContaining({ id: issueId, priority: 1 })]);
-    const byField = (a: unknown, b: unknown) => String((a as { field: string }).field).localeCompare((b as { field: string }).field);
-    expect([...page.activity!].sort(byField)).toEqual([
-      expect.objectContaining({ issueId, projectId: ws.projectId, field: "labels", fromValue: "[]", toValue: JSON.stringify([labelId]) }),
-      expect.objectContaining({ issueId, field: "priority", fromValue: "0", toValue: "1", actor: JSON.stringify(as(ws.owner)) }),
-    ]);
+    // Task 4.1: activity is omitted from snapshots and loaded on demand via `/history`.
+    expect(page.activity).toBeUndefined();
   });
 });
 

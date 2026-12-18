@@ -747,14 +747,33 @@ export class WorkspaceStore {
         } else moved?.issueIds.delete(c.entityId);
       }
       if (c.action === "insert") {
+        // Task 4.1: ignore child inserts for issues not held in the store (e.g. comments on an archived/old issue).
+        if (
+          (c.entity === "comment" || c.entity === "issue_label" || c.entity === "attachment") &&
+          !this.confirmed.issue.has(String(c.data.issueId))
+        ) {
+          upTo = Math.max(upTo, c.syncId);
+          continue;
+        }
         if (c.entity === "issue_label" && current === undefined && moved?.issueIds.has(String(c.data.issueId)) !== true) {
           this.deriveLabelLine(pass, object, c, { from: [], to: [String(c.data.labelId)] }, String(c.data.issueId));
         }
         this.putRow(pass, object, c.entity, c.entityId, { ...c.data });
       } else if (current !== undefined && projectOf(c.entity, current.row) === c.projectId) {
         if (c.action === "update") {
-          if (c.entity === "issue") this.deriveFieldLines(pass, current.object, c, current.row);
-          this.putRow(pass, current.object, c.entity, c.entityId, { ...current.row, ...c.data });
+          if (c.entity === "issue") {
+            const next = { ...current.row, ...c.data };
+            // Task 4.1: an issue becoming archived (and not deleted) leaves the client's local store along with
+            // its children. Deleted issues stay so Trash reads the local store and `issue.restore` applies.
+            if (next.archivedAt != null && next.deletedAt == null) {
+              this.evictIssue(pass, c.entityId);
+            } else {
+              this.deriveFieldLines(pass, current.object, c, current.row);
+              this.putRow(pass, current.object, c.entity, c.entityId, next);
+            }
+          } else {
+            this.putRow(pass, current.object, c.entity, c.entityId, { ...current.row, ...c.data });
+          }
         } else {
           if (c.entity === "issue_label") {
             this.deriveLabelLine(pass, current.object, c, { from: [String(current.row.labelId)], to: [] }, String(current.row.issueId));
@@ -767,6 +786,18 @@ export class WorkspaceStore {
     this.setCursor(pass, object, upTo);
     this.retireApplied(pass);
     this.finish(pass);
+  }
+
+  /** Removes an issue and all of its confirmed child rows (`comment`, `issue_label`, `activity`, `attachment`). */
+  private evictIssue(pass: Pass, issueId: string): void {
+    this.removeRow(pass, "issue", issueId);
+    for (const entity of ["comment", "issue_label", "activity", "attachment"] as const) {
+      const toRemove: string[] = [];
+      for (const [id, entry] of this.confirmed[entity]) {
+        if (String(entry.row.issueId) === issueId) toRemove.push(id);
+      }
+      for (const id of toRemove) this.removeRow(pass, entity, id);
+    }
   }
 
   /**
