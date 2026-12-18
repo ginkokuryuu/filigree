@@ -22,6 +22,7 @@ export const REJECT_STATUS: Record<RejectCode, ContentfulStatusCode> = {
   not_found: 404,
   conflict: 409,
   rate_limited: 429,
+  moved: 409,
   internal: 500,
 };
 

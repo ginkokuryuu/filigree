@@ -8,7 +8,7 @@
 // Also the session's lifecycle: `startSession`, `loadMe`, `beginSignIn`, `signOut`,
 // `endLocalSession` and the cross-tab listener, which close the open workspace and delete every
 // local database so the next user of the browser finds none of them.
-import { workspaceObjectName, type RejectCode } from "@filigree/sync";
+import { workspaceObjectName, type ObjectName, type RejectCode } from "@filigree/sync";
 import { autorun, reaction, when } from "mobx";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -157,24 +157,61 @@ async function open(
   const store = new WorkspaceStore(persistence, { userId: user.id });
   await store.load();
   const display = new DisplaySettings(persistence, await persistence.loadDisplays().catch(() => new Map<string, unknown>()));
-  const client = new SyncClient({
-    workspaceId: workspace.id,
-    object: workspaceObjectName(workspace.id),
-    store,
-    userId: user.id,
-    onReject: (code, message) => toast.error(rejectMessage(code, message)),
-    onSignedOut: handlers.onSignedOut,
-    onRemoved: () => handlers.onRemoved(workspace),
-    checkAccess: () => checkAccess(user.id, workspace.id),
-    onUpdateRequired: showUpdateRequired,
-    ...(deps.socketFactory ? { socketFactory: deps.socketFactory } : {}),
-    ...(deps.fetch ? { fetch: deps.fetch } : {}),
+  const projectClients = new Map<ObjectName, SyncClient>();
+  let syncStarted = false;
+  const makeClient = (object: ObjectName, isWorkspace: boolean): SyncClient =>
+    new SyncClient({
+      workspaceId: workspace.id,
+      object,
+      store,
+      userId: user.id,
+      onReject: (code, message) => toast.error(rejectMessage(code, message)),
+      onSignedOut: handlers.onSignedOut,
+      onRemoved: () => handlers.onRemoved(workspace),
+      checkAccess: () => checkAccess(user.id, workspace.id),
+      onUpdateRequired: showUpdateRequired,
+      ...(isWorkspace
+        ? {
+            onRouteTx: (tx, frame) => {
+              if (tx.projectId === null) return;
+              const host = store.projects.get(tx.projectId)?.host;
+              if (host) projectClients.get(host)?.sendIfLive(tx, frame);
+            },
+          }
+        : {}),
+      ...(deps.socketFactory ? { socketFactory: deps.socketFactory } : {}),
+      ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    });
+  const client = makeClient(workspaceObjectName(workspace.id), true);
+  // Task 4.3: one SyncClient per dedicated ProjectObject host (`project.host !== null`).
+  const stopProjectClients = autorun(() => {
+    const wanted = new Set<ObjectName>();
+    for (const p of store.projects.values()) {
+      if (p.host !== null && p.host !== undefined) wanted.add(p.host);
+    }
+    for (const [host, sub] of projectClients) {
+      if (!wanted.has(host)) {
+        sub.stop();
+        projectClients.delete(host);
+      }
+    }
+    for (const host of wanted) {
+      if (!projectClients.has(host)) {
+        const sub = makeClient(host, false);
+        projectClients.set(host, sub);
+        if (syncStarted) void sub.start();
+      }
+    }
   });
   // The user may come from the cache: no snapshot, socket, send or outbox resend until the server
   // confirms this same user. Another user, or a 401, closes this workspace before that can happen.
   const cancelStart = when(
     () => meConfirmed() && currentUserId() === user.id,
-    () => void client.start(),
+    () => {
+      syncStarted = true;
+      void client.start();
+      for (const sub of projectClients.values()) void sub.start();
+    },
   );
   // While it waits: "Offline" when the browser is offline or `/api/me` got no answer, "Connecting" otherwise,
   // so opening Filigree without a network says so (and shows the unsent-changes count).
@@ -189,8 +226,11 @@ async function open(
   );
   const cancelSync = () => {
     cancelStart();
+    stopProjectClients();
     stopWaitingStatus();
     stopNotifications();
+    for (const sub of projectClients.values()) sub.stop();
+    projectClients.clear();
   };
   return { runtime: { workspace, user, store, client, display, unsaved: persistence.unsaved }, persistence, cancelSync };
 }

@@ -1,13 +1,38 @@
-import { can, canSeeProject, defaultProjectColor, isValidProjectKey, type AttachmentType, type Member, type Project, type Role } from "@filigree/domain";
+import {
+  can,
+  canSeeProject,
+  DEFAULT_WORKFLOW_STATES,
+  defaultProjectColor,
+  isValidProjectKey,
+  type AttachmentType,
+  type Label,
+  type LabelColor,
+  type Member,
+  type Project,
+  type Role,
+  type WorkflowState,
+} from "@filigree/domain";
 import type { QueryNode } from "@filigree/query";
 import { creatorStillInvites, revokeInvitesBy } from "../db/invites";
-import { describeZodError, transaction, TX_MAX_BYTES, type Actor, type NotificationPage, type RejectCode, type Transaction } from "@filigree/sync";
+import {
+  describeZodError,
+  projectObjectName,
+  transaction,
+  TX_MAX_BYTES,
+  type Actor,
+  type NotificationPage,
+  type ObjectName,
+  type RejectCode,
+  type Transaction,
+} from "@filigree/sync";
 import { DurableObject } from "cloudflare:workers";
+import { planLimits } from "../config/plan";
 import type { Env } from "../env";
 import { txLog } from "../log";
 import { AGENT_DELETES_PER_MINUTE, AGENT_WRITES_PER_MINUTE, AgentRateLimiter, CHARGE_MAX, recentAgentCalls, type CallKind } from "../mcp/rate-limit";
 import { IsolateStart, markRoute } from "../route-mark";
 import { CountingSql, checkRemoval, createProject, insertEntity, logInsert, removeMemberRows, type ApplyResult, type MirrorRow } from "./apply";
+import { initProjectHost, MAX_SPLIT_HOSTS, pushMirrorAccess, submitToProjectHost } from "./cross-project";
 import { upsertDevMember, upsertMember, upsertSeedRows, type DevMember, type SeedRow, type SeedTable } from "./dev-seed";
 import { ftsBackfillNext, ftsBackfillStep } from "./fts-backfill";
 import {
@@ -18,8 +43,21 @@ import {
   liveAttachmentIdsIn,
   type HousekeepResult,
 } from "./housekeep";
-import { ACTOR_HEADER, armAtOrBefore, Hub, parseActorHeader } from "./hub";
+import { ACTOR_HEADER, armAtOrBefore, Hub, parseActorHeader, type SocketTxResult } from "./hub";
 import { migrate } from "./migrate";
+import {
+  ackMirrorHost,
+  applyHostNotifications,
+  enqueueMirrorChanges,
+  hostedProjects,
+  lookupMirrorRows,
+  pendingMirrorHosts,
+  readMirrorDelta,
+  type MirrorDeltaResponse,
+  type MirrorLookupRequest,
+  type MirrorLookupResponse,
+  type NotifyOutboxEntry,
+} from "./mirror";
 import {
   issueByKey,
   issueHistory,
@@ -92,12 +130,12 @@ const DEV_SYNC_LOG_COLUMNS = "SELECT sync_id, tx_id, entity, entity_id, action F
 const DEV_SYNC_LOG_BY_TX = `${DEV_SYNC_LOG_COLUMNS} WHERE tx_id = ? ORDER BY sync_id LIMIT ?`;
 const DEV_SYNC_LOG_BY_ENTITY = `${DEV_SYNC_LOG_COLUMNS} WHERE entity_id = ? ORDER BY sync_id LIMIT ?`;
 
-/** `submit`'s options (Task 3.10): `limit` charges the call to the actor's agent rate limit. */
 /**
  * `submit`'s options (Task 3.10): `limit` charges the agent rate limit (decision 0008) as a write or a delete, for `count`
  * transactions at once (default 1, at most `CHARGE_MAX`): the tool call's every transaction, taken by its first.
+ * `forceProjectObject` (Task 4.3, tests): place new projects in a dedicated `ProjectObject` regardless of current size.
  */
-export type SubmitOptions = { limit?: CallKind; count?: number };
+export type SubmitOptions = { limit?: CallKind; count?: number; forceProjectObject?: boolean };
 
 /** What a read RPC answers a caller who is not (or no longer) a member. */
 const NOT_A_MEMBER: ReadRefusal = { error: "not_found", message: "workspace not found, or you are no longer a member of it" };
@@ -125,6 +163,8 @@ const isolateStart = new IsolateStart();
 
 /** How long an alarm job that threw waits before it is tried again. */
 const JOB_RETRY_MS = 10 * 60_000;
+/** How long a failed mirror push waits before the alarm retries it (Task 4.3). */
+const MIRROR_RETRY_MS = 10_000;
 
 async function runJob(name: string, job: () => number | null | Promise<number | null>): Promise<number | null> {
   try {
@@ -139,19 +179,31 @@ export class WorkspaceObject extends DurableObject<Env> {
   private readonly hub: Hub;
   /** Agent rate limits (decision 0008): in memory, rebuilt per agent from the last minute of `applied_tx` after a wake. */
   private readonly limiter = new AgentRateLimiter((actor, since) => recentAgentCalls(this.ctx.storage.sql, actor, since));
+  /** Hosts that received `access_outbox` rows during the current `hub.commit` call. */
+  private readonly lastAffectedHosts = new Set<ObjectName>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage, WORKSPACE_MIGRATIONS);
       // The v9 migration leaves the FTS5 backfill to the alarm. Arming here (only ever earlier) also restarts
-      // a backfill or housekeeping pass whose alarm was lost.
+      // a backfill, housekeeping pass, or mirror retry whose alarm was lost.
       const backfill = ftsBackfillNext(ctx.storage.sql);
       if (backfill !== null) await armAtOrBefore(ctx.storage, backfill);
       const hk = housekeepNext(ctx.storage.sql);
       if (hk !== null) await armAtOrBefore(ctx.storage, hk);
+      if (pendingMirrorHosts(ctx.storage.sql).length > 0) await armAtOrBefore(ctx.storage, Date.now() + MIRROR_RETRY_MS);
     });
-    this.hub = new Hub(ctx, env, (userIds, txId) => this.revokeInvitesOf(userIds, txId));
+    this.hub = new Hub(
+      ctx,
+      env,
+      (userIds, txId) => this.revokeInvitesOf(userIds, txId),
+      undefined,
+      (rows) => {
+        for (const host of enqueueMirrorChanges(this.ctx.storage.sql, rows)) this.lastAffectedHosts.add(host);
+      },
+      (actor, tx) => this.commitWorkspaceOrRoute(actor, tx, { forwardProjectHost: false }),
+    );
   }
 
   /**
@@ -173,8 +225,8 @@ export class WorkspaceObject extends DurableObject<Env> {
     return this.hub.accept(request);
   }
 
-  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    this.hub.message(ws, message, isolateStart.next());
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    await this.hub.message(ws, message, isolateStart.next());
   }
 
   override webSocketClose(ws: WebSocket): void {
@@ -194,6 +246,7 @@ export class WorkspaceObject extends DurableObject<Env> {
       await runJob("session expiry", () => this.hub.alarm()),
       await runJob("fts backfill", () => ftsBackfillStep(this.ctx.storage)),
       await runJob("housekeeping", () => this.housekeepAlarmStep()),
+      await runJob("mirror retry", () => this.mirrorRetryAlarmStep()),
     ];
     const next = wants.reduce<number | null>((min, t) => (t !== null && (min === null || t < min) ? t : min), null);
     if (next !== null) await this.ctx.storage.setAlarm(next);
@@ -255,7 +308,202 @@ export class WorkspaceObject extends DurableObject<Env> {
       const per = opts.limit === "delete" ? AGENT_DELETES_PER_MINUTE : AGENT_WRITES_PER_MINUTE;
       return { ok: false, code: "rate_limited", message: `at most ${per} ${opts.limit} transactions a minute per agent; this call needs ${count}: wait and try again` };
     }
-    return this.hub.commit(actor, parsed.data);
+    return this.commitWorkspaceOrRoute(actor, parsed.data, {
+      forwardProjectHost: true,
+      ...(opts.forceProjectObject === true ? { forceProjectObject: true } : {}),
+    });
+  }
+
+  /**
+   * Commits a transaction on `WorkspaceObject`, or forwards project-scope RPC submits to the project's
+   * dedicated `ProjectObject` (Task 4.3). Above `planLimits()` thresholds (or `forceProjectObject`),
+   * new `project.create` ops pre-initialize their own `ProjectObject` before committing.
+   */
+  private async commitWorkspaceOrRoute(
+    actor: Actor,
+    tx: Transaction,
+    opts: { forwardProjectHost: boolean; forceProjectObject?: boolean },
+  ): Promise<SocketTxResult> {
+    if (tx.projectId !== null) {
+      if (opts.forwardProjectHost) {
+        const host = this.hostOfProjectSync(tx.projectId);
+        if (host !== null) return submitToProjectHost(this.env, host, actor, tx);
+      }
+      return this.hub.commit(actor, tx);
+    }
+
+    const hostedProjectIds = await this.maybeInitProjectHosts(actor, tx, opts.forceProjectObject === true);
+    this.lastAffectedHosts.clear();
+    const res = this.hub.commit(actor, tx, hostedProjectIds.size > 0 ? { hostedProjectIds } : {});
+    if (!res.ok) {
+      this.lastAffectedHosts.clear();
+      return res;
+    }
+    if (this.lastAffectedHosts.size === 0) return res;
+    const targets = [...this.lastAffectedHosts];
+    this.lastAffectedHosts.clear();
+    const pendingHosts = await this.pushPendingMirrors(targets);
+    return pendingHosts.length > 0 ? { ...res, pendingHosts } : res;
+  }
+
+  /**
+   * When the workspace is at or above `planLimits()`'s new-project threshold (or `force` in tests),
+   * initializes a dedicated `ProjectObject` for each valid `project.create` op in `tx` (capped at `MAX_SPLIT_HOSTS`).
+   */
+  private async maybeInitProjectHosts(actor: Actor, tx: Transaction, force: boolean): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const creates = tx.ops.filter((op): op is Extract<Transaction["ops"][number], { kind: "project.create" }> => op.kind === "project.create");
+    if (creates.length === 0) return out;
+    if (!force && !this.shouldPlaceInProjectObject()) return out;
+    const role = this.roleOf(actor.userId);
+    if (role === null || !can(role, "project.manage")) return out;
+    const sql = this.ctx.storage.sql;
+    const workspaceId = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'workspace_id'").toArray()[0]?.value;
+    if (workspaceId === undefined) return out;
+
+    const existingHosts = hostedProjects(sql).length;
+    if (existingHosts >= MAX_SPLIT_HOSTS) return out;
+
+    const now = Date.now();
+    const members = this.readAllMembers();
+    const labels = this.readAllLabels();
+    const existingColors = sql.exec<{ id: string; color: LabelColor | null }>("SELECT id, color FROM projects WHERE archived_at IS NULL").toArray();
+
+    for (const op of creates) {
+      if (existingHosts + out.size >= MAX_SPLIT_HOSTS) break;
+      if (!isValidProjectKey(op.key)) continue;
+      if (sql.exec("SELECT 1 FROM projects WHERE id = ? OR key = ?", op.projectId, op.key).toArray().length > 0) continue;
+      const host = projectObjectName(workspaceId, op.projectId);
+      const color = op.color ?? defaultProjectColor(op.projectId, existingColors);
+      existingColors.push({ id: op.projectId, color });
+      const project: Project = {
+        id: op.projectId,
+        key: op.key,
+        name: op.name,
+        visibility: op.visibility,
+        createdAt: now,
+        archivedAt: null,
+        color,
+        host,
+      };
+      const workflowStates: WorkflowState[] = DEFAULT_WORKFLOW_STATES.map((s, i) => ({
+        id: crypto.randomUUID(),
+        projectId: op.projectId,
+        name: s.name,
+        category: s.category,
+        position: i,
+      }));
+      await initProjectHost(this.env, host, {
+        workspaceId,
+        project,
+        workflowStates,
+        members,
+        projectMembers: [],
+        labels,
+        mirrorSeq: 0,
+      });
+      out.set(op.projectId, host);
+    }
+    return out;
+  }
+
+  private shouldPlaceInProjectObject(): boolean {
+    const limits = planLimits(this.env.PLAN);
+    const sql = this.ctx.storage.sql;
+    if (sql.databaseSize >= limits.newProjectObjectBytes) return true;
+    const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM issues").one().n;
+    return count >= limits.newProjectObjectIssues;
+  }
+
+  private readAllMembers(): Member[] {
+    return this.ctx.storage.sql
+      .exec<{ user_id: string; role: Role; name: string; image: string | null; joined_at: number }>(
+        "SELECT user_id, role, name, image, joined_at FROM members",
+      )
+      .toArray()
+      .map((r) => ({ userId: r.user_id, role: r.role, name: r.name, image: r.image, joinedAt: r.joined_at }));
+  }
+
+  private readAllLabels(): Label[] {
+    return this.ctx.storage.sql
+      .exec<{ id: string; name: string; color: LabelColor; archived_at: number | null }>("SELECT id, name, color, archived_at FROM labels")
+      .toArray()
+      .map((r) => ({ id: r.id, name: r.name, color: r.color, archivedAt: r.archived_at }));
+  }
+
+  /** Pushes pending `access_outbox` rows to `hosts` (or all hosts with pending rows), acking on success and arming retry on failure. */
+  private async pushPendingMirrors(hosts?: ObjectName[]): Promise<ObjectName[]> {
+    const sql = this.ctx.storage.sql;
+    const targets = hosts ?? pendingMirrorHosts(sql);
+    if (targets.length === 0) return [];
+    const pending: ObjectName[] = [];
+    await Promise.all(
+      targets.map(async (host) => {
+        const delta = readMirrorDelta(sql, host, 0);
+        if (delta.rows.length === 0) return;
+        const maxSeq = delta.rows[delta.rows.length - 1]!.seq;
+        try {
+          const res = await pushMirrorAccess(this.env, host, delta.rows, delta.latestSeq);
+          if (res.seq > 0) ackMirrorHost(sql, host, res.seq);
+          if (res.seq < maxSeq) pending.push(host);
+        } catch (e) {
+          console.error(`mirror push to ${host} failed`, e);
+          pending.push(host);
+        }
+      }),
+    );
+    if (pending.length > 0) await armAtOrBefore(this.ctx.storage, Date.now() + MIRROR_RETRY_MS);
+    return pending;
+  }
+
+  private async mirrorRetryAlarmStep(): Promise<number | null> {
+    if (pendingMirrorHosts(this.ctx.storage.sql).length === 0) return null;
+    const pending = await this.pushPendingMirrors();
+    return pending.length > 0 ? Date.now() + MIRROR_RETRY_MS : null;
+  }
+
+  // ---- Split-workspace RPCs (Task 4.3, called via cross-project.ts) ----
+
+  /** All dedicated `ProjectObject` names hosted by this workspace. */
+  async projectHosts(): Promise<ObjectName[]> {
+    markRoute(this.env, "rpc projectHosts", isolateStart.next());
+    return hostedProjects(this.ctx.storage.sql).map((h) => h.host);
+  }
+
+  /** The dedicated `ProjectObject` name for `projectId`, or null when hosted here. */
+  async hostOfProject(projectId: string): Promise<ObjectName | null> {
+    markRoute(this.env, "rpc hostOfProject", isolateStart.next());
+    return this.hostOfProjectSync(projectId);
+  }
+
+  /** The dedicated `ProjectObject` name for `projectKey`, or null when hosted here (or unknown). */
+  async hostOfProjectKey(projectKey: string): Promise<ObjectName | null> {
+    markRoute(this.env, "rpc hostOfProjectKey", isolateStart.next());
+    return this.ctx.storage.sql.exec<{ host: string | null }>("SELECT host FROM projects WHERE key = ?", projectKey).toArray()[0]?.host ?? null;
+  }
+
+  /** Pulls `access_outbox` entries for `host` after `afterSeq` (used by `ProjectObject` gap-fill / lease renewal). */
+  async mirrorDelta(host: ObjectName, afterSeq: number): Promise<MirrorDeltaResponse> {
+    markRoute(this.env, "rpc mirrorDelta", isolateStart.next());
+    return readMirrorDelta(this.ctx.storage.sql, host, afterSeq);
+  }
+
+  /** Pulls specific `members` / `labels` rows by id for a `ProjectObject` that hit a missing mirror reference. */
+  async mirrorRows(req: MirrorLookupRequest): Promise<MirrorLookupResponse> {
+    markRoute(this.env, "rpc mirrorRows", isolateStart.next());
+    return lookupMirrorRows(this.ctx.storage.sql, req);
+  }
+
+  /** Receives a batch of notifications from a `ProjectObject`'s `notify_outbox`, idempotently by `(host, seq)`. */
+  async receiveNotifications(host: ObjectName, entries: NotifyOutboxEntry[]): Promise<{ appliedSeq: number }> {
+    markRoute(this.env, "rpc receiveNotifications", isolateStart.next());
+    const { appliedSeq, written } = applyHostNotifications(this.ctx.storage, host, entries);
+    if (written.length > 0) this.hub.pushDeliveredNotifications(written);
+    return { appliedSeq };
+  }
+
+  private hostOfProjectSync(projectId: string): ObjectName | null {
+    return this.ctx.storage.sql.exec<{ host: string | null }>("SELECT host FROM projects WHERE id = ?", projectId).toArray()[0]?.host ?? null;
   }
 
   /**
@@ -423,7 +671,7 @@ export class WorkspaceObject extends DurableObject<Env> {
     const storage = this.ctx.storage;
     const now = Date.now();
     const txId = `invite:${crypto.randomUUID()}`;
-    const change = storage.transactionSync(() => {
+    const result = storage.transactionSync(() => {
       const db = new CountingSql(storage.sql);
       if (db.first("SELECT 1 AS x FROM members WHERE user_id = ?", m.userId)) return null;
       // Removed moments ago: the accept may have read the D1 directory before the removal (final review A-I1).
@@ -436,12 +684,15 @@ export class WorkspaceObject extends DurableObject<Env> {
       const member: Member = { userId: m.userId, role: m.role, name: m.name, image: m.image, joinedAt: now };
       upsertMember(storage.sql, member);
       if (removed !== undefined) db.all("DELETE FROM removed_members WHERE user_id = ?", m.userId);
-      return logInsert(db, txId, { userId: m.userId, via: null }, "member", member, now);
+      const change = logInsert(db, txId, { userId: m.userId, via: null }, "member", member, now);
+      const affected = enqueueMirrorChanges(storage.sql, [{ table: "members", userId: m.userId }]);
+      return { change, affected };
     });
-    if (change === null) return { added: false, refused: false };
-    if (change === "refused") return { added: false, refused: true };
-    if ("removedAt" in change) return { added: false, refused: true, removedAt: change.removedAt };
-    this.hub.publish(txId, [change], [{ table: "members", userId: m.userId }]);
+    if (result === null) return { added: false, refused: false };
+    if (result === "refused") return { added: false, refused: true };
+    if ("removedAt" in result) return { added: false, refused: true, removedAt: result.removedAt };
+    this.hub.publish(txId, [result.change], [{ table: "members", userId: m.userId }]);
+    if (result.affected.length > 0) await this.pushPendingMirrors(result.affected);
     return { added: true, refused: false };
   }
 
@@ -462,10 +713,13 @@ export class WorkspaceObject extends DurableObject<Env> {
       const db = new CountingSql(storage.sql);
       const member = db.first<{ role: Role }>("SELECT role FROM members WHERE user_id = ?", userId);
       if (member === undefined || member.role === "owner") return null;
-      return removeMemberRows(db, txId, { userId, via: null }, userId, now);
+      const res = removeMemberRows(db, txId, { userId, via: null }, userId, now);
+      const affected = enqueueMirrorChanges(storage.sql, res.mirrored);
+      return { ...res, affected };
     });
     if (removed === null) return false;
     this.hub.publish(txId, removed.changes, removed.mirrored);
+    if (removed.affected.length > 0) await this.pushPendingMirrors(removed.affected);
     return true;
   }
 
@@ -541,10 +795,13 @@ export class WorkspaceObject extends DurableObject<Env> {
     markRoute(this.env, "rpc devAddMember", isolateStart.next());
     this.requireInitialized();
     if (!upsertDevMember(this.ctx.storage, member)) return false;
-    this.onMirrorChanged([
+    const mirrored: MirrorRow[] = [
       { table: "members", userId: member.userId },
       ...member.projectIds.map((projectId): MirrorRow => ({ table: "project_members", userId: member.userId, projectId })),
-    ]);
+    ];
+    const affected = enqueueMirrorChanges(this.ctx.storage.sql, mirrored);
+    this.onMirrorChanged(mirrored);
+    if (affected.length > 0) await this.pushPendingMirrors(affected);
     return true;
   }
 

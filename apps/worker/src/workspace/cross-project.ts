@@ -4,9 +4,18 @@
 // across projects is merged here. It runs no SQL. In Phase 1 a workspace is one object, so every
 // function is a pass-through to that object; Phase 4 routes projects to their own objects.
 import { SEARCH_MAX_OFFSET, SEARCH_PAGE_SIZE, type FacetField, type QueryNode } from "@filigree/query";
-import { workspaceObjectName, type Actor, type ObjectName, type Transaction } from "@filigree/sync";
+import { projectObjectName, workspaceObjectName, type Actor, type ObjectName, type Transaction } from "@filigree/sync";
 import type { Env } from "../env";
+import type { ProjectObject } from "../project/object";
 import type { ApplyResult } from "./apply";
+import type {
+  AccessOutboxEntry,
+  MirrorDeltaResponse,
+  MirrorLookupRequest,
+  MirrorLookupResponse,
+  NotifyOutboxEntry,
+  ProjectInitOptions,
+} from "./mirror";
 import type { DownloadTarget, SubmitOptions, UploadTarget, WorkspaceObject } from "./object";
 import type {
   IssueByKeyOptions,
@@ -33,48 +42,168 @@ import {
   type SearchRefusal,
 } from "./search";
 
-type Bindings = Pick<Env, "WORKSPACE">;
+type Bindings = Pick<Env, "WORKSPACE"> & Partial<Pick<Env, "PROJECT">>;
+export type HostStub = DurableObjectStub<WorkspaceObject> | DurableObjectStub<ProjectObject>;
+
+/** Free plan allows 50 subrequests per invocation: cap active split hosts per workspace at 40 (Task 4.3/4.4). */
+export const MAX_SPLIT_HOSTS = 40;
 
 /** The workspace's own object. */
 export function workspaceStub(env: Bindings, workspaceId: string): DurableObjectStub<WorkspaceObject> {
   return env.WORKSPACE.getByName(workspaceObjectName(workspaceId));
 }
 
-/** The object that hosts `object`. Phase 1: only the workspace object exists. */
-export function hostStub(env: Bindings, workspaceId: string, object: ObjectName): DurableObjectStub<WorkspaceObject> {
-  if (object !== workspaceObjectName(workspaceId)) {
-    throw new Error(`unknown sync object ${object} for workspace ${workspaceId}`);
+/** Whether `object` is a valid sync object name for `workspaceId` (either the workspace itself or `<workspaceId>:<projectId>`). */
+export function isWorkspaceObject(workspaceId: string, object: ObjectName): boolean {
+  if (object === workspaceObjectName(workspaceId)) return true;
+  if (!object.startsWith(`${workspaceId}:`)) return false;
+  const projectId = object.slice(workspaceId.length + 1);
+  return projectId.length > 0 && !projectId.includes(":");
+}
+
+/** The object that hosts `object` (`WorkspaceObject` or a dedicated `ProjectObject`). */
+export function hostStub(env: Bindings, workspaceId: string, object: ObjectName): HostStub {
+  if (object === workspaceObjectName(workspaceId)) return workspaceStub(env, workspaceId);
+  if (isWorkspaceObject(workspaceId, object) && env.PROJECT !== undefined) {
+    return env.PROJECT.getByName(object);
   }
-  return workspaceStub(env, workspaceId);
+  throw new Error(`unknown sync object ${object} for workspace ${workspaceId}`);
 }
 
-/** The object that hosts `projectId` (where its transactions commit). Phase 1: the workspace object. */
-export function projectHostStub(env: Bindings, workspaceId: string, projectId: string): DurableObjectStub<WorkspaceObject> {
-  void projectId; // Task 4.3 routes a split project to its own object.
-  return workspaceStub(env, workspaceId);
+/** Direct stub for a dedicated `ProjectObject` by its full `ObjectName` (`<workspaceId>:<projectId>`). */
+function projectStubByName(env: Bindings, host: ObjectName): DurableObjectStub<ProjectObject> {
+  if (env.PROJECT === undefined) throw new Error("PROJECT binding is not configured");
+  return env.PROJECT.getByName(host);
 }
 
-/** Where `userId` may upload a file for `issueId` (Task 2.3). Phase 1: the workspace object answers; Task 4.3 asks the issue's host. */
-export function uploadTarget(env: Bindings, workspaceId: string, userId: string, issueId: string): Promise<UploadTarget> {
-  return workspaceStub(env, workspaceId).uploadTarget(userId, issueId);
+/** The object that hosts `projectId` (resolves via `projects.host`, defaulting to the workspace object). */
+export async function projectHostStub(env: Bindings, workspaceId: string, projectId: string): Promise<HostStub> {
+  if (env.PROJECT === undefined) return workspaceStub(env, workspaceId);
+  const host = await workspaceStub(env, workspaceId).hostOfProject(projectId);
+  return host === null ? workspaceStub(env, workspaceId) : hostStub(env, workspaceId, host);
+}
+
+/** Where `userId` may upload a file for `issueId` (Task 2.3/4.3): checks the issue's host. */
+export async function uploadTarget(
+  env: Bindings,
+  workspaceId: string,
+  userId: string,
+  issueId: string,
+  projectId?: string,
+): Promise<UploadTarget> {
+  if (projectId !== undefined) {
+    const stub = await projectHostStub(env, workspaceId, projectId);
+    return stub.uploadTarget(userId, issueId);
+  }
+  const primary = await workspaceStub(env, workspaceId).uploadTarget(userId, issueId);
+  if (primary.ok || primary.code === "forbidden" || env.PROJECT === undefined) return primary;
+  const hosts = await workspaceStub(env, workspaceId).projectHosts();
+  for (const host of hosts) {
+    const res = await projectStubByName(env, host).uploadTarget(userId, issueId);
+    if (res.ok || res.code === "forbidden") return res;
+  }
+  return primary;
 }
 
 /**
- * The attachment `userId` may download, or null (Task 2.3). Phase 1: the workspace object answers; after
- * a split, Task 4.3 routes the lookup to the attachment's host.
+ * The attachment `userId` may download, or null (Task 2.3/4.3). With `projectId` (`?p=<projectId>`), routes
+ * directly to that project's host; otherwise checks the workspace object.
  */
-export function downloadTarget(env: Bindings, workspaceId: string, userId: string, attachmentId: string): Promise<DownloadTarget | null> {
-  return workspaceStub(env, workspaceId).downloadTarget(userId, attachmentId);
+export async function downloadTarget(
+  env: Bindings,
+  workspaceId: string,
+  userId: string,
+  attachmentId: string,
+  projectId?: string,
+): Promise<DownloadTarget | null> {
+  if (projectId !== undefined) {
+    const stub = await projectHostStub(env, workspaceId, projectId);
+    return stub.downloadTarget(userId, attachmentId);
+  }
+  const primary = await workspaceStub(env, workspaceId).downloadTarget(userId, attachmentId);
+  if (primary !== null || env.PROJECT === undefined) return primary;
+  const hosts = await workspaceStub(env, workspaceId).projectHosts();
+  for (const host of hosts) {
+    const hit = await projectStubByName(env, host).downloadTarget(userId, attachmentId);
+    if (hit !== null) return hit;
+  }
+  return null;
 }
 
-/** Calls `fn` once per object that hosts part of the workspace. Phase 1: once, for the workspace object. */
+/** Calls `fn` in parallel once per object that hosts part of the workspace (workspace object + dedicated project objects, capped at MAX_SPLIT_HOSTS). */
 export async function forEachHost<T>(
   env: Bindings,
   workspaceId: string,
-  fn: (stub: DurableObjectStub<WorkspaceObject>, object: ObjectName) => Promise<T>,
+  fn: (stub: HostStub, object: ObjectName) => Promise<T>,
 ): Promise<T[]> {
-  return [await fn(workspaceStub(env, workspaceId), workspaceObjectName(workspaceId))];
+  const wsName = workspaceObjectName(workspaceId);
+  const ws = workspaceStub(env, workspaceId);
+  if (env.PROJECT === undefined) return [await fn(ws, wsName)];
+  const rows = await ws.projectHosts();
+  const extraHosts = [...new Set(rows.filter((h) => h !== wsName))].slice(0, MAX_SPLIT_HOSTS - 1);
+  if (extraHosts.length === 0) return [await fn(ws, wsName)];
+  return Promise.all([fn(ws, wsName), ...extraHosts.map((h) => fn(projectStubByName(env, h), h))]);
 }
+
+// ---- Mirror & ProjectObject lifecycle helpers (decision 0004 rule 3: only cross-project.ts holds DO stubs) ----
+
+export function initProjectHost(env: Bindings, host: ObjectName, opts: ProjectInitOptions): Promise<{ ok: true }> {
+  return projectStubByName(env, host).initProject(opts);
+}
+
+export function pushMirrorAccess(
+  env: Bindings,
+  host: ObjectName,
+  entries: AccessOutboxEntry[],
+  latestSeq: number,
+): Promise<{ seq: number }> {
+  return projectStubByName(env, host).syncAccess(entries, latestSeq);
+}
+
+export function fetchMirrorDelta(
+  env: Bindings,
+  workspaceId: string,
+  host: ObjectName,
+  afterSeq: number,
+): Promise<MirrorDeltaResponse> {
+  return workspaceStub(env, workspaceId).mirrorDelta(host, afterSeq);
+}
+
+export function fetchMirrorRows(
+  env: Bindings,
+  workspaceId: string,
+  req: MirrorLookupRequest,
+): Promise<MirrorLookupResponse> {
+  return workspaceStub(env, workspaceId).mirrorRows(req);
+}
+
+export function pushHostNotifications(
+  env: Bindings,
+  workspaceId: string,
+  host: ObjectName,
+  entries: NotifyOutboxEntry[],
+): Promise<{ appliedSeq: number }> {
+  return workspaceStub(env, workspaceId).receiveNotifications(host, entries);
+}
+
+export function submitToProjectHost(env: Bindings, host: ObjectName, actor: Actor, tx: Transaction): Promise<ApplyResult> {
+  return projectStubByName(env, host).submit(actor, tx);
+}
+
+/** Helper to parse the project key prefix from an issue key (`WEB-12` -> `WEB`). */
+function projectKeyFromIssueKey(key: string): string | null {
+  const dash = key.trim().indexOf("-");
+  return dash > 0 ? key.trim().slice(0, dash).toUpperCase() : null;
+}
+
+async function hostForProjectKey(env: Bindings, workspaceId: string, projectKey: string | null): Promise<HostStub> {
+  const ws = workspaceStub(env, workspaceId);
+  if (projectKey === null || env.PROJECT === undefined) return ws;
+  const host = await ws.hostOfProjectKey(projectKey);
+  return host === null ? ws : hostStub(env, workspaceId, host);
+}
+
+export { projectObjectName };
 
 // Search (Task 3.6). One RPC per host, merged here; with one host (Phase 3) the merge passes its page through.
 // Structured pages merge by `updated_at DESC, id`, exactly; free-text pages by rank (lower first), which is
@@ -95,7 +224,7 @@ export type SearchPositions = Record<string, HostCursor | null>;
 const SEARCH_CURSOR_VERSION = 1;
 /** Longer cursors are refused unread (one host's position is under 100 characters). */
 const SEARCH_CURSOR_MAX_LENGTH = 4_096;
-const SEARCH_CURSOR_MAX_HOSTS = 64;
+const SEARCH_CURSOR_MAX_HOSTS = MAX_SPLIT_HOSTS;
 /** An `ObjectName` (`@filigree/sync`): a workspace id, or `<workspaceId>:<projectId>` after a split. */
 const OBJECT_NAME = /^[A-Za-z0-9-]{1,64}(?::[A-Za-z0-9-]{1,64})?$/;
 
@@ -286,23 +415,27 @@ export function moveIssue(env: Bindings, workspaceId: string, actor: Actor, tx: 
   return workspaceStub(env, workspaceId).submit(actor, tx, opts);
 }
 
-export function issueByKey(env: Bindings, workspaceId: string, userId: string, key: string, opts: IssueByKeyOptions = {}): Promise<IssueDetail | ReadRefusal> {
-  return workspaceStub(env, workspaceId).issueByKey(userId, key, opts);
+export async function issueByKey(env: Bindings, workspaceId: string, userId: string, key: string, opts: IssueByKeyOptions = {}): Promise<IssueDetail | ReadRefusal> {
+  const stub = await hostForProjectKey(env, workspaceId, projectKeyFromIssueKey(key));
+  return stub.issueByKey(userId, key, opts);
 }
 
-/** Task 4.1: on-demand issue detail and paged comments/activity. Task 4.3 routes to the project's host. */
-export function issueHistory(
+/** Task 4.1/4.3: on-demand issue detail and paged comments/activity routed to the project's host. */
+export async function issueHistory(
   env: Bindings,
   workspaceId: string,
   userId: string,
   key: string,
   opts: IssueHistoryOptions = {},
 ): Promise<IssueHistoryPage | ReadRefusal> {
-  return workspaceStub(env, workspaceId).issueHistory(userId, key, opts);
+  const stub = await hostForProjectKey(env, workspaceId, projectKeyFromIssueKey(key));
+  return stub.issueHistory(userId, key, opts);
 }
 
-export function lookup(env: Bindings, workspaceId: string, userId: string, q: Lookup): Promise<Resolved | ReadRefusal> {
-  return workspaceStub(env, workspaceId).lookup(userId, q);
+export async function lookup(env: Bindings, workspaceId: string, userId: string, q: Lookup): Promise<Resolved | ReadRefusal> {
+  const projectKey = q.projectKey ?? (q.issueKey ? projectKeyFromIssueKey(q.issueKey) : null);
+  const stub = await hostForProjectKey(env, workspaceId, projectKey);
+  return stub.lookup(userId, q);
 }
 
 export function listProjects(env: Bindings, workspaceId: string, userId: string, cursor: string | null): Promise<ListPage<ProjectView> | ReadRefusal> {
@@ -317,14 +450,25 @@ export function listMembers(env: Bindings, workspaceId: string, userId: string, 
   return workspaceStub(env, workspaceId).listMembers(userId, cursor);
 }
 
-export function listWorkflowStates(
+export async function listWorkflowStates(
   env: Bindings,
   workspaceId: string,
   userId: string,
   projectKey: string | null,
   cursor: string | null,
 ): Promise<ListPage<StateView> | ReadRefusal> {
-  return workspaceStub(env, workspaceId).listWorkflowStates(userId, projectKey, cursor);
+  if (projectKey !== null) {
+    const stub = await hostForProjectKey(env, workspaceId, projectKey);
+    return stub.listWorkflowStates(userId, projectKey, cursor);
+  }
+  const pages = await forEachHost<ListPage<StateView> | ReadRefusal>(env, workspaceId, async (stub) => stub.listWorkflowStates(userId, null, cursor));
+  const items: StateView[] = [];
+  for (const p of pages) {
+    if ("error" in p) return p;
+    items.push(...p.items);
+  }
+  items.sort((a, b) => a.projectKey.localeCompare(b.projectKey) || a.position - b.position || a.id.localeCompare(b.id));
+  return { items, next: null };
 }
 
 /** Task 4.2: runs one housekeeping step on every host of `workspaceId`. */

@@ -112,6 +112,11 @@ export type ApplyOptions = {
    * the UI. Default false.
    */
   attachments?: boolean;
+  /**
+   * Dedicated `ProjectObject` host names pre-initialized for `project.create` ops in this transaction
+   * (Task 4.3, decision 0004/0009): keyed by `projectId`.
+   */
+  hostedProjectIds?: ReadonlyMap<string, string>;
 };
 
 type Created = { issueId: string; key: string };
@@ -299,7 +304,7 @@ export function applyTransaction(
       const role = member.role as Role;
       const { changes, created, invitersDemoted, notify, read, removedAttachments } =
         tx.projectId === null
-          ? applyWorkspaceOps(db, actor, role, tx, now, onMirrorChanged)
+          ? applyWorkspaceOps(db, actor, role, tx, now, onMirrorChanged, options)
           : applyProjectOps(db, actor, role, tx.projectId, tx, now, options);
 
       // (7) Record the transaction for replay. A transaction that changed nothing (removing a label the
@@ -421,6 +426,7 @@ function applyWorkspaceOps(
   tx: Transaction,
   now: number,
   onMirrorChanged: (rows: MirrorRow[]) => void,
+  options: ApplyOptions = {},
 ): Applied {
   const changes: LoggedChange[] = [];
   const mirrored: MirrorRow[] = [];
@@ -513,6 +519,7 @@ function applyWorkspaceOps(
         checkProjectKey(db, at, op.key, op.projectId);
         const color =
           op.color ?? defaultProjectColor(op.projectId, db.all<{ id: string; color: LabelColor | null }>("SELECT id, color FROM projects WHERE archived_at IS NULL"));
+        const host = options.hostedProjectIds?.get(op.projectId) ?? null;
         const project: Project = {
           id: op.projectId,
           key: op.key,
@@ -521,6 +528,7 @@ function applyWorkspaceOps(
           createdAt: now,
           archivedAt: null,
           color,
+          host,
         };
         changes.push(...createProject(db, tx.id, actor, project, now));
         mirrored.push({ table: "projects", projectId: project.id });
@@ -803,11 +811,14 @@ export function appendChanges(db: CountingSql, txId: string, actor: Actor, chang
  * `DEFAULT_WORKFLOW_STATES` order. Returns the changes, the project's first.
  */
 export function createProject(db: CountingSql, txId: string, actor: Actor, project: Project, now: number): Change[] {
-  insertEntity(db, "project", project);
-  const changes = [logInsert(db, txId, actor, "project", project, now)];
-  db.all("INSERT INTO counters (project_id, issue_counter) VALUES (?, 0)", project.id);
+  const row: Project = { ...project, host: project.host ?? null };
+  insertEntity(db, "project", row);
+  const changes = [logInsert(db, txId, actor, "project", row, now)];
+  // When hosted in a dedicated `ProjectObject` (Task 4.3), that object owns `counters` and `workflow_states`.
+  if (row.host !== null) return changes;
+  db.all("INSERT INTO counters (project_id, issue_counter) VALUES (?, 0)", row.id);
   DEFAULT_WORKFLOW_STATES.forEach((s, position) => {
-    const state: WorkflowState = { id: crypto.randomUUID(), projectId: project.id, ...s, position };
+    const state: WorkflowState = { id: crypto.randomUUID(), projectId: row.id, ...s, position };
     insertEntity(db, "workflow_state", state);
     changes.push(logInsert(db, txId, actor, "workflow_state", state, now));
   });
@@ -904,11 +915,15 @@ function applyProjectOps(
   now: number,
   options: ApplyOptions,
 ): Applied {
-  const project = db.first<{ key: string; visibility: "workspace" | "private" }>(
-    "SELECT key, visibility FROM projects WHERE id = ?",
+  const project = db.first<{ key: string; visibility: "workspace" | "private"; host: string | null }>(
+    "SELECT key, visibility, host FROM projects WHERE id = ?",
     projectId,
   );
   if (!project) throw new Reject("not_found", `project ${projectId} not found`);
+  const roleRow = db.first<{ value: string }>("SELECT value FROM meta WHERE key = 'role'");
+  if ((roleRow?.value ?? "workspace") === "workspace" && project.host !== null) {
+    throw new Reject("moved", `project ${projectId} is hosted by ${project.host}`);
+  }
   const inProject =
     project.visibility === "private" &&
     db.first("SELECT 1 AS x FROM project_members WHERE project_id = ? AND user_id = ?", projectId, actor.userId) !==

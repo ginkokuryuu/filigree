@@ -174,7 +174,7 @@ describe("server messages", () => {
     expect(roundTrip(parseServerMessage, m)).toEqual(m);
   });
   it("rejects an unknown reject code", () => {
-    expect(() => parseServerMessage(JSON.stringify({ t: "reject", txId: "x", code: "moved", message: "" }))).toThrow(
+    expect(() => parseServerMessage(JSON.stringify({ t: "reject", txId: "x", code: "bogus", message: "" }))).toThrow(
       ZodError,
     );
   });
@@ -738,7 +738,20 @@ describe("Task 3.10: issue.move and the op tags", () => {
     expect(TX_MAX_CREATES).toBeLessThanOrEqual(TX_MAX_OPS);
   });
 
-  it("the protocol version moved on for issue.move", () => {
-    expect(PROTOCOL_VERSION).toBe(9);
+  it("the protocol version moved on for issue.move and Task 4.3 split hosts", () => {
+    expect(PROTOCOL_VERSION).toBe(10);
+    expect(parseServerMessage(JSON.stringify({ t: "reject", txId: "x", code: "moved", message: "project moved" }))).toEqual({
+      t: "reject",
+      txId: "x",
+      code: "moved",
+      message: "project moved",
+    });
+    expect(parseServerMessage(JSON.stringify({ t: "ack", txId: "x", syncId: 1, created: [], pendingHosts: ["p:w:1"] }))).toEqual({
+      t: "ack",
+      txId: "x",
+      syncId: 1,
+      created: [],
+      pendingHosts: ["p:w:1"],
+    });
   });
 });

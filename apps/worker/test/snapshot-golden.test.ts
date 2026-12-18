@@ -201,13 +201,13 @@ async function sha256(pages: readonly Uint8Array[]): Promise<string> {
   return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// [case, pages, bytes, SHA-256 of the pages joined by "\n"], recorded for Task 4.1 partial sync (at GOLDEN_NOW).
+// [case, pages, bytes, SHA-256 of the pages joined by "\n"], recorded for Task 4.3 (projects.host column, at GOLDEN_NOW).
 const GOLDEN: Record<string, [pages: number, bytes: number, sha256: string]> = {
-  owner: [16, 1423879, "eb35d25fb41f1213dea0158761a8dbba1183ee4998e80b5ae818ce10a753ac4f"],
-  "member with a private project": [16, 1423892, "e7841da32b0da468e16aec7d0e02109578a6b2bcfe7621a4c65c25ccc4671315"],
-  viewer: [13, 1068904, "9eb3bfb9f99c64b538202594276fb940c3a236eee9aae3a199e55f8f26e3cbea"],
-  "owner, projects filter": [9, 356135, "eaa828450fdf7feb34e8deedf1120dc1119526b857f28ccc28d0e0162deb0e48"],
-  "member, projects filter": [13, 1067140, "1b184e146a16f94dee3766066179b486a103819c2e14679ed84259c9a40aaad5"],
+  owner: [16, 1423903, "d934eabe464c3dda5b78e92b059710c79af27d06c1159a0ce6c910063916b57d"],
+  "member with a private project": [16, 1423916, "0d1061ed68baf4deaf69978e44885934258225e03ac2c29efb5d0cdae5298765"],
+  viewer: [13, 1068916, "8cc717d28f9b3ee81ba9629e2d56c8ed9c91724dede9b9abbf437edffe0d6769"],
+  "owner, projects filter": [9, 356147, "0eaa5d7332c63a892f27525051225b97c860c95aec63a9e9c2a7f1e724dc51b4"],
+  "member, projects filter": [13, 1067152, "95c0cee87c301acceff9fe543aed670124cc2e954aec91032228ad7da8225885"],
   "owner, project object": [16, 1421156, "fe6c14e31f909d7de833066ebe2b9f5c8dd592f1efacc2fb4689b7158c2eaa04"],
 };
 

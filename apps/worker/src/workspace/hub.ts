@@ -14,6 +14,7 @@ import {
   describeZodError,
   isOutdatedHello,
   decodeClientMessage,
+  projectObjectName,
   rejectableTxId,
   workspaceObjectName,
   type Actor,
@@ -27,8 +28,18 @@ import type { Env } from "../env";
 import { txLog } from "../log";
 import { quotaStub } from "../quota/stub";
 import { markRoute, type Start, type TraceEnv } from "../route-mark";
-import { applyTransaction, audienceColumn, reaches, type ApplyResult, type LoggedChange, type MirrorRow, type RemovedAttachment } from "./apply";
-import { unreadCount, visibleFilter, writeNotifications } from "./notify";
+import {
+  applyTransaction,
+  audienceColumn,
+  reaches,
+  type ApplyOptions,
+  type ApplyResult,
+  type LoggedChange,
+  type MirrorRow,
+  type RemovedAttachment,
+} from "./apply";
+import { enqueueNotifyOutbox, type NotifyDeliveryItem } from "./mirror";
+import { planNotifications, unreadCount, visibleFilter, writeNotifications } from "./notify";
 import { ENTITY_COLUMNS, rowToEntity, type ColumnRow } from "./rows";
 import { listProjects, visibleProjectIds, type ProjectVisibility } from "./visibility";
 
@@ -90,6 +101,8 @@ const byteLength = (s: string): number => encoder.encode(s).byteLength;
 /** The largest possible `changes` envelope (everything but the changes and their separating commas). */
 const ENVELOPE_MAX_BYTES = byteLength(`{"t":"changes","changes":[],"more":false,"upTo":${Number.MAX_SAFE_INTEGER}}`);
 
+export type SocketTxResult = ApplyResult & { pendingHosts?: string[] };
+
 export class Hub {
   /**
    * `traceEnv`: the object's env, read for `TRACE_ROUTES` (route-mark.ts), and for `FILES` and `QUOTA`
@@ -100,6 +113,9 @@ export class Hub {
     private readonly ctx: DurableObjectState,
     private readonly traceEnv: HubEnv,
     private readonly onInvitersDemoted: (userIds: string[], txId: string) => void = () => {},
+    private readonly onNotifyOutbox?: () => void,
+    private readonly onMirrorOutbox?: (rows: MirrorRow[]) => void,
+    private readonly onSocketTx?: (actor: Actor, tx: Transaction) => Promise<SocketTxResult>,
   ) {
     // Keep-alives are answered without waking the object (1.11 sends them).
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(KEEPALIVE_PING, KEEPALIVE_PONG));
@@ -138,7 +154,7 @@ export class Hub {
   }
 
   /** `start`: the object isolate's cold/warm flag for this invocation, for its route mark (route-mark.ts). */
-  message(ws: WebSocket, raw: string | ArrayBuffer, start: Start): void {
+  message(ws: WebSocket, raw: string | ArrayBuffer, start: Start): void | Promise<void> {
     // A socket the server already closed (4401, 4403, 4426, 1007) gets nothing more done for it.
     if (ws.readyState !== WebSocket.OPEN) return;
     // Decoded once: a frame that fails is asked about (outdated hello? a tx to answer?) from its parsed value.
@@ -211,15 +227,26 @@ export class Hub {
    * apply and broadcast, so a later transaction never broadcasts before an earlier one. Every line it
    * logs, then or after the commit, names the transaction (`txLog`).
    */
-  commit(actor: Actor, tx: Transaction): ApplyResult {
+  commit(actor: Actor, tx: Transaction, extraOptions: Pick<ApplyOptions, "hostedProjectIds"> = {}): ApplyResult {
     // Deferred to after the commit, so a rejected (rolled back) transaction never changes visibility.
     const mirrored: MirrorRow[] = [];
     const now = Date.now();
     let result: ApplyResult;
     try {
-      result = applyTransaction(this.ctx.storage, actor, tx, now, (rows) => mirrored.push(...rows), {
-        attachments: this.traceEnv.FILES !== undefined,
-      });
+      result = applyTransaction(
+        this.ctx.storage,
+        actor,
+        tx,
+        now,
+        (rows) => {
+          mirrored.push(...rows);
+          this.onMirrorOutbox?.(rows);
+        },
+        {
+          attachments: this.traceEnv.FILES !== undefined,
+          ...(extraOptions.hostedProjectIds !== undefined ? { hostedProjectIds: extraOptions.hostedProjectIds } : {}),
+        },
+      );
     } catch (e) {
       // Not a reject (a bug, a constraint failure): the transaction rolled back. Answer it anyway, as a
       // permanent reject, or the client would wait out its answer deadline and resend it forever.
@@ -289,8 +316,19 @@ export class Hub {
     const projectsOnce = () => (projects ??= listProjects(this.sql));
     if (result.notify.length > 0) {
       try {
-        const { byUser } = writeNotifications(this.ctx.storage, actor, result.notify, now);
-        for (const [userId, items] of byUser) this.pushNotifications(userId, { items }, projectsOnce);
+        if (this.onNotifyOutbox !== undefined) {
+          // ProjectObject: write to `notify_outbox` and let the host push to WorkspaceObject (decision 0004).
+          const items = planNotifications(this.sql, actor, result.notify, now);
+          if (items.length > 0) {
+            this.ctx.storage.transactionSync(() => {
+              enqueueNotifyOutbox(this.sql, items);
+            });
+            this.onNotifyOutbox();
+          }
+        } else {
+          const { byUser } = writeNotifications(this.ctx.storage, actor, result.notify, now);
+          for (const [userId, items] of byUser) this.pushNotifications(userId, { items }, projectsOnce);
+        }
       } catch (e) {
         console.error(txLog("writing notifications after a commit failed", txId), e);
       }
@@ -301,6 +339,23 @@ export class Hub {
       } catch (e) {
         console.error(txLog("pushing read notifications failed", txId), e);
       }
+    }
+  }
+
+  /** Pushes notifications delivered from a ProjectObject's `notify_outbox` to connected recipients (Task 4.3). */
+  pushDeliveredNotifications(items: readonly NotifyDeliveryItem[]): void {
+    if (items.length === 0) return;
+    let projects: ProjectVisibility[] | undefined;
+    const projectsOnce = () => (projects ??= listProjects(this.sql));
+    const byUser = new Map<string, Extract<ServerMessage, { t: "notifications" }>["items"]>();
+    for (const i of items) {
+      const n = { id: i.id, createdAt: i.createdAt, projectId: i.projectId, issueId: i.issueId, kind: i.kind, actor: i.actor, readAt: null };
+      const list = byUser.get(i.userId);
+      if (list === undefined) byUser.set(i.userId, [n]);
+      else list.push(n);
+    }
+    for (const [userId, list] of byUser) {
+      if (list) this.pushNotifications(userId, { items: list }, projectsOnce);
     }
   }
 
@@ -443,8 +498,24 @@ export class Hub {
     send(ws, { t: "resnapshot" });
   }
 
-  private txFromSocket(ws: WebSocket, att: SocketAttachment, tx: Transaction): void {
-    const result = this.commit({ userId: att.userId, via: null }, tx);
+  private txFromSocket(ws: WebSocket, att: SocketAttachment, tx: Transaction): void | Promise<void> {
+    const actor: Actor = { userId: att.userId, via: null };
+    if (this.onSocketTx !== undefined) {
+      return this.onSocketTx(actor, tx).then((result) => {
+        if (result.ok) {
+          send(ws, {
+            t: "ack",
+            txId: tx.id,
+            syncId: result.syncId,
+            created: result.created,
+            ...(result.pendingHosts && result.pendingHosts.length > 0 ? { pendingHosts: result.pendingHosts } : {}),
+          });
+        } else {
+          send(ws, { t: "reject", txId: tx.id, code: result.code, message: result.message });
+        }
+      });
+    }
+    const result = this.commit(actor, tx);
     if (result.ok) {
       send(ws, { t: "ack", txId: tx.id, syncId: result.syncId, created: result.created });
     } else {
@@ -566,17 +637,23 @@ export class Hub {
   /** The log's end, its pruned floor and this object's name, in one statement over object-local tables. */
   private position(): { current: number; floor: number; object: string } {
     const row = this.sql
-      .exec<{ current: number; floor: string | null; workspace_id: string | null }>(
+      .exec<{ current: number; floor: string | null; workspace_id: string | null; role: string | null; project_id: string | null }>(
         `SELECT (SELECT COALESCE(MAX(sync_id), 0) FROM sync_log) AS current,
                 (SELECT value FROM meta WHERE key = 'pruned_floor') AS floor,
-                (SELECT value FROM meta WHERE key = 'workspace_id') AS workspace_id`,
+                (SELECT value FROM meta WHERE key = 'workspace_id') AS workspace_id,
+                (SELECT value FROM meta WHERE key = 'role') AS role,
+                (SELECT value FROM meta WHERE key = 'project_id') AS project_id`,
       )
       .one();
     return {
       current: row.current,
       floor: Number(row.floor ?? "0"),
-      // Phase 1: every object is a workspace object. Phase 4 names project objects from `meta.role`.
-      object: row.workspace_id === null ? "" : workspaceObjectName(row.workspace_id),
+      object:
+        row.workspace_id === null
+          ? ""
+          : row.role === "project" && row.project_id !== null
+            ? projectObjectName(row.workspace_id, row.project_id)
+            : workspaceObjectName(row.workspace_id),
     };
   }
 

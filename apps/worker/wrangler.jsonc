@@ -11,6 +11,8 @@
   "durable_objects": {
     "bindings": [
       { "name": "WORKSPACE", "class_name": "WorkspaceObject" },
+      // Dedicated per-project objects created above `planLimits()`'s threshold (Task 4.3).
+      { "name": "PROJECT", "class_name": "ProjectObject" },
       // The deployment's one quota object (Task 2.3): the counters behind the attachment caps.
       { "name": "QUOTA", "class_name": "QuotaObject" }
     ]
@@ -19,7 +21,8 @@
   // only the new tag would not match the deployed `v1`.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] },
-    { "tag": "v2", "new_sqlite_classes": ["QuotaObject"] }
+    { "tag": "v2", "new_sqlite_classes": ["QuotaObject"] },
+    { "tag": "v3", "new_sqlite_classes": ["ProjectObject"] }
   ],
   "d1_databases": [
     {
@@ -67,6 +70,7 @@
       "durable_objects": {
         "bindings": [
           { "name": "WORKSPACE", "class_name": "WorkspaceObject" },
+          { "name": "PROJECT", "class_name": "ProjectObject" },
           { "name": "QUOTA", "class_name": "QuotaObject" }
         ]
       },
@@ -100,6 +104,7 @@
       "durable_objects": {
         "bindings": [
           { "name": "WORKSPACE", "class_name": "WorkspaceObject" },
+          { "name": "PROJECT", "class_name": "ProjectObject" },
           { "name": "QUOTA", "class_name": "QuotaObject" }
         ]
       },

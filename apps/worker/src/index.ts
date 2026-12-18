@@ -3,6 +3,7 @@ import { runHousekeeping } from "./jobs/housekeeping";
 import { serve } from "./oauth/provider";
 import { IsolateStart, markRoute } from "./route-mark";
 
+export { ProjectObject } from "./project/object";
 export { QuotaObject } from "./quota/object";
 export { WorkspaceObject } from "./workspace/object";
 

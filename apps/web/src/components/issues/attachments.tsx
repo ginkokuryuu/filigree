@@ -331,7 +331,8 @@ export const IssueAttachments = observer(function IssueAttachments({ issue }: { 
 
 const AttachmentItem = observer(function AttachmentItem({ attachment: a }: { attachment: Attachment }) {
   const { workspace, store, client, user } = useWorkspace();
-  const url = `/api/w/${encodeURIComponent(workspace.id)}/files/${encodeURIComponent(a.id)}`;
+  const host = store.projects?.get(a.projectId)?.host;
+  const url = `/api/w/${encodeURIComponent(workspace.id)}/files/${encodeURIComponent(a.id)}${host ? `?p=${encodeURIComponent(a.projectId)}` : ""}`;
   const uploader = store.members.get(a.uploaderId)?.name ?? "a former member";
   const me = store.members.get(user.id);
   // On a deleted issue's page nothing is removed (the server takes no op on it but a restore).

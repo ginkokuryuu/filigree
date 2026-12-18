@@ -165,10 +165,11 @@ attachmentRoutes.post("/:workspaceId/issues/:issueId/attachments", requireFiles,
   };
   let result: ApplyResult;
   try {
-    result = await projectHostStub(c.env, workspaceId, target.projectId).submit({ userId, via: null }, tx);
+    const stub = await projectHostStub(c.env, workspaceId, target.projectId);
+    result = await stub.submit({ userId, via: null }, tx);
   } catch (e) {
     console.error(txLog("recording an upload failed", tx.id), workspaceId, e);
-    const recorded = await downloadTarget(c.env, workspaceId, userId, attachmentId).then(
+    const recorded = await downloadTarget(c.env, workspaceId, userId, attachmentId, target.projectId).then(
       (row) => row !== null,
       () => true, // unknown: keep the object, as the row may point at it
     );
@@ -187,7 +188,8 @@ attachmentRoutes.post("/:workspaceId/issues/:issueId/attachments", requireFiles,
 attachmentRoutes.get("/:workspaceId/files/:attachmentId", requireFiles, requireSession, requireWorkspaceMembership, async (c) => {
   const workspaceId = c.req.param("workspaceId");
   const attachmentId = c.req.param("attachmentId");
-  const file = await downloadTarget(c.env, workspaceId, c.get("user").id, attachmentId);
+  const projectId = c.req.query("p") || undefined;
+  const file = await downloadTarget(c.env, workspaceId, c.get("user").id, attachmentId, projectId);
   if (file === null) return c.json({ error: "not_found" }, 404);
   const range = parseRange(c.req.header("range"), file.size);
   if (range === "unsatisfiable") return c.body(null, 416, { "content-range": `bytes */${file.size}` });

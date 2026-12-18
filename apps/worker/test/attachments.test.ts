@@ -463,6 +463,7 @@ describe("failures", () => {
         return {
           uploadTarget: (userId: string, issueId: string) => stub.uploadTarget(userId, issueId),
           downloadTarget: (userId: string, attachmentId: string) => stub.downloadTarget(userId, attachmentId),
+          hostOfProject: (projectId: string) => stub.hostOfProject(projectId),
           submit: async () => ({ ok: false, code: "conflict", message: "something changed" }),
         };
       },
@@ -479,6 +480,7 @@ describe("failures", () => {
         return {
           uploadTarget: (userId: string, issueId: string) => stub.uploadTarget(userId, issueId),
           downloadTarget: (userId: string, attachmentId: string) => stub.downloadTarget(userId, attachmentId),
+          hostOfProject: (projectId: string) => stub.hostOfProject(projectId),
           submit: () => Promise.reject(new Error("answer lost")),
         };
       },

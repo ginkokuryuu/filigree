@@ -1,4 +1,5 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import type { ProjectObject } from "./project/object";
 import type { QuotaObject } from "./quota/object";
 import type { WorkspaceObject } from "./workspace/object";
 
@@ -6,6 +7,10 @@ import type { WorkspaceObject } from "./workspace/object";
 // (pnpm cf-typegen) types them loosely; this is the strongly-typed source of truth.
 export interface Env {
   WORKSPACE: DurableObjectNamespace<WorkspaceObject>;
+  // Dedicated per-project Durable Objects created when a workspace passes `planLimits()`'s threshold (Task 4.3).
+  PROJECT: DurableObjectNamespace<ProjectObject>;
+  // Plan tier ("free" by default, or "paid" set as a dashboard var — never in wrangler.jsonc).
+  PLAN?: string;
   // The deployment's one quota object (Task 2.3): exact counters behind the attachment caps.
   QUOTA: DurableObjectNamespace<QuotaObject>;
   DB: D1Database;

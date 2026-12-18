@@ -291,7 +291,7 @@ export const notificationPage = z.object({
 });
 export type NotificationPage = z.infer<typeof notificationPage>;
 
-export const rejectCode = z.enum(["forbidden", "invalid", "not_found", "conflict", "rate_limited", "internal"]);
+export const rejectCode = z.enum(["forbidden", "invalid", "not_found", "conflict", "rate_limited", "moved", "internal"]);
 export type RejectCode = z.infer<typeof rejectCode>;
 
 export const serverMessage = z.discriminatedUnion("t", [
@@ -302,6 +302,8 @@ export const serverMessage = z.discriminatedUnion("t", [
     txId,
     syncId,
     created: z.array(z.object({ issueId: id, key: z.string().min(1) })).optional(),
+    /** Project hosts whose mirror push is still pending retry (Task 4.3, decision 0004). */
+    pendingHosts: z.array(id).optional(),
   }),
   z.object({ t: z.literal("reject"), txId, code: rejectCode, message: z.string() }),
   z.object({ t: z.literal("resnapshot") }),

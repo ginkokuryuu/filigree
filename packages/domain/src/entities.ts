@@ -36,6 +36,11 @@ export interface Project {
    * `projectColorOf`'s hash pick instead.
    */
   color: LabelColor | null;
+  /**
+   * The Durable Object hosting this project's rows (Task 4.3, decision 0004): null while hosted by the
+   * workspace object, or `projectObjectName(workspaceId, projectId)` when hosted by a dedicated `ProjectObject`.
+   */
+  host?: string | null;
 }
 
 export interface ProjectMember {

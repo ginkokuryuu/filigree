@@ -1,11 +1,11 @@
 // GET /api/w/:workspaceId/sync: the sync WebSocket upgrade, forwarded to the workspace object.
 // Also the authorization shared with the snapshot route: the expected user, D1 membership, then forwarding
 // with the actor header.
-import { EXPECTED_USER_HEADER, EXPECTED_USER_PARAM, PROTOCOL_HEADER, PROTOCOL_VERSION } from "@filigree/sync";
+import { EXPECTED_USER_HEADER, EXPECTED_USER_PARAM, PROTOCOL_HEADER, PROTOCOL_VERSION, workspaceObjectName } from "@filigree/sync";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { requireSession, type SessionVariables } from "../auth/session";
 import type { Env } from "../env";
-import { workspaceStub } from "../workspace/cross-project";
+import { hostStub, isWorkspaceObject } from "../workspace/cross-project";
 import { ACTOR_HEADER, type ActorHeader } from "../workspace/hub";
 
 type WorkspaceRoute = { Bindings: Env; Variables: SessionVariables };
@@ -57,7 +57,10 @@ export const requireWorkspaceMembership: MiddlewareHandler<WorkspaceRoute> = asy
  * Forwards the request to the workspace object and returns its `Response` as is. The Worker always
  * sets the actor header, overwriting any the client sent; the object trusts only this one.
  */
-export function forwardToWorkspace(c: Context<WorkspaceRoute>): Promise<Response> {
+export function forwardToWorkspace(c: Context<WorkspaceRoute>): Response | Promise<Response> {
+  const workspaceId = c.req.param("workspaceId")!;
+  const object = c.req.query("object") ?? workspaceObjectName(workspaceId);
+  if (!isWorkspaceObject(workspaceId, object)) return c.json({ error: "bad_object" }, 400);
   const headers = new Headers(c.req.raw.headers);
   const actor: ActorHeader = {
     userId: c.get("user").id,
@@ -66,7 +69,7 @@ export function forwardToWorkspace(c: Context<WorkspaceRoute>): Promise<Response
   };
   headers.set(ACTOR_HEADER, JSON.stringify(actor));
   headers.delete("cookie");
-  return workspaceStub(c.env, c.req.param("workspaceId")!).fetch(new Request(c.req.raw, { headers }));
+  return hostStub(c.env, workspaceId, object).fetch(new Request(c.req.raw, { headers }));
 }
 
 syncRoutes.get("/:workspaceId/sync", requireOwnOrigin, requireSession, requireExpectedUser, requireWorkspaceMembership, (c) => {

@@ -94,6 +94,11 @@ export interface SyncClientOptions {
    * outbox is kept, so unsent edits are resent after the reload.
    */
   onUpdateRequired?: () => void;
+  /**
+   * Called by the workspace SyncClient when `mutate` produces a transaction hosted by a dedicated
+   * `ProjectObject` (Task 4.3), so the workspace runtime can send it live on that host's SyncClient.
+   */
+  onRouteTx?: (tx: Transaction, frame: string) => void;
 }
 
 /** What `checkAccess` found. `member` and `unknown` (a network error, an unexpected answer) both keep reconnecting. */
@@ -219,6 +224,7 @@ export class SyncClient {
   private readonly onRemoved: (() => void) | undefined;
   private readonly checkAccess: (() => Promise<AccessCheck>) | undefined;
   private readonly onUpdateRequired: (() => void) | undefined;
+  private readonly onRouteTx: ((tx: Transaction, frame: string) => void) | undefined;
 
   private running = false;
   /** The current socket. Events from any other socket are ignored. */
@@ -262,6 +268,7 @@ export class SyncClient {
     this.onRemoved = opts.onRemoved;
     this.checkAccess = opts.checkAccess;
     this.onUpdateRequired = opts.onUpdateRequired;
+    this.onRouteTx = opts.onRouteTx;
     makeObservable<SyncClient, "currentStatus" | "progress" | "notificationState">(this, {
       currentStatus: observableRef,
       progress: observableRef,
@@ -343,8 +350,17 @@ export class SyncClient {
     if (tooMuchText !== null) throw new Error(tooMuchText);
     this.store.applyLocal(tx);
     if (options.onReject !== undefined) this.txRejectHandlers.set(tx.id, options.onReject);
-    if (this.currentStatus === "live" && this.hosts(tx)) this.sendTx(tx, frame);
+    if (this.hosts(tx)) {
+      if (this.currentStatus === "live") this.sendTx(tx, frame);
+    } else {
+      this.onRouteTx?.(tx, frame);
+    }
     return tx.id;
+  }
+
+  /** Sends an already-local transaction live if this client hosts it and is live (Task 4.3 routing). */
+  sendIfLive(tx: Transaction, frame: string): void {
+    if (this.currentStatus === "live" && this.hosts(tx)) this.sendTx(tx, frame);
   }
 
   // --- notifications (Task 2.4) ---
@@ -499,6 +515,7 @@ export class SyncClient {
 
   private async fetchPage(cursor: string | null, projects: string[] | null, signal: AbortSignal): Promise<SnapshotPage> {
     const params = new URLSearchParams();
+    if (this.object !== workspaceObjectName(this.workspaceId)) params.set("object", this.object);
     if (cursor !== null) params.set("cursor", cursor);
     if (projects !== null) params.set("projects", projects.join(","));
     const query = params.toString();
@@ -518,8 +535,10 @@ export class SyncClient {
   private openSocket(): void {
     this.setStatus("connecting");
     const { protocol, host } = globalThis.location;
-    // A browser sets no headers on a WebSocket upgrade, so the expected user rides in the query.
-    const query = this.userId === undefined ? "" : `?${EXPECTED_USER_PARAM}=${encodeURIComponent(this.userId)}`;
+    const params = new URLSearchParams();
+    if (this.userId !== undefined) params.set(EXPECTED_USER_PARAM, this.userId);
+    if (this.object !== workspaceObjectName(this.workspaceId)) params.set("object", this.object);
+    const query = params.toString() === "" ? "" : `?${params.toString()}`;
     const ws = this.socketFactory(
       `${protocol === "https:" ? "wss:" : "ws:"}//${host}/api/w/${encodeURIComponent(this.workspaceId)}/sync${query}`,
     );
@@ -1106,7 +1125,11 @@ export class SyncClient {
    * A project object (Phase 4) hosts its own project's; Task 4.3's manager routes the rest.
    */
   private hosts(tx: Transaction): boolean {
-    if (this.object === workspaceObjectName(this.workspaceId)) return true;
+    if (this.object === workspaceObjectName(this.workspaceId)) {
+      if (tx.projectId === null) return true;
+      const project = this.store.projects.get(tx.projectId);
+      return project === undefined || project.host === null || project.host === undefined;
+    }
     return tx.projectId !== null && this.object === projectObjectName(this.workspaceId, tx.projectId);
   }
 

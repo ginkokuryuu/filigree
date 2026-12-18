@@ -128,6 +128,7 @@ export function writeNotifications(
       }
     }
 
+    if (actor.via === "import") return { byUser: new Map(), rowsWritten: 0 };
     const byUser = new Map<string, Notification[]>();
     const who: Actor = { userId: actor.userId, via: actor.via };
     for (const [issueId, { projectId, best }] of issues) {
@@ -152,6 +153,60 @@ export function writeNotifications(
     }
     return { byUser, rowsWritten: db.rowsWritten };
   });
+}
+
+/**
+ * ProjectObject side (Task 4.3, decision 0004): computes notification rows for `events` without writing to
+ * `notifications` (which the workspace object owns), so the host can append them to `notify_outbox`.
+ */
+export function planNotifications(
+  sql: SqlStorage,
+  actor: Actor,
+  events: readonly NotifyEvent[],
+  now: number,
+): { id: string; userId: string; projectId: string; issueId: string; kind: NotificationKind; actor: Actor; createdAt: number }[] {
+  if (events.length === 0 || actor.via === "import") return [];
+  const db = new CountingSql(sql);
+  const audience = new Audience(db);
+  const issues = new Map<string, { projectId: string; best: Map<string, NotificationKind> }>();
+  for (const e of events) {
+    let entry = issues.get(e.issueId);
+    if (entry === undefined) issues.set(e.issueId, (entry = { projectId: e.projectId, best: new Map() }));
+    const best = entry.best;
+    const offer = (userId: string | null | undefined, kind: NotificationKind): void => {
+      if (userId == null || userId === actor.userId) return;
+      const had = best.get(userId);
+      if (had === undefined || RANK[kind] < RANK[had]) best.set(userId, kind);
+    };
+    switch (e.kind) {
+      case "assigned":
+        offer(e.assigneeId, "assigned");
+        break;
+      case "state_changed": {
+        const issue = audience.issue(e.issueId);
+        offer(issue?.assignee_id, "state_changed");
+        offer(issue?.creator_id, "state_changed");
+        break;
+      }
+      case "commented": {
+        const issue = audience.issue(e.issueId);
+        for (const userId of mentionedUserIds(e.body)) offer(userId, "mentioned");
+        offer(issue?.assignee_id, "commented");
+        offer(issue?.creator_id, "commented");
+        for (const userId of audience.commenters(e.issueId, e.commentId)) offer(userId, "commented");
+        break;
+      }
+    }
+  }
+  const who: Actor = { userId: actor.userId, via: actor.via };
+  const items: { id: string; userId: string; projectId: string; issueId: string; kind: NotificationKind; actor: Actor; createdAt: number }[] = [];
+  for (const [issueId, { projectId, best }] of issues) {
+    for (const [userId, kind] of best) {
+      if (!audience.canSee(userId, projectId)) continue;
+      items.push({ id: crypto.randomUUID(), userId, projectId, issueId, kind, actor: who, createdAt: now });
+    }
+  }
+  return items;
 }
 
 /**

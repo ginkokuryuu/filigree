@@ -5,6 +5,8 @@ export const SNAPSHOT_ACTIVE_DAYS = 180;
 export const SNAPSHOT_ACTIVE_MS = SNAPSHOT_ACTIVE_DAYS * 86_400_000;
 /** Latest comments per active/deleted issue included in a snapshot (Task 4.1); older comments load via `/history`. */
 export const SNAPSHOT_COMMENTS_PER_ISSUE = 20;
+/** How long a project object's mirror stays valid without a gap-free confirmation (decision 0004, user ruling 2026-12-12). */
+export const MIRROR_LEASE_MS = 300_000;
 /** Changes per catch-up batch (decision 0002). */
 export const CATCHUP_BATCH = 250;
 /** Most changes replayed on reconnect before the server sends `resnapshot` (decision 0002). */
@@ -40,7 +42,7 @@ export const LIVENESS_TIMEOUT_MS = 10_000;
  * (a new entity, op kind or message field it would fail to parse): that client is then told to reload
  * instead of reconnecting forever. A bump needs no migration: the outbox survives the reload.
  */
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 /** The snapshot request header carrying `PROTOCOL_VERSION`; a missing or other value is answered 426. */
 export const PROTOCOL_HEADER = "x-filigree-protocol";
 

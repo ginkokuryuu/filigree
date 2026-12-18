@@ -33,6 +33,10 @@ export const TABLE_PLACEMENT: Record<string, "workspace" | "project" | "object">
   saved_searches: "workspace",
   // Phase 3 final review: a removed member's tombstone, kept beside `members`, which it guards (`addMember`).
   removed_members: "workspace",
+  // Task 4.3 (decision 0004): pending mirror rows pushed from workspace object to project objects.
+  access_outbox: "workspace",
+  // Task 4.3 (decision 0004, user ruling 2026-12-13): pending notification items pushed from a project object to the workspace object.
+  notify_outbox: "object",
 };
 
 // `meta` rows (`workspace_id`, `role`, `pruned_floor`) are written by init, not here, because
@@ -237,6 +241,18 @@ export const WORKSPACE_MIGRATIONS: readonly Migration[] = [
     version: 12,
     up: (sql) => {
       sql.exec("CREATE INDEX IF NOT EXISTS issues_archived ON issues (archived_at) WHERE archived_at IS NOT NULL");
+    },
+  },
+  {
+    // Task 4.3 (decision 0004): project-object hosting (`projects.host`, NULL = workspace object), workspace-to-host
+    // mirror propagation (`access_outbox`), and host-to-workspace notification delivery (`notify_outbox`).
+    version: 13,
+    up: (sql) => {
+      sql.exec("ALTER TABLE projects ADD COLUMN host TEXT");
+      sql.exec(`CREATE TABLE access_outbox (
+        host TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY (host, seq)) WITHOUT ROWID`);
+      sql.exec("CREATE TABLE notify_outbox (seq INTEGER PRIMARY KEY, items TEXT NOT NULL)");
     },
   },
 ];

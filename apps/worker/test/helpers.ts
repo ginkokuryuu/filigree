@@ -421,8 +421,15 @@ export async function resetQuota(): Promise<void> {
   await evictDurableObject(stub);
 }
 
-/** Back to the shape before version 11 (Phase 3 final review): no removed-member tombstones (and no v12 index). */
+/** Back to the shape before version 11 (Phase 3 final review): no removed-member tombstones (and no v12/v13 changes). */
 export function undoV11(sql: SqlStorage): void {
+  sql.exec("DROP TABLE IF EXISTS access_outbox");
+  sql.exec("DROP TABLE IF EXISTS notify_outbox");
+  try {
+    sql.exec("ALTER TABLE projects DROP COLUMN host");
+  } catch {
+    // Already absent on older schemas.
+  }
   sql.exec("DROP INDEX IF EXISTS issues_archived");
   sql.exec("DROP TABLE removed_members");
 }

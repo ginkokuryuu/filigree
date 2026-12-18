@@ -168,6 +168,14 @@ NULL` or the project archived), paged as any search.
 The AST carries no source offsets, so these errors are at offset 0. The Worker route checks them before any object
 request and the object checks them again before compiling.
 
+### Cross-project relevance ordering (split workspaces)
+
+When a workspace has dedicated per-project Durable Objects (`projects.host IS NOT NULL`, Task 4.3/4.4), `searchAcrossProjects`
+queries each host in parallel (capped at 40 hosts per invocation to stay under Cloudflare's 50-subrequest limit) and merges
+pages by sort key. For `sort=relevance`, each host computes SQLite FTS5 `bm25()` against its own local corpus statistics
+(document count and term frequencies), so cross-host relevance ranking is approximate rather than globally normalized.
+Date (`updated`, `created`), `priority`, and `key` sorts are exact across hosts.
+
 ## Errors
 
 The parser stops at the first error and reports `{ message, offset }`, with `0 <= offset <= input.length`. The message

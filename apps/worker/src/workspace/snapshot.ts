@@ -12,6 +12,7 @@
 import type { Role } from "@filigree/domain";
 import {
   CHANGES_MAX_BYTES,
+  projectObjectName,
   SNAPSHOT_ACTIVE_MS,
   SNAPSHOT_COMMENTS_PER_ISSUE,
   SNAPSHOT_PAGE_SIZE,
@@ -225,10 +226,11 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
   }
 
   const meta = sql
-    .exec<{ sync_id: number; workspace_id: string | null; role: string | null }>(
+    .exec<{ sync_id: number; workspace_id: string | null; role: string | null; project_id: string | null }>(
       `SELECT (SELECT COALESCE(MAX(sync_id), 0) FROM sync_log) AS sync_id,
               (SELECT value FROM meta WHERE key = 'workspace_id') AS workspace_id,
-              (SELECT value FROM meta WHERE key = 'role') AS role`,
+              (SELECT value FROM meta WHERE key = 'role') AS role,
+              (SELECT value FROM meta WHERE key = 'project_id') AS project_id`,
     )
     .one();
   const syncId = cursor?.syncId ?? meta.sync_id;
@@ -273,7 +275,12 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
     (req.projects === null || scan.project >= 0);
 
   const first = cursor === null;
-  const object = first && meta.workspace_id !== null ? workspaceObjectName(meta.workspace_id) : null;
+  const object =
+    first && meta.workspace_id !== null
+      ? meta.role === "project" && meta.project_id !== null
+        ? projectObjectName(meta.workspace_id, meta.project_id)
+        : workspaceObjectName(meta.workspace_id)
+      : null;
   out.start();
   out.ascii(`{"object":`);
   out.value(object);
