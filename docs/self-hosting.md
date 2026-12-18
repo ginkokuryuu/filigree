@@ -130,7 +130,27 @@ MCP agents connect over OAuth 2.1 + PKCE (`S256`) at `/mcp`. No extra configurat
 
 ## 7. Upgrading
 
-To upgrade to a newer release:
+### If you used the Deploy to Cloudflare button
+
+Because the Deploy button creates a standalone repository rather than a GitHub fork, add this repo as `upstream` once and merge when upgrading:
+
+```bash
+# One-time setup in your cloned repo:
+git remote add upstream https://github.com/ginkokuryuu/filigree.git
+
+# To upgrade:
+git fetch upstream
+git merge upstream/main
+git push origin main   # triggers Cloudflare's automatic redeploy
+```
+
+If the release adds new SQL files under `apps/worker/migrations/`, also apply D1 migrations:
+
+```bash
+pnpm --filter @filigree/worker exec wrangler d1 migrations apply filigree --remote
+```
+
+### If you deployed from the CLI
 
 ```bash
 git pull
