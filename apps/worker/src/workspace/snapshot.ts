@@ -207,6 +207,11 @@ export type SnapshotResult =
   | { ok: true; body: Uint8Array; rowsRead: number }
   | { ok: false; status: 400 | 403; error: string };
 
+/**
+ * Cap per-issue comment queries in a single snapshot page so a run of 0–1 comment issues never crosses
+ * the 7 ms p99 CPU budget with 100+ JS→SQLite calls in one invocation (staging CPU gate 2026-12-18).
+ */
+const MAX_COMMENT_ISSUE_QUERIES = 25;
 /** The isolate's page writer: a page is built synchronously, so one at a time. */
 const out = new JsonBytes();
 
@@ -395,6 +400,11 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
       }
 
       if (budget > 0) {
+        // Fast path: if the workspace has no comments at all (e.g. `perf` seed), skip the entire comment scan in 1 probe.
+        if (startAfter === null && sql.exec("SELECT 1 FROM comments LIMIT 1").toArray().length === 0) {
+          continue;
+        }
+        let commentQueries = 0;
         const iResult = sql.exec(COMMENT_ISSUES_SQL, resumeIssueId, budget);
         for (const irow of iResult.raw()) {
           const issueId = String(irow[0]);
@@ -404,12 +414,13 @@ export function buildSnapshotPage(sql: SqlStorage, userId: string, req: Snapshot
             (visible === null || visible.has(projectId)) &&
             isIncludedIssue(irow[2]!, irow[3]!, irow[4]!, irow[5]!, cutoff, closedStates);
           if (want) {
-            if (budget === 0) {
-              // We scanned this issue row but have no budget left for its comments: resume at this issue next page
+            if (budget === 0 || commentQueries >= MAX_COMMENT_ISSUE_QUERIES) {
+              // We scanned this issue row but hit our per-page budget or query cap: resume at this issue next page
               // by leaving `resumeAfter` at the previous issue.
               stopped = true;
               break;
             }
+            commentQueries++;
             if (!emitCommentsFor(issueId, 0, null)) {
               stopped = true;
               break;

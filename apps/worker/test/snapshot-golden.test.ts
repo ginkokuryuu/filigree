@@ -201,14 +201,14 @@ async function sha256(pages: readonly Uint8Array[]): Promise<string> {
   return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// [case, pages, bytes, SHA-256 of the pages joined by "\n"], recorded for Task 4.3 (projects.host column, at GOLDEN_NOW).
+// [case, pages, bytes, SHA-256 of the pages joined by "\n"], recorded for MAX_COMMENT_ISSUE_QUERIES = 25 (at GOLDEN_NOW).
 const GOLDEN: Record<string, [pages: number, bytes: number, sha256: string]> = {
-  owner: [16, 1423903, "d934eabe464c3dda5b78e92b059710c79af27d06c1159a0ce6c910063916b57d"],
-  "member with a private project": [16, 1423916, "0d1061ed68baf4deaf69978e44885934258225e03ac2c29efb5d0cdae5298765"],
-  viewer: [13, 1068916, "8cc717d28f9b3ee81ba9629e2d56c8ed9c91724dede9b9abbf437edffe0d6769"],
-  "owner, projects filter": [9, 356147, "0eaa5d7332c63a892f27525051225b97c860c95aec63a9e9c2a7f1e724dc51b4"],
-  "member, projects filter": [13, 1067152, "95c0cee87c301acceff9fe543aed670124cc2e954aec91032228ad7da8225885"],
-  "owner, project object": [16, 1421156, "fe6c14e31f909d7de833066ebe2b9f5c8dd592f1efacc2fb4689b7158c2eaa04"],
+  owner: [30, 1426651, "c38dc59205948ad9655047d80cd6ea9d2d979156028e4d3f3f5699ec0554c2c2"],
+  "member with a private project": [30, 1426664, "2ae458dea1bbfff25ae44113ff94519e8ad20da6b3f6e778ac110416669cd74c"],
+  viewer: [18, 1069894, "4b909df2250f3e7c8da366eb08fd297a23b8d98a95fcf3bcb8b9f126128a2f54"],
+  "owner, projects filter": [15, 357299, "3f7330def0dfae8d19ac888e0e73dc421dd6c09fe3e8c9fa4e39682dc1553311"],
+  "member, projects filter": [18, 1067950, "dfa491a4bc2bbd3b672522d47e781777de3892469800c053bc3bd3c4508ba4b4"],
+  "owner, project object": [30, 1423994, "272a1ec98bd7e9bba2150e5a086c2a4a7f01e3a7a3f325317e1c7f383287a124"],
 };
 
 describe("snapshot golden (Task 2.11)", () => {
