@@ -49,7 +49,7 @@ Filigree offers a provider on the sign-in page only when both its client ID and 
 ### Google OAuth
 
 1. In Google Cloud Console → **APIs & Services** → **Credentials**, create an **OAuth client ID** (Web application).
-2. Add your authorized redirect URI:
+2. Add your authorized redirect URI (exact match, no trailing slash — Google Cloud Console can take 1–5 minutes to propagate after clicking **Save**):
    ```
    https://<your-worker-url>/api/auth/callback/google
    ```
@@ -69,7 +69,20 @@ Filigree offers a provider on the sign-in page only when both its client ID and 
 
 ### Set OAuth secrets
 
-Add your provider credentials in the Cloudflare dashboard under **Workers & Pages → `filigree` → Settings → Variables and Secrets** (**Runtime variables and secrets**, *not* Build variables — click **Encrypt** / **Secret** on the client secrets), or via CLI:
+Add your provider credentials in the Cloudflare dashboard under **Workers & Pages → `filigree` → Settings → Runtime variables and secrets** (*not* *Build → Variables and secrets*). You can safely dismiss Cloudflare's *"Update your Wrangler configuration"* banner — `"keep_vars": true` preserves your dashboard settings across upgrades.
+
+| Variable name | Example value | Encrypt (Secret)? | Notes |
+|---|---|---|---|
+| `GOOGLE_CLIENT_ID` | `1234…apps.googleusercontent.com` | Optional | Required if offering Google sign-in |
+| `GOOGLE_CLIENT_SECRET` | `GOCSPX-…` | **Yes** | Required with `GOOGLE_CLIENT_ID` |
+| `GITHUB_CLIENT_ID` | `Ov23li…` | Optional | Required if offering GitHub sign-in |
+| `GITHUB_CLIENT_SECRET` | `…` | **Yes** | Required with `GITHUB_CLIENT_ID` |
+| `ALLOWED_EMAILS` | `you@gmail.com` | No (plain text) | Full email addresses, comma-separated (optional) |
+| `ALLOWED_EMAIL_DOMAINS` | `mycompany.com` | No (plain text) | Domains without `@`, comma-separated (optional) |
+| `DCR_PER_DAY` | `50` | No (plain text) | Max MCP client registrations/day, clamped at 200 (optional) |
+| `PLAN` | `paid` | No (plain text) | Set only on Workers Paid plan (optional) |
+
+Or set secrets via CLI:
 
 ```bash
 pnpm --filter @filigree/worker exec wrangler secret put GOOGLE_CLIENT_ID
