@@ -7,6 +7,9 @@
     "node": ">=26"
   },
   "scripts": {
+    "dev": "pnpm --parallel --filter @filigree/web --filter @filigree/worker dev",
+    "build": "pnpm --filter @filigree/web build",
+    "deploy": "pnpm --filter @filigree/worker exec wrangler d1 migrations apply DB --remote -c ../../wrangler.jsonc && pnpm --filter @filigree/worker exec wrangler deploy -c ../../wrangler.jsonc",
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck && tsc -p scripts",
     "lint": "eslint .",

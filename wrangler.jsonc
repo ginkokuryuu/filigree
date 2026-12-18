@@ -1,0 +1,42 @@
+{
+  "name": "filigree",
+  "main": "apps/worker/src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "WORKSPACE", "class_name": "WorkspaceObject" },
+      { "name": "PROJECT", "class_name": "ProjectObject" },
+      { "name": "QUOTA", "class_name": "QuotaObject" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["QuotaObject"] },
+    { "tag": "v3", "new_sqlite_classes": ["ProjectObject"] }
+  ],
+  // Omit database_id / kv id so Cloudflare's Deploy button auto-provisions D1 and KV on a fresh account.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "filigree",
+      "migrations_dir": "apps/worker/migrations"
+    }
+  ],
+  "kv_namespaces": [
+    { "binding": "CONFIG" },
+    { "binding": "OAUTH_KV" }
+  ],
+  "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "filigree_metrics" }],
+  "keep_vars": true,
+  "vars": { "ENVIRONMENT": "development" },
+  "assets": {
+    "directory": "apps/web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/authorize", "/.well-known/*", "/token", "/register", "/mcp", "/mcp/*"]
+  },
+  "observability": { "enabled": true },
+  "preview_urls": false,
+  "triggers": { "crons": ["17 3 * * *"] }
+}
