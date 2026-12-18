@@ -576,9 +576,11 @@
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
-    align-items: center;
+    /* CodeMirror's base theme sets `align-items: flex-start !important` on `.cm-scroller`. */
+    align-items: center !important;
   }
   & .cm-content {
+    min-height: auto;
     padding: 0 0.5rem 0 0;
     caret-color: var(--water);
   }
