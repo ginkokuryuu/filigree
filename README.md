@@ -2,7 +2,7 @@
 
 A fast, local-first issue tracker for engineering teams and AI agents, built to run on **Cloudflare's Free plan** (Workers, Durable Objects with SQLite, D1, KV, Analytics Engine) with zero external services and no payment method required.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/habib-yahya/filigree)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ginkokuryuu/filigree)
 
 ## Highlights
 

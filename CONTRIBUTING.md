@@ -10,7 +10,7 @@ Contributions are welcome and accepted under the repository's MIT [LICENSE](LICE
 ## Setup
 
 ```bash
-git clone https://github.com/habib-yahya/filigree.git
+git clone https://github.com/ginkokuryuu/filigree.git
 cd filigree
 pnpm install
 ```
