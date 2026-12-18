@@ -24,7 +24,6 @@
     }
   ],
   "kv_namespaces": [
-    { "binding": "CONFIG" },
     { "binding": "OAUTH_KV" }
   ],
   "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "filigree_metrics" }],
